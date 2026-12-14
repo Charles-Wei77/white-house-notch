@@ -1,0 +1,12 @@
+# The Tool Layer's commit hook (`tool-dev check`) runs these next to its own checks.
+repos:
+  - repo: local
+    hooks:
+      - id: project-checks
+        name: Project checks (tools/check.sh)
+        entry: tools/check.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+        # Its warnings are meant to be read, also when nothing stops the commit.
+        verbose: true

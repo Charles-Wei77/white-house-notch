@@ -128,9 +128,9 @@ struct SystemControlOSDView: View {
     private func widestBadges(for reading: SystemControlReading) -> [String] {
         switch reading.kind {
         case .brightness:
-            return ["100% • 600 " + L("니트", "nits")]
+            return ["100% • 600 " + L("니트", "nits", "尼特")]
         case .volume, .mute:
-            return ["100%", L("음소거", "Muted")]
+            return ["100%", L("음소거", "Muted", "已静音")]
         }
     }
 

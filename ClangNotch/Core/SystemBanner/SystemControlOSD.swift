@@ -321,9 +321,9 @@ final class SystemControlOSD: ObservableObject {
 
     private static func volumeReading(fraction: Double, muted: Bool) -> SystemControlReading {
         let device = AudioMixerManager.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)
-        let title = device.flatMap { AudioMixerManager.strProp($0, kAudioObjectPropertyName) } ?? L("사운드", "Sound")
+        let title = device.flatMap { AudioMixerManager.strProp($0, kAudioObjectPropertyName) } ?? L("사운드", "Sound", "声音")
         return SystemControlReading(kind: muted ? .mute : .volume, title: title, fraction: fraction,
-                                    badge: muted ? L("음소거", "Muted") : "\(Int((fraction * 100).rounded()))%",
+                                    badge: muted ? L("음소거", "Muted", "已静音") : "\(Int((fraction * 100).rounded()))%",
                                     battery: device.flatMap(bluetoothBattery),
                                     device: device.flatMap(AudioOutputWatcher.bluetoothSymbol))
     }
@@ -360,8 +360,8 @@ final class SystemControlOSD: ObservableObject {
     /// Only the built-in display's brightness is read.
     private static func brightnessReading(fraction: Double) -> SystemControlReading {
         let percent = fraction * 100
-        let badge = "\(Int(percent.rounded()))% • \(formatNits(builtInNits(percent: percent))) " + L("니트", "nits")
-        return SystemControlReading(kind: .brightness, title: L("내장 디스플레이", "Built-in Display"), fraction: fraction, badge: badge)
+        let badge = "\(Int(percent.rounded()))% • \(formatNits(builtInNits(percent: percent))) " + L("니트", "nits", "尼特")
+        return SystemControlReading(kind: .brightness, title: L("내장 디스플레이", "Built-in Display", "内建显示器"), fraction: fraction, badge: badge)
     }
 
     private static var builtInDisplayID: CGDirectDisplayID? {

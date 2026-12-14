@@ -44,6 +44,12 @@ final class ClaudeCodeManager: ObservableObject {
         availableSessions.filter { sessionStates[$0.id]?.isAwaitingInput == true }
     }
 
+    /// 等你 (`SessionStanding.waitsOnYou`), each session once.
+    var sessionsWaitingOnYou: [ClaudeSession] {
+        let permissions = Set(sessionsNeedingPermission.map(\.id))
+        return availableSessions.filter { permissions.contains($0.id) || sessionStates[$0.id]?.standing.waitsOnYou == true }
+    }
+
     var pendingInputRequests: [ClaudeInputRequest] {
         availableSessions.flatMap { sessionStates[$0.id]?.pendingInputRequests ?? [] }
     }
@@ -58,19 +64,19 @@ final class ClaudeCodeManager: ObservableObject {
     /// and it stays until the next message, so it kept the update from ever installing.
     var isWorkingOrAsking: Bool {
         !sessionsNeedingPermission.isEmpty || ([state] + Array(sessionStates.values)).contains { session in
-            session.isActive || session.needsPermission || session.pendingInputRequests.contains { !$0.isWrapUp }
+            session.standing.isUnderway
         }
     }
 
     /// True if any session has activity (thinking, active tools, or needs permission)
     var hasAnySessionActivity: Bool {
         for sessionState in sessionStates.values {
-            if sessionState.isActive || sessionState.needsPermission || sessionState.isAwaitingInput {
+            if sessionState.standing != .done {
                 lastActivityTime = Date()
                 return true
             }
         }
-        if state.isActive || state.needsPermission || state.isAwaitingInput {
+        if state.standing != .done {
             lastActivityTime = Date()
             return true
         }
@@ -111,6 +117,16 @@ final class ClaudeCodeManager: ObservableObject {
     /// `~/.claude/sessions`: a Claude Code process starting (a resumed session too) or ending
     /// shows here first, so a scan follows at once instead of waiting for the next tick.
     private var registryDirWatcher: DispatchSourceFileSystemObject?
+    /// Which project folders had a file written, made, renamed or removed since the tick last
+    /// listed them (FSEvents on the projects folder): the tick lists those again and keeps what
+    /// it knows of the rest. Listing all 156 folders and their 826 files every 3 s was most of
+    /// what the app did while idle (sampled 2026-12-13).
+    private var projectEvents: FolderEvents?
+    private var changedProjectFolders = Set<String>()
+    private var lastListing: [ProjectFolder]?
+    private var lastWholeListing = Date.distantPast
+    /// Every folder is listed again this often, whatever the events said.
+    private static let wholeListingInterval: TimeInterval = 60
     private var lastWatcherScan = Date.distantPast
     private var watcherScanPending = false
     /// A process started or a transcript appeared: scan on the short tick until then. A new
@@ -166,7 +182,7 @@ final class ClaudeCodeManager: ObservableObject {
     /// process and file, as when a session is sent to the background), with the file's
     /// modification date then. They are listed as the session they continued in.
     private var continuedTranscripts: [String: Date] = [:]
-    /// Next-step boxes closed with the 다음 단계 드롭다운's X, so a history reload can't bring them back.
+    /// Requests `dismissInputRequest` dropped, so a history reload can't bring them back.
     private var dismissedInputRequestIDs: Set<String> = []
     private var isLoadingHistoryBySession: [String: Bool] = [:]
 
@@ -230,6 +246,7 @@ final class ClaudeCodeManager: ObservableObject {
         clearEndedSessions()
         let recentThreshold = Date().addingTimeInterval(-SessionRetention.keepSeconds)
         let pinned = SessionRetention.pinned
+        let closed = SessionRetention.closed
         var listedFiles = Set<String>()
 
         // First try IDE lock files (for VS Code/Cursor extensions)
@@ -309,8 +326,9 @@ final class ClaudeCodeManager: ObservableObject {
                         let born = transcript.born
                         guard (modified > recentThreshold && lastEntryDate(of: jsonlFile, modified: modified) > recentThreshold)
                                 || born > Date().addingTimeInterval(-60)
-                                || sessionStates[session.id].map({ $0.isActive || $0.needsPermission || $0.isAwaitingInput }) == true
+                                || sessionStates[session.id].map({ $0.standing != .done }) == true
                                 || pinned.contains(session.id)
+                                || restoredConversations.contains(sessionId)
                         else { continue }
 
                         // Real path from the JSONL `cwd` field (the dir-name encoding is
@@ -351,9 +369,16 @@ final class ClaudeCodeManager: ObservableObject {
         let ranked = sessions.sorted { (activity[$0.id] ?? .distantPast) > (activity[$1.id] ?? .distantPast) }
         var retainedIdleCount = 0
         sessions = ranked.filter { session in
-            if let state = sessionStates[session.id], state.isActive || state.needsPermission || state.isAwaitingInput {
+            let state = sessionStates[session.id]
+            if state?.standing.isUnderway == true { return true }
+            if let id = session.terminalSessionId, restoredConversations.contains(id) {
+                SessionRetention.reopen(session.id)
                 return true
             }
+            // Closed by hand: off the list until it is written to again. A next-step box left
+            // over from its last turn doesn't hold it, a question or a permission does (above).
+            if let shut = closed[session.id], (activity[session.id] ?? .distantPast) <= shut { return false }
+            if state?.standing == .asked { return true }
             if pinned.contains(session.id) { return true }
             guard (activity[session.id] ?? .distantPast) > recentThreshold,
                   retainedIdleCount < maxRetainedSessions else { return false }
@@ -397,6 +422,7 @@ final class ClaudeCodeManager: ObservableObject {
         if startedWatching, let live = liveSessionRecords() {
             seenLiveConversationIds.formUnion(live.keys)
         }
+        restoredConversations.removeAll()
 
         let watchedIds = Array(sessionWatchers.keys)
         for watchedId in watchedIds where !currentSessionIds.contains(watchedId) {
@@ -460,7 +486,7 @@ final class ClaudeCodeManager: ObservableObject {
     /// details are neither blank nor stuck on a session that went quiet long ago.
     private func followActiveSession() {
         let isWorking = { (session: ClaudeSession) in
-            self.sessionStates[session.id].map { $0.isActive || $0.needsPermission || $0.isAwaitingInput } ?? false
+            self.sessionStates[session.id].map { $0.standing != .done } ?? false
         }
         if let selected = selectedSession, isWorking(selected) { return }
         if let working = availableSessions.first(where: isWorking) {
@@ -514,6 +540,17 @@ final class ClaudeCodeManager: ObservableObject {
         if let app = NSRunningApplication(processIdentifier: pid_t(targetSession.pid)) {
             app.activate(options: [.activateIgnoringOtherApps])
         }
+    }
+
+    /// The Claude desktop app's own id (`local_…`) for a session that runs in that app, the
+    /// way `focusIDE` finds it; nil for a session anywhere else (terminal, editor, SSH).
+    func desktopAppSession(for sessionId: String) -> String? {
+        guard let session = availableSessions.first(where: { $0.id == sessionId }),
+              let conversation = conversationId(for: session) else { return nil }
+        let live = liveSessionRecords()?[conversation]
+        let entrypoint = live?.entrypoint ?? sessionStates[sessionId]?.entrypoint ?? .unknown
+        guard SessionAppDestination.claude(entrypoint: entrypoint, ideName: session.ideName) == .claude else { return nil }
+        return live?.hostSessionId ?? SessionAppResolver.claudeDesktopSession(conversationId: conversation)
     }
 
     /// The terminal a CLI session's process runs in; nil once that process has exited.
@@ -606,14 +643,24 @@ final class ClaudeCodeManager: ObservableObject {
     private func scanInBackground() async {
         let generation = scanGeneration
         let dir = projectsDir
-        let listing = await Task.detached(priority: .utility) { Self.projectFolders(in: dir) }.value
+        let whole = projectEvents == nil || Date().timeIntervalSince(lastWholeListing) >= Self.wholeListingInterval
+        let known = whole ? [] : lastListing ?? []
+        let changed = changedProjectFolders
+        changedProjectFolders = []
+        let listing = await Task.detached(priority: .utility) {
+            Self.projectFolders(in: dir, keeping: known, except: changed)
+        }.value
+        lastListing = listing
+        if whole { lastWholeListing = Date() }
         guard generation == scanGeneration else { return }
         scanForSessions(listing: listing)
     }
 
     private func scheduleNextScan() {
         sessionScanTimer?.invalidate()
-        let interval = hasAnySessionActivity || Date() < fastScanUntil ? Self.busyScanInterval : Self.quietScanInterval
+        // A next-step box left by a finished turn doesn't keep the short tick: it can stay for
+        // hours, and the folder watchers bring the short tick back the moment anything is written.
+        let interval = isWorkingOrAsking || Date() < fastScanUntil ? Self.busyScanInterval : Self.quietScanInterval
         sessionScanTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.sessionScanTimer != nil else { return }
@@ -661,6 +708,11 @@ final class ClaudeCodeManager: ObservableObject {
     /// immediately instead of waiting for the next scan tick (3 s while working, 15 s idle).
     private func startWatchingProjectsDirectory() {
         refreshProjectDirWatchers()
+        if projectEvents == nil {
+            projectEvents = FolderEvents(folders: [projectsDir.path], latency: 0.3) { [weak self] paths in
+                MainActor.assumeIsolated { self?.projectFilesChanged(paths) }
+            }
+        }
 
         guard projectsDirWatcher == nil else { return }
         let fd = open(projectsDir.path, O_EVTONLY)
@@ -682,6 +734,20 @@ final class ClaudeCodeManager: ObservableObject {
         source.setCancelHandler { close(fd) }
         source.resume()
         projectsDirWatcher = source
+    }
+
+    /// Notes whose folder each changed file is in, for the tick's next listing. A path that
+    /// isn't inside a project folder (the projects folder itself, when the system lost track
+    /// and asks for a rescan, or its real path behind a link) has every folder listed again.
+    private func projectFilesChanged(_ paths: [String]) {
+        let root = projectsDir.path + "/"
+        for path in paths {
+            if path.hasPrefix(root), let name = path.dropFirst(root.count).split(separator: "/").first {
+                changedProjectFolders.insert(String(name))
+            } else {
+                lastWholeListing = .distantPast
+            }
+        }
     }
 
     /// Attach a watcher to every project subdir not already watched. A new .jsonl file
@@ -876,7 +942,7 @@ final class ClaudeCodeManager: ObservableObject {
             if !isLive {
                 sessionState.activeTools.removeAll()
                 // A next-step box waits for the user however long it takes.
-                sessionState.pendingInputRequests.removeAll { !$0.isWrapUp }
+                sessionState.inputRequests.removeAll { !$0.isWrapUp }
                 sessionState.showStagedWrapUp()
                 sessionState.isThinking = false
                 sessionState.turnStartTime = nil
@@ -940,7 +1006,7 @@ final class ClaudeCodeManager: ObservableObject {
             guard !sessionState.isAwaitingInput else { continue }
             let isRemote = sessionState.entrypoint == .ssh
             guard isRemote || (!sessionState.needsPermission && sessionState.activeTools.isEmpty),
-                  sessionState.isActive || sessionState.needsPermission || sessionState.isAwaitingInput else { continue }
+                  sessionState.standing != .done else { continue }
             let lastActivity = sessionState.lastUpdateTime ?? sessionState.turnStartTime ?? .distantPast
             let remaining = turnSafetyTimeout - now.timeIntervalSince(lastActivity)
             if remaining > 0 {
@@ -952,7 +1018,7 @@ final class ClaudeCodeManager: ObservableObject {
             sessionState.showStagedWrapUp()
             if isRemote {
                 sessionState.activeTools.removeAll()
-                sessionState.pendingInputRequests.removeAll()
+                sessionState.inputRequests.removeAll()
                 sessionState.needsPermission = false
             }
             sessionStates[sessionId] = sessionState
@@ -1010,6 +1076,10 @@ final class ClaudeCodeManager: ObservableObject {
         // Not a transcript event: the whole outgoing prompt, earlier tool_use blocks included,
         // with no timestamp. Parsing it re-added finished tools as running after the turn ended.
         guard json["type"] as? String != "api-request-blob" else { return }
+        // Compaction replays a summary and metadata under the user role, not a reply.
+        if json["type"] as? String == "user",
+           json["isCompactSummary"] as? Bool == true || json["isMeta"] as? Bool == true,
+           (json["message"] as? [String: Any])?["content"] is String { return }
         // The conversation went on in another process and transcript (a session sent to the
         // background). This one is over whatever its last line said, and the process that
         // parked it stays `busy` in the registry for good, so nothing else would end it.
@@ -1066,7 +1136,7 @@ final class ClaudeCodeManager: ObservableObject {
                 if var sessionState = sessionStates[sessionId] {
                     sessionState.isThinking = false
                     sessionState.activeTools.removeAll()
-                    sessionState.pendingInputRequests.removeAll()
+                    sessionState.inputRequests.removeAll()
                     sessionState.stagedWrapUp = nil
                     sessionState.turnStartTime = nil
                     sessionStates[sessionId] = sessionState
@@ -1090,9 +1160,10 @@ final class ClaudeCodeManager: ObservableObject {
            attachment["type"] as? String == "queued_command",
            (attachment["origin"] as? [String: Any])?["kind"] as? String == "human",
            var sessionState = sessionStates[sessionId],
-           sessionState.pendingInputRequests.contains(where: \.isWrapUp) || sessionState.stagedWrapUp != nil {
-            sessionState.pendingInputRequests.removeAll { $0.isWrapUp }
+           sessionState.inputRequests.contains(where: \.isWrapUp) || sessionState.stagedWrapUp != nil {
+            sessionState.inputRequests.removeAll { $0.isWrapUp }
             sessionState.stagedWrapUp = nil
+            sessionState.recap = nil
             sessionStates[sessionId] = sessionState
             syncStateIfSelected(sessionId)
             objectWillChange.send()
@@ -1178,7 +1249,7 @@ final class ClaudeCodeManager: ObservableObject {
 
         if let role = message["role"] as? String {
             if role == "user" || role == "assistant" {
-                sessionState.pendingInputRequests.removeAll { $0.id == "notification" }
+                sessionState.inputRequests.removeAll { ClaudeInputRequest.isNotification($0.id) }
                 // Activity is dated by the line itself, so a replayed old line can't extend
                 // the idle timeout, and it never starts a turn.
                 sessionState.lastUpdateTime = lineDate ?? Date()
@@ -1202,7 +1273,7 @@ final class ClaudeCodeManager: ObservableObject {
                             debugLog("[ClaudeCode] Detected user interruption for session \(sessionId.prefix(8))...")
                             sessionState.isThinking = false
                             sessionState.activeTools.removeAll()
-                            sessionState.pendingInputRequests.removeAll()
+                            sessionState.inputRequests.removeAll()
                             sessionState.stagedWrapUp = nil
                             sessionState.turnStartTime = nil
                         }
@@ -1241,11 +1312,12 @@ final class ClaudeCodeManager: ObservableObject {
                             // when loaded from history.
                             if toolName == wrapUpToolName {
                                 // A newer box, even one with no question, retires the older one.
-                                sessionState.pendingInputRequests.removeAll { $0.isWrapUp && $0.id != toolId }
+                                sessionState.inputRequests.removeAll { $0.isWrapUp && $0.id != toolId }
                                 sessionState.stagedWrapUp = nil
+                                sessionState.recap = (item["input"] as? [String: Any])?["recap"] as? String
                                 if !dismissedInputRequestIDs.contains(toolId),
-                                   !sessionState.pendingInputRequests.contains(where: { $0.id == toolId }) {
-                                    sessionState.stagedWrapUp = ClaudeInputRequest.wrapUp(id: toolId, input: item["input"])
+                                   !sessionState.inputRequests.contains(where: { $0.id == toolId }) {
+                                    sessionState.stagedWrapUp = ClaudeInputRequest.wrapUp(id: toolId, input: item["input"]).map(marked)
                                 }
                             }
 
@@ -1253,7 +1325,7 @@ final class ClaudeCodeManager: ObservableObject {
                                 debugLog("[ClaudeCode] Tool started: \(toolName) (id: \(toolId.prefix(8))...) desc: \(toolDescription ?? "-")")
                                 sessionState.activeTools.append(tool)
                                 if toolName == questionToolName, !dismissedInputRequestIDs.contains(toolId) {
-                                    sessionState.pendingInputRequests.append(ClaudeInputRequest(id: toolId, input: item["input"]))
+                                    sessionState.inputRequests.append(marked(ClaudeInputRequest(id: toolId, input: item["input"])))
                                 }
                             }
                         }
@@ -1275,8 +1347,9 @@ final class ClaudeCodeManager: ObservableObject {
         if message["role"] as? String == "user", !isMeta,
            message["content"] is String
             || (message["content"] as? [[String: Any]])?.contains(where: { $0["type"] as? String == "text" }) == true {
-            sessionState.pendingInputRequests.removeAll { $0.isWrapUp }
+            sessionState.inputRequests.removeAll { $0.isWrapUp }
             sessionState.stagedWrapUp = nil
+            sessionState.recap = nil
         }
 
         if let role = message["role"] as? String, role == "user",
@@ -1284,7 +1357,7 @@ final class ClaudeCodeManager: ObservableObject {
             for item in content {
                 if let type = item["type"] as? String, type == "tool_result",
                    let toolUseId = item["tool_use_id"] as? String {
-                    sessionState.pendingInputRequests.removeAll { $0.id == toolUseId && !$0.isWrapUp }
+                    sessionState.inputRequests.removeAll { $0.id == toolUseId && !$0.isWrapUp }
                     clearPermissionCheckForSession(sessionId: sessionId)
                     // Re-sync from the dict: `sessionState` here is a local copy taken at
                     // the top of this function, so the write above (inside
@@ -1490,14 +1563,18 @@ final class ClaudeCodeManager: ObservableObject {
         guard !sessionState.isAwaitingInput else { return }
 
         if notificationType != "permission_prompt" {
-            let id = sessionState.activeTools.first?.id ?? "notification"
-            sessionState.pendingInputRequests.append(ClaudeInputRequest(id: id, input: nil))
+            let id = sessionState.activeTools.first?.id ?? ClaudeInputRequest.notificationID
+            guard !sessionState.inputRequests.contains(where: { $0.id == id }) else { return }
+            sessionState.inputRequests.append(marked(ClaudeInputRequest(id: id, input: nil)))
             sessionStates[sessionId] = sessionState
             syncStateIfSelected(sessionId)
             objectWillChange.send()
             return
         }
 
+        // A delayed notification has no reply channel. It must not recreate a
+        // waiting card after the actionable request was passed back or closed.
+        guard PermissionRequestCenter.shared.hasClaudeApproval(sessionId: sessionId) else { return }
         debugLog("[ClaudeCode] [\(Date())] Notification hook: session \(sessionId.prefix(8))... needs permission (\(notificationType))")
         sessionState.needsPermission = true
         sessionStates[sessionId] = sessionState
@@ -1524,7 +1601,7 @@ final class ClaudeCodeManager: ObservableObject {
     private func clearEndedSessions() {
         let now = Date()
         let candidates = sessionStates.compactMap { id, state -> (id: String, conversationId: String)? in
-            guard state.isActive || state.needsPermission || state.isAwaitingInput,
+            guard state.standing != .done,
                   now.timeIntervalSince(state.lastUpdateTime ?? .distantPast) > idleStatusGrace,
                   let path = sessionJSONLPaths[id] else { return nil }
             return (id, URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)
@@ -1550,7 +1627,7 @@ final class ClaudeCodeManager: ObservableObject {
                 }
                 // Idle is exactly how a session waits on its next-step box: nothing to clear.
                 if !state.isActive, !state.needsPermission,
-                   state.pendingInputRequests.allSatisfy(\.isWrapUp) { continue }
+                   state.inputRequests.allSatisfy(\.isWrapUp) { continue }
                 debugLog("[ClaudeCode] Session \(candidate.conversationId.prefix(8))... reports idle; clearing its working state")
             } else {
                 // A missing record only proves an exit for a session known to register: one seen
@@ -1566,7 +1643,7 @@ final class ClaudeCodeManager: ObservableObject {
             state.subagents.removeAll()
             // A next-step box outlives idle; only an exit drops it.
             let exited = live[candidate.conversationId] == nil
-            state.pendingInputRequests.removeAll { exited || !$0.isWrapUp }
+            state.inputRequests.removeAll { exited || !$0.isWrapUp }
             if exited { state.stagedWrapUp = nil }
             state.isThinking = false
             state.turnStartTime = nil
@@ -1586,7 +1663,7 @@ final class ClaudeCodeManager: ObservableObject {
         state.turnStartTime = nil
         state.activeTools.removeAll()
         state.subagents.removeAll()
-        state.pendingInputRequests.removeAll()
+        state.inputRequests.removeAll()
         state.stagedWrapUp = nil
         state.needsPermission = false
         sessionStates[sessionId] = state
@@ -1706,14 +1783,58 @@ final class ClaudeCodeManager: ObservableObject {
         String(id.prefix { $0 != "[" }).lowercased()
     }
 
-    /// The X on the 다음 단계 드롭다운 and the NEEDS YOU 카드. A request can outlive its answer:
-    /// the desktop app copies an SSH session's transcript here only when a turn ends, so the
-    /// answer shows up minutes late, and a missed tool_result leaves a question up for good.
+    /// 撤案 on the 다음 단계 드롭다운, 알림도 지우기 and the NEEDS YOU 카드's X: the request goes
+    /// for good, across launches and in the brief too (`BillWithdrawals`).
+    func withdrawInputRequest(id: String, undoable: Bool = false) {
+        // A notification without a tool has no persistent id.
+        guard !ClaudeInputRequest.isNotification(id),
+              let session = availableSessions.first(where: {
+                  sessionStates[$0.id]?.inputRequests.contains { $0.id == id } == true
+              }) else {
+            dismissInputRequest(id: id)
+            return
+        }
+        BillWithdrawals.shared.withdraw(
+            requestId: id, billId: "claude:\(conversationId(for: session) ?? session.id)",
+            title: sessionStates[session.id]?.title ?? session.displayName, undoable: undoable)
+    }
+
+    /// `BillWithdrawals` marks a request withdrawn, or brings it back.
+    func setInputRequest(id: String, withdrawn: Bool) {
+        for (sessionId, var sessionState) in sessionStates {
+            if sessionState.stagedWrapUp?.id == id { sessionState.stagedWrapUp?.withdrawn = withdrawn }
+            for index in sessionState.inputRequests.indices where sessionState.inputRequests[index].id == id {
+                sessionState.inputRequests[index].withdrawn = withdrawn
+            }
+            guard sessionState != sessionStates[sessionId] else { continue }
+            sessionStates[sessionId] = sessionState
+            syncStateIfSelected(sessionId)
+        }
+    }
+
+    private func marked(_ request: ClaudeInputRequest) -> ClaudeInputRequest {
+        var request = request
+        request.withdrawn = BillWithdrawals.shared.hidesRequest(request.id)
+        return request
+    }
+
+    /// Conversations 恢复 brought back: the next scan lists them however long they have been
+    /// quiet. Once read, the request keeps its session listed by itself.
+    private var restoredConversations: Set<String> = []
+
+    func relist(conversation: String) {
+        restoredConversations.insert(conversation)
+        scanForSessions()
+    }
+
+    /// Drops a request that has been answered or only acknowledged (nothing is saved). It can
+    /// outlive its answer: the desktop app copies an SSH session's transcript here only when a
+    /// turn ends, so the answer shows up minutes late.
     func dismissInputRequest(id: String) {
-        dismissedInputRequestIDs.insert(id)
+        if !ClaudeInputRequest.isNotification(id) { dismissedInputRequestIDs.insert(id) }
         for (sessionId, var sessionState) in sessionStates
-        where sessionState.pendingInputRequests.contains(where: { $0.id == id }) {
-            sessionState.pendingInputRequests.removeAll { $0.id == id }
+        where sessionState.inputRequests.contains(where: { $0.id == id }) {
+            sessionState.inputRequests.removeAll { $0.id == id }
             sessionStates[sessionId] = sessionState
             syncStateIfSelected(sessionId)
         }
@@ -1753,14 +1874,14 @@ final class ClaudeCodeManager: ObservableObject {
         // Any event after a prompt means the user answered it (a denied permission never
         // sends PostToolUse, so this can't wait for the tool's own end).
         if event != "Notification" {
-            sessionState.pendingInputRequests.removeAll { $0.id == "notification" }
+            sessionState.inputRequests.removeAll { ClaudeInputRequest.isNotification($0.id) }
             sessionState.needsPermission = false
         }
 
         switch event {
         case "UserPromptSubmit":
             sessionState.activeTools.removeAll()
-            sessionState.pendingInputRequests.removeAll()
+            sessionState.inputRequests.removeAll()
             sessionState.isThinking = true
             sessionState.turnStartTime = now
             if let prompt = json["prompt"] as? String, let text = displayableUserPrompt(prompt) {
@@ -1780,14 +1901,14 @@ final class ClaudeCodeManager: ObservableObject {
             sessionState.isThinking = false
             if sessionState.turnStartTime == nil { sessionState.turnStartTime = now }
             if toolName == questionToolName, !dismissedInputRequestIDs.contains(tool.id) {
-                sessionState.pendingInputRequests.append(ClaudeInputRequest(id: tool.id, input: json["tool_input"]))
+                sessionState.inputRequests.append(marked(ClaudeInputRequest(id: tool.id, input: json["tool_input"])))
             }
         case "PostToolUse", "PostToolUseFailure":
             let toolId = json["tool_use_id"] as? String
             let toolName = json["tool_name"] as? String
             if let index = sessionState.activeTools.firstIndex(where: { toolId != nil ? $0.id == toolId : $0.toolName == toolName }) {
                 var tool = sessionState.activeTools.remove(at: index)
-                sessionState.pendingInputRequests.removeAll { $0.id == tool.id }
+                sessionState.inputRequests.removeAll { $0.id == tool.id }
                 tool.endTime = now
                 sessionState.recentTools.insert(tool, at: 0)
                 if sessionState.recentTools.count > 10 { sessionState.recentTools.removeLast() }
@@ -1800,7 +1921,7 @@ final class ClaudeCodeManager: ObservableObject {
             // Esc: the tool fails as interrupted and the turn ends there, with no Stop to say so.
             if event == "PostToolUseFailure", json["is_interrupt"] as? Bool == true {
                 sessionState.activeTools.removeAll()
-                sessionState.pendingInputRequests.removeAll()
+                sessionState.inputRequests.removeAll()
                 sessionState.isThinking = false
                 sessionState.turnStartTime = nil
             }
@@ -1808,7 +1929,7 @@ final class ClaudeCodeManager: ObservableObject {
             // The host's registry record no longer says `waiting` (`handleRemoteRegistry`): the
             // question or approval was answered there, or cancelled with Esc, which no hook
             // reports. Straight to idle is the cancel: the turn is over too.
-            sessionState.pendingInputRequests.removeAll { !$0.isWrapUp }
+            sessionState.inputRequests.removeAll { !$0.isWrapUp }
             if json["idle"] as? Bool == true {
                 sessionState.activeTools.removeAll()
                 sessionState.isThinking = false
@@ -1818,12 +1939,12 @@ final class ClaudeCodeManager: ObservableObject {
             // Esc, read from the host's transcript (`handleRemoteTranscript`); hooks have no
             // event for it.
             sessionState.activeTools.removeAll()
-            sessionState.pendingInputRequests.removeAll()
+            sessionState.inputRequests.removeAll()
             sessionState.isThinking = false
             sessionState.turnStartTime = nil
         case "Stop":
             sessionState.activeTools.removeAll()
-            sessionState.pendingInputRequests.removeAll()
+            sessionState.inputRequests.removeAll()
             sessionState.isThinking = false
             let turnStart = sessionState.turnStartTime
             sessionState.turnStartTime = nil
@@ -1838,11 +1959,12 @@ final class ClaudeCodeManager: ObservableObject {
                   Self.attentionNotificationTypes.contains(type) else { return }
             if sessionState.isAwaitingInput { break }
             if type != "permission_prompt" {
-                let id = sessionState.activeTools.first?.id ?? "notification"
-                sessionState.pendingInputRequests.append(ClaudeInputRequest(id: id, input: nil))
+                let id = sessionState.activeTools.first?.id ?? ClaudeInputRequest.notificationID
+                if sessionState.inputRequests.contains(where: { $0.id == id }) { break }
+                sessionState.inputRequests.append(marked(ClaudeInputRequest(id: id, input: nil)))
                 break
             }
-            sessionState.needsPermission = true
+            sessionState.needsPermission = PermissionRequestCenter.shared.hasClaudeApproval(sessionId: session.id)
         default:
             return
         }
@@ -2070,6 +2192,7 @@ final class ClaudeCodeManager: ObservableObject {
             }
             for line in block.split(separator: 0x0A).reversed() where line.range(of: marker) != nil {
                 if let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                   json["isCompactSummary"] as? Bool != true, json["isMeta"] as? Bool != true,
                    let raw = json["timestamp"] as? String,
                    let date = lineTimestampFormatters.lazy.compactMap({ $0.date(from: raw) }).first {
                     return date
@@ -2088,20 +2211,29 @@ final class ClaudeCodeManager: ObservableObject {
     /// Every project folder with its transcripts: the file-system part of a scan, safe off the
     /// main thread. Listing 78 folders and reading the dates of their 447 files was most of
     /// each scan's main-thread time (20–50 ms, sampled 2026-11-18).
-    nonisolated static func projectFolders(in projectsDir: URL) -> [ProjectFolder] {
+    ///
+    /// `known` is an earlier listing and `changed` the names of the folders written in since:
+    /// those, any folder `known` lacks and any reached through a link (whose files the events
+    /// don't cover) are listed; the others are taken from `known` as they were.
+    nonisolated static func projectFolders(in projectsDir: URL, keeping known: [ProjectFolder] = [],
+                                           except changed: Set<String> = []) -> [ProjectFolder] {
         let fm = FileManager.default
         // Whether an entry is a folder comes with the listing; only a symbolic link
         // still needs its own look (a stat per folder, every scan, was pure overhead).
         guard let entries = try? fm.contentsOfDirectory(at: projectsDir, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return [] }
-        return entries
-            .filter { url in
-                let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                if values?.isDirectory == true { return true }
-                guard values?.isSymbolicLink != false else { return false }
-                var isDir: ObjCBool = false
-                return fm.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+        let kept = Dictionary(known.map { ($0.dir.lastPathComponent, $0) }, uniquingKeysWith: { first, _ in first })
+        return entries.compactMap { url in
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            if values?.isDirectory == true {
+                let name = url.lastPathComponent
+                if let folder = kept[name], !changed.contains(name) { return folder }
+                return ProjectFolder(dir: url, transcripts: transcripts(in: url))
             }
-            .map { ProjectFolder(dir: $0, transcripts: transcripts(in: $0)) }
+            guard values?.isSymbolicLink != false else { return nil }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { return nil }
+            return ProjectFolder(dir: url, transcripts: transcripts(in: url))
+        }
     }
 
     struct Transcript: Sendable {
@@ -2145,9 +2277,14 @@ extension ClaudeCodeManager {
     /// `--demo`: every session comes from `DemoDriver` instead of a transcript.
     func demoApply(sessions: [ClaudeSession], states: [String: ClaudeCodeState]) {
         availableSessions = sessions
-        sessionStates = states
+        // Rebuilt on every step, so what was withdrawn is marked again.
+        sessionStates = states.mapValues { state in
+            var state = state
+            state.inputRequests = state.inputRequests.map(marked)
+            return state
+        }
         selectedSession = sessions.first
-        state = sessions.first.flatMap { states[$0.id] } ?? ClaudeCodeState()
+        state = sessions.first.flatMap { sessionStates[$0.id] } ?? ClaudeCodeState()
     }
 
     func demoComplete(_ turn: CompletedTurn) {

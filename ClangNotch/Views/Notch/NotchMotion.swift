@@ -78,7 +78,7 @@ extension View {
 }
 
 /// How text is lit like the notch glow: a bright band sweeps across it every 3s (the glow's
-/// sweep period). With a `secondary` colour (Claude and Codex both working) the text
+/// sweep period). With a `secondary` colour (two agents working) the text
 /// eases from one agent's colour to the other's and back every 6s. Paused when idle.
 struct GlowSweepText {
     var active: Bool
@@ -242,7 +242,7 @@ final class SweptTextView: NSView {
 }
 
 /// The 요약 줄's status dot. Grey when quiet; while working it breathes in the working
-/// agent's colour, and with a `secondary` (both agents working) it eases between the two
+/// agent's colour, and with a `secondary` (two agents working) it eases between the two
 /// colours on `GlowSweepText`'s 6s cycle, so dot and text change together.
 /// Core Animation since 2026-11-16: as a 25 fps `TimelineView` it kept SwiftUI drawing the open
 /// notch over again for as long as anything worked.

@@ -35,7 +35,7 @@ enum CodexAppIPC {
     /// (GitHub issue #1; reproduced 2026-11-15 on the app 26.1106). The window answers a steer
     /// for a thread whose turn has ended with an error at once, sending nothing.
     static func sendMessage(threadId: String, text: String,
-                            socketPath: String = NSHomeDirectory() + "/.codex/ipc/ipc.sock") -> Outcome {
+                            socketPath: String = CodexAnswerRoute.appSocket) -> Outcome {
         let fd = connect(to: socketPath)
         guard fd >= 0 else { return .refused }
         defer { close(fd) }

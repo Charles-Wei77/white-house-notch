@@ -18,6 +18,11 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
         debugLog("[WhatsNew] settings from an earlier run: \(hadSettings)")
         NSApp.setActivationPolicy(.accessory)
 
+        #if DEBUG
+        // `--bill-samples`: only the notch's bill in each of its states (`BillSamples`), to look at.
+        if MainActor.assumeIsolated({ BillSamples.showIfAsked() }) { return }
+        #endif
+
         // ssh started this copy to ask the user something (`SSHHost`): it answers and exits.
         if SSHAskpass.runIfRequested() { return }
 
@@ -27,13 +32,16 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 UICoordinator.shared.setupUI()
                 DemoDriver.shared.start()
+                MotionRecord.start()
             }
             return
         }
 
         #if !DEBUG
         // Another ClangNotch already running: the newer of the two stays (`SingleInstance`).
-        if MainActor.assumeIsolated({ SingleInstance.thisCopyShouldQuit() }) {
+        // A `--motion-bench` copy runs beside the installed one and quits by itself.
+        if !MainActor.assumeIsolated({ MotionBench.isActive }),
+           MainActor.assumeIsolated({ SingleInstance.thisCopyShouldQuit() }) {
             NSApp.terminate(nil)
             return
         }
@@ -41,11 +49,30 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
 
         Task { @MainActor in
             UICoordinator.shared.setupUI()
+            MotionBench.start()
         }
 
+        // A `--motion-bench` copy beside the installed one reads what it reads and leaves the
+        // rest to it: the hook port, the remote mirrors, the system's sounds and volume, update
+        // notes (settings both write).
+        let benchCopy = MainActor.assumeIsolated { MotionBench.isActive }
+        if !benchCopy { RunningMark.set() }
+
         Task { @MainActor in
-            HookReceiver.shared.start()
+            if !benchCopy { HookReceiver.shared.start() }
+            // White House: agent-autoloop's open cards are the 待签法案.
+            AutoloopManager.shared.start()
+            #if DEBUG
+            AutoloopManager.shared.selfTestIfAsked()
+            #endif
+            // What the sessions have handed to Codex and Gemini, under each of them.
+            HandoffManager.shared.start()
+            // 夜里处理的事项: when the user was away, for the brief to list what happened.
+            Overnight.shared.start()
+            SeenSessions.shared.start()
+            PresidentsBriefModel.preloadLedger()
         }
+        if benchCopy { return }
 
         Task { @MainActor in
             AppSettings.shared.migrateRemoteSwitches()
@@ -59,6 +86,14 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
         if let index = arguments.firstIndex(of: "--settings"), index + 1 < arguments.count,
            let page = SettingsPage(rawValue: arguments[index + 1]) {
             Task { @MainActor in self.showSettingsWindow(page: page) }
+        }
+
+        // `--white-house`: the President's Daily Brief window at launch, to look at it.
+        if arguments.contains("--white-house") {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                PresidentsBriefWindowController.shared.show()
+            }
         }
 
         Task { @MainActor in
@@ -85,7 +120,10 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        RunningMark.clear()
         MainActor.assumeIsolated {
+            // 撤案 still inside its undo window: resolve them before going.
+            AutoloopManager.shared.commitWithdrawalsBeforeQuit()
             RemoteClaudeManager.shared.stopAll()
             RemoteCodexManager.shared.stopAll()
             HookReceiver.shared.stop()
@@ -129,7 +167,7 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
         window.toolbarStyle = .unified
         window.isMovableByWindowBackground = true
         window.contentViewController = hostingController
-        window.title = L("ClangNotch 설정", "ClangNotch Settings")
+        window.title = L("ClangNotch 설정", "ClangNotch Settings", "ClangNotch 设置")
         // New key: the old one restores the tab-style window's 600×560 frame.
         window.setFrameAutosaveName("SettingsWindowSidebar")
         // The saved frame can be from a build that sized the window wrong, so the size is set

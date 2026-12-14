@@ -11,9 +11,9 @@ enum MacEnergyMode: Equatable {
 
     var label: String {
         switch self {
-        case .automatic: return L("자동", "Auto")
-        case .lowPower: return L("저전력", "Low Power")
-        case .highPower: return L("고성능", "High Power")
+        case .automatic: return L("자동", "Auto", "自动")
+        case .lowPower: return L("저전력", "Low Power", "低功耗")
+        case .highPower: return L("고성능", "High Power", "高性能")
         }
     }
 

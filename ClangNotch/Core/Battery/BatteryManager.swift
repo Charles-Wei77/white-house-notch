@@ -9,7 +9,7 @@ struct BatteryPart: Equatable, Codable {
     let percent: Int
 
     /// `label` doubles as a stored key ("케이스"), so translate only for display.
-    var displayLabel: String { label == "케이스" ? L("케이스", "Case") : label }
+    var displayLabel: String { label == "케이스" ? L("케이스", "Case", "充电盒") : label }
 }
 
 struct BatteryDevice: Identifiable, Equatable, Codable {
@@ -512,10 +512,10 @@ final class BatteryManager: ObservableObject {
 
     private func checkAlerts() {
         for device in devices {
-            // 맥은 macOS가 이미 저전력 경고를 띄우므로 시스템 알림은 중복이다. 드롭다운만.
-            if device.id == "mac" { dropLowBatteryCard(device, level: device.displayLevel); continue }
             // 캐시값으로 울리면 오작동이다. 실시간으로 확인된 것만.
             guard device.live else { continue }
+            // 맥은 macOS가 이미 저전력 경고를 띄우므로 시스템 알림은 중복이다. 드롭다운만.
+            if device.id == "mac" { dropLowBatteryCard(device, level: device.displayLevel); continue }
 
             // 헤더와 같은 기준: 에어팟은 케이스를 뺀다. 케이스가 낮을 때마다 꺼낼 때 울렸다(2026-10-24).
             // 다시 장전하는 건 충전 중인 유닛까지 넣은 잔량으로 본다: 부족한 유닛을 케이스에 잠깐
@@ -591,8 +591,8 @@ final class BatteryManager: ObservableObject {
 
     private func notify(_ device: BatteryDevice) {
         let content = UNMutableNotificationContent()
-        content.title = L("\(device.name) 배터리 부족", "\(device.name) battery low")
-        content.body = L("\(device.displayLevel)% 남았습니다.", "\(device.displayLevel)% left.")
+        content.title = L("\(device.name) 배터리 부족", "\(device.name) battery low", "\(device.name) 电量低")
+        content.body = L("\(device.displayLevel)% 남았습니다.", "\(device.displayLevel)% left.", "剩余 \(device.displayLevel)%。")
         content.sound = .default
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: "battery-\(device.id)", content: content, trigger: nil)

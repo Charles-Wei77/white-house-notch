@@ -6,7 +6,8 @@ import Foundation
 // Speed is left out (it only drops after the open panel closes mid-test).
 // Every event order is tried, so a rule that breaks comes with the shortest path to it.
 // It found a dropdown left down and empty, and a Done or question that never came down
-// (2026-11-17). When those handlers change, change this the same way and run it.
+// (2026-11-17), then a Done taken off the wait behind a panel opened mid-fold (2026-12-10).
+// When those handlers change, change this the same way and run it.
 
 enum Notch: Hashable { case closed, peeking, open }
 enum FoldClear: Hashable { case none, permission, done, media }
@@ -60,7 +61,7 @@ func handlePermissionQueue(_ s: inout S) {
             fold(&s); s.fold = .permission; return
         }
         s.showPerm = false
-        if s.notch != .open { restorePeek(&s) }
+        restorePeek(&s)
     }
 }
 
@@ -72,7 +73,7 @@ func showInputNotice(_ s: inout S) {
 
 func dismissQuestionNotice(_ s: inout S) {
     s.showQ = false
-    if s.notch != .open { restorePeek(&s) }
+    restorePeek(&s)
 }
 
 func showDoneNotice(_ s: inout S) { s.done = true; peek(&s) }
@@ -83,7 +84,7 @@ func dismissDoneNotice(_ s: inout S) {
         fold(&s); s.fold = .done; return
     }
     s.done = false
-    if s.notch != .open { restorePeek(&s) }
+    restorePeek(&s)
 }
 
 func dismissTetherNotice(_ s: inout S) {
@@ -98,10 +99,11 @@ func dismissMedia(_ s: inout S) {
         fold(&s); s.fold = .media; return
     }
     s.media = false
-    if s.notch != .open { restorePeek(&s) }
+    restorePeek(&s)
 }
 
 func restorePeek(_ s: inout S) {
+    guard s.notch != .open else { return }
     if s.queue { handlePermissionQueue(&s) }
     else if s.showQ, s.question { showInputNotice(&s) }
     else if s.tether { peek(&s) }
@@ -185,11 +187,62 @@ let rules: [(String, (S) -> Bool)] = [
         let waiting = s.queue || (s.question && s.showQ) || s.pendingDone
         return !waiting || s.notch != .closed || s.fold != .none || s.settle
      }),
+    ("A Done taken off the wait is on screen (not behind the open panel, to time out unseen)",
+     { s in !s.done || s.notch == .peeking || s.fold == .done }),
 ]
+
+@MainActor final class HoverFixture {
+    enum TrackpadHaptics { static func tap(strength: Int) {} }
+    let settings = (notchOpensOnHover: false, notchOpenDelay: 0.1, notchHapticsEnabled: false, notchHapticStrength: 0)
+    var notchState = Notch.closed
+    var notchVM: HoverFixture { self }
+    var hoverTask, doneNoticeTask, mediaNoticeTask, housingWatch: Task<Void, Never>?
+    var notchHovered = false, isMenuTracking = false, notchFieldHasDraft = false
+    var showQuestionNotice = false, showDecisionNotice = false
+    var doneNotice, mediaNotice: Int?
+    var hoverExitNotBefore = Date.distantPast
+    var doneScheduled = false, mediaScheduled = false
+    func closeNotch() { notchState = .closed }
+    func openSelectedMode() {}
+    func watchHousing() {}
+    func scheduleDoneNoticeDismiss(after: Double) { doneScheduled = true }
+    func scheduleMediaNoticeDismiss(after: Double) { mediaScheduled = true }
+}
 
 @main
 struct NotchDropdownModelChecks {
-    static func main() {
+    @MainActor static func main() async {
+        for kind in ["question", "decision", "done", "media"] {
+            let hover = HoverFixture()
+            hover.handleHover(false)
+            switch kind {
+            case "question": hover.showQuestionNotice = true
+            case "decision": hover.showDecisionNotice = true
+            case "done": hover.doneNotice = 1
+            default: hover.mediaNotice = 1
+            }
+            hover.notchVM.notchState = .peeking
+            await hover.hoverTask?.value
+            precondition(hover.notchState == .peeking, "An old exit closed a newly arrived \(kind)")
+        }
+
+        for media in [false, true] {
+            let hover = HoverFixture()
+            hover.notchState = .peeking
+            if media {
+                hover.mediaNotice = 1
+                hover.mediaNoticeTask = Task { try? await Task.sleep(for: .seconds(10)) }
+            } else {
+                hover.doneNotice = 1
+                hover.doneNoticeTask = Task { try? await Task.sleep(for: .seconds(10)) }
+            }
+            hover.handleHover(true)
+            hover.showDecisionNotice = true
+            hover.handleHover(false)
+            precondition(media ? hover.mediaScheduled : hover.doneScheduled,
+                         "A paused dropdown behind a permission must time out after the pointer leaves")
+        }
+
         // Breadth-first from a quiet closed notch: every reachable state, with the event path to it.
         var parent: [S: (S, E)] = [:]
         var order = [S()]
@@ -210,6 +263,7 @@ struct NotchDropdownModelChecks {
             print("BREAKS: \(name)")
             for (n, e) in path.reversed().enumerated() { print("  \(n + 1). \(e)") }
         }
+        fflush(stdout)  // A failing run is often piped to a file: the path goes out before the trap.
         precondition(!broken, "a dropdown rule breaks; see the path above")
         print("NotchDropdownModelChecks: \(order.count) states, all rules hold")
     }

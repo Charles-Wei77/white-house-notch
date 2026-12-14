@@ -20,12 +20,14 @@ final class ClipboardManager: ObservableObject {
     /// Copied images live here rather than in memory, and go when their item goes.
     static let imageFolder: URL = {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        return caches.appendingPathComponent("com.clangerror.ClangNotch/Clipboard", isDirectory: true)
+        return caches.appendingPathComponent("com.charles.whitehousenotch/Clipboard", isDirectory: true)
     }()
 
     private init() {
-        // Images from a previous run have no item any more.
-        try? FileManager.default.removeItem(at: Self.imageFolder)
+        // A verification copy shares the running app's cache.
+        if !CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--") }) {
+            try? FileManager.default.removeItem(at: Self.imageFolder)
+        }
         if AppSettings.shared.enableClipboardHistory { start() }
     }
 
@@ -96,7 +98,7 @@ final class ClipboardManager: ObservableObject {
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self],
                                              options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             let names = urls.map(\.lastPathComponent)
-            let text = names.count == 1 ? names[0] : L("\(names[0]) 외 \(names.count - 1)개", "\(names[0]) and \(names.count - 1) more")
+            let text = names.count == 1 ? names[0] : L("\(names[0]) 외 \(names.count - 1)개", "\(names[0]) and \(names.count - 1) more", "\(names[0]) 和另外 \(names.count - 1) 个")
             return ClipboardItem(text: text, copiedAt: Date(), kind: .files(urls))
         }
         if let type = [NSPasteboard.PasteboardType.png, .tiff].first(where: types.contains),
@@ -116,7 +118,7 @@ final class ClipboardManager: ObservableObject {
         guard (try? data.write(to: file)) != nil else { return nil }
         let rep = image.representations.first
         let pixels = CGSize(width: rep?.pixelsWide ?? Int(image.size.width), height: rep?.pixelsHigh ?? Int(image.size.height))
-        let label = L("이미지 \(Int(pixels.width))×\(Int(pixels.height))", "Image \(Int(pixels.width))×\(Int(pixels.height))")
+        let label = L("이미지 \(Int(pixels.width))×\(Int(pixels.height))", "Image \(Int(pixels.width))×\(Int(pixels.height))", "图片 \(Int(pixels.width))×\(Int(pixels.height))")
         return ClipboardItem(text: label, copiedAt: Date(),
                              kind: .image(file: file, type: type, thumbnail: Self.thumbnail(of: image)))
     }
@@ -141,14 +143,17 @@ final class ClipboardManager: ObservableObject {
 
     func copyToClipboard(_ item: ClipboardItem) {
         guard !DemoMode.isActive else { return }
-        pasteboard.clearContents()
         switch item.kind {
         case .text:
+            pasteboard.clearContents()
             pasteboard.setString(item.text, forType: .string)
         case .files(let urls):
+            pasteboard.clearContents()
             pasteboard.writeObjects(urls as [NSURL])
         case .image(let file, let type, _):
-            if let data = try? Data(contentsOf: file) { pasteboard.setData(data, forType: type) }
+            guard let data = try? Data(contentsOf: file) else { return }
+            pasteboard.clearContents()
+            pasteboard.setData(data, forType: type)
         }
         // Update lastChangeCount so our own write doesn't appear as a new item
         lastChangeCount = pasteboard.changeCount

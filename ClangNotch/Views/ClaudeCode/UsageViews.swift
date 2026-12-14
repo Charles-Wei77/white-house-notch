@@ -102,9 +102,9 @@ enum UsagePace {
 
         var label: String {
             switch self {
-            case .easy: return L("여유", "Easy")
-            case .brisk: return L("약간 빠름", "A bit fast")
-            case .fast: return L("빠름", "Fast")
+            case .easy: return L("여유", "Easy", "宽松")
+            case .brisk: return L("약간 빠름", "A bit fast", "有点快")
+            case .fast: return L("빠름", "Fast", "很快")
             }
         }
 
@@ -129,17 +129,17 @@ enum UsagePace {
         // of the window (15 minutes of 5 hours, 8 hours of a week) early.
         if rate > 0, (100 - percent) / rate < remaining - window * 0.05 {
             let timeToFull = (100 - percent) / rate
-            return (.fast, L("\(duration(timeToFull)) 뒤 한도 도달", "limit in \(duration(timeToFull))"))
+            return (.fast, L("\(duration(timeToFull)) 뒤 한도 도달", "limit in \(duration(timeToFull))", "\(duration(timeToFull)) 后到上限"))
         }
         let projected = min(100, Int((percent + rate * remaining).rounded()))
-        return (projected >= 80 ? .brisk : .easy, L("리셋 때 약 \(projected)%", "about \(projected)% at reset"))
+        return (projected >= 80 ? .brisk : .easy, L("리셋 때 약 \(projected)%", "about \(projected)% at reset", "重置时约 \(projected)%"))
     }
 
     private static func duration(_ seconds: TimeInterval) -> String {
         let minutes = max(1, Int(seconds / 60))
-        if minutes < 60 { return L("\(minutes)분", "\(minutes)m") }
-        if minutes < 1_440 { return L("\(minutes / 60)시간 \(minutes % 60)분", "\(minutes / 60)h \(minutes % 60)m") }
-        return L("\(minutes / 1_440)일 \(minutes % 1_440 / 60)시간", "\(minutes / 1_440)d \(minutes % 1_440 / 60)h")
+        if minutes < 60 { return L("\(minutes)분", "\(minutes)m", "\(minutes)分") }
+        if minutes < 1_440 { return L("\(minutes / 60)시간 \(minutes % 60)분", "\(minutes / 60)h \(minutes % 60)m", "\(minutes / 60)小时\(minutes % 60)分") }
+        return L("\(minutes / 1_440)일 \(minutes % 1_440 / 60)시간", "\(minutes / 1_440)d \(minutes % 1_440 / 60)h", "\(minutes / 1_440)天\(minutes % 1_440 / 60)小时")
     }
 }
 
@@ -277,10 +277,10 @@ struct ClaudeUsageNotchSection: View {
                 // A window can sit well under 100% while a different one is what's actually
                 // blocking, so say so outright, and whether it is the account or one model.
                 if usageManager.usageData.accountLimitReached {
-                    limitBadge(L("한도 도달", "Limit reached"), tint: .red)
+                    limitBadge(L("한도 도달", "Limit reached", "已达上限"), tint: .red)
                 } else if !usageManager.usageData.spentModels.isEmpty {
                     let models = usageManager.usageData.spentModels.joined(separator: ", ")
-                    limitBadge(L("\(models) 한도 도달", "\(models) limit reached"), tint: .orange)
+                    limitBadge(L("\(models) 한도 도달", "\(models) limit reached", "\(models) 已达上限"), tint: .orange)
                 }
                 Spacer(minLength: 0)
                 nextPollCountdown
@@ -321,7 +321,7 @@ struct ClaudeUsageNotchSection: View {
             Button(action: refreshNow) {
                 HStack(spacing: 3) {
                     Image(systemName: "lock.fill")
-                    Text(L("인증 필요 · 인증하기", "Sign-in needed · Sign in"))
+                    Text(L("인증 필요 · 인증하기", "Sign-in needed · Sign in", "需要登录 · 登录"))
                 }
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundColor(.orange)
@@ -330,7 +330,7 @@ struct ClaudeUsageNotchSection: View {
         } else if usageManager.isLoading {
             HStack(spacing: 3) {
                 Image(systemName: "arrow.clockwise")
-                Text(L("갱신 중", "Refreshing"))
+                Text(L("갱신 중", "Refreshing", "正在刷新"))
             }
             .font(.system(size: 10, weight: .medium))
             .foregroundColor(NotchPalette.ink.opacity(0.5))
@@ -339,7 +339,7 @@ struct ClaudeUsageNotchSection: View {
                 let remaining = max(0, next.timeIntervalSince(context.date))
                 HStack(spacing: 3) {
                     Image(systemName: "timer")
-                    Text(remaining >= 1 ? Self.formatCountdown(remaining) : L("곧", "soon"))
+                    Text(remaining >= 1 ? Self.formatCountdown(remaining) : L("곧", "soon", "马上"))
                 }
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
                 .foregroundColor(NotchPalette.ink.opacity(0.5))
@@ -351,8 +351,8 @@ struct ClaudeUsageNotchSection: View {
     static func formatCountdown(_ seconds: TimeInterval) -> String {
         let total = Int(seconds.rounded())
         // Polling pauses for days once the weekly window is spent; mm:ss reads as nonsense there.
-        if total >= 86_400 { return L("\(total / 86_400)일 \(total % 86_400 / 3600)시간", "\(total / 86_400)d \(total % 86_400 / 3600)h") }
-        if total >= 3_600 { return L("\(total / 3_600)시간 \(total % 3_600 / 60)분", "\(total / 3_600)h \(total % 3_600 / 60)m") }
+        if total >= 86_400 { return L("\(total / 86_400)일 \(total % 86_400 / 3600)시간", "\(total / 86_400)d \(total % 86_400 / 3600)h", "\(total / 86_400)天\(total % 86_400 / 3600)小时") }
+        if total >= 3_600 { return L("\(total / 3_600)시간 \(total % 3_600 / 60)분", "\(total / 3_600)h \(total % 3_600 / 60)m", "\(total / 3_600)小时\(total % 3_600 / 60)分") }
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
@@ -361,10 +361,10 @@ struct ClaudeUsageNotchSection: View {
         VStack(alignment: .leading, spacing: 8) {
             if hasData {
                 if let fiveHour = usageManager.usageData.fiveHour {
-                    UsageBarRow(label: L("5시간", "5h"), data: fiveHour, icon: "clock", window: 5 * 3_600)
+                    UsageBarRow(label: L("5시간", "5h", "5小时"), data: fiveHour, icon: "clock", window: 5 * 3_600)
                 }
                 if let sevenDay = usageManager.usageData.sevenDay {
-                    UsageBarRow(label: L("7일", "7d"), data: sevenDay, icon: "calendar")
+                    UsageBarRow(label: L("7일", "7d", "7天"), data: sevenDay, icon: "calendar")
                 }
                 // Per-model weekly caps block on their own: Opus can be spent
                 // while the overall 7-day window still reads low.
@@ -403,17 +403,17 @@ struct ClaudeUsageNotchSection: View {
     }
 
     private var statusText: String {
-        if needsReauth { return L("눌러서 인증하기 (사용량 새로고침)", "Click to sign in (refreshes usage)") }
-        if !usageManager.isConfigured { return L("Claude Code 로그인이 필요해요", "Sign in to Claude Code first") }
+        if needsReauth { return L("눌러서 인증하기 (사용량 새로고침)", "Click to sign in (refreshes usage)", "点击登录（刷新用量）") }
+        if !usageManager.isConfigured { return L("Claude Code 로그인이 필요해요", "Sign in to Claude Code first", "请先登录 Claude Code") }
         if let error = usageManager.lastError {
             switch error {
-            case .tokenExpired: return L("토큰 만료 — Claude Code 실행 후 누르기", "Token expired — run Claude Code, then click")
-            case .unauthorized: return L("인증이 거부됐어요 — 눌러서 재시도", "Sign-in rejected — click to retry")
-            case .rateLimited: return L("요청 한도 도달 — 잠시 후 재시도", "Rate limited — retrying shortly")
-            default: return L("사용량을 불러오지 못했어요", "Couldn't load usage")
+            case .tokenExpired: return L("토큰 만료 — Claude Code 실행 후 누르기", "Token expired — run Claude Code, then click", "令牌过期 — 运行一下 Claude Code 再点击")
+            case .unauthorized: return L("인증이 거부됐어요 — 눌러서 재시도", "Sign-in rejected — click to retry", "登录被拒绝 — 点击重试")
+            case .rateLimited: return L("요청 한도 도달 — 잠시 후 재시도", "Rate limited — retrying shortly", "请求太频繁 — 稍后重试")
+            default: return L("사용량을 불러오지 못했어요", "Couldn't load usage", "用量加载失败")
             }
         }
-        return L("사용량 불러오는 중…", "Loading usage…")
+        return L("사용량 불러오는 중…", "Loading usage…", "正在加载用量…")
     }
 
     private var statusIcon: String {
@@ -440,7 +440,7 @@ struct ClaudeUsageSettingsView: View {
             // Claude Code account (auto-detected)
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(L("Claude Code 계정", "Claude Code Account"))
+                    Text(L("Claude Code 계정", "Claude Code Account", "Claude Code 账号"))
                         .font(.caption)
                         .foregroundColor(.secondary)
 
@@ -451,13 +451,13 @@ struct ClaudeUsageSettingsView: View {
                         Circle()
                             .fill(usageManager.isConfigured ? Color.green : Color.orange)
                             .frame(width: 8, height: 8)
-                        Text(usageManager.isConfigured ? L("감지됨", "Detected") : L("감지 안 됨", "Not detected"))
+                        Text(usageManager.isConfigured ? L("감지됨", "Detected", "已检测到") : L("감지 안 됨", "Not detected", "未检测到"))
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
                 }
 
-                Text(L("Claude Code가 이 Mac에 저장한 토큰 사용 · 따로 로그인이나 API 키 필요 없음 · 감지 안 되면 Claude Code에서 로그인", "Uses the token Claude Code stored on this Mac · no login or API key needed · sign in with Claude Code if not detected"))
+                Text(L("Claude Code가 이 Mac에 저장한 토큰 사용 · 따로 로그인이나 API 키 필요 없음 · 감지 안 되면 Claude Code에서 로그인", "Uses the token Claude Code stored on this Mac · no login or API key needed · sign in with Claude Code if not detected", "使用 Claude Code 存在这台 Mac 上的令牌 · 无需登录或 API 密钥 · 没检测到的话请先登录 Claude Code"))
                     .font(.caption2)
                     .foregroundColor(.secondary.opacity(0.7))
             }
@@ -466,21 +466,21 @@ struct ClaudeUsageSettingsView: View {
 
             // Refresh Settings
             VStack(alignment: .leading, spacing: 8) {
-                Picker(L("새로고침 방식", "Refresh Mode"), selection: $settings.claudeUsageRefreshMode) {
-                    Text(L("자동", "Smart")).tag("smart")
-                    Text(L("고정", "Fixed")).tag("fixed")
+                Picker(L("새로고침 방식", "Refresh Mode", "刷新方式"), selection: $settings.claudeUsageRefreshMode) {
+                    Text(L("자동", "Smart", "智能")).tag("smart")
+                    Text(L("고정", "Fixed", "固定")).tag("fixed")
                 }
                 .pickerStyle(.segmented)
 
                 if settings.claudeUsageRefreshMode == "fixed" {
-                    Picker(L("간격", "Interval"), selection: $settings.claudeUsageRefreshInterval) {
+                    Picker(L("간격", "Interval", "间隔"), selection: $settings.claudeUsageRefreshInterval) {
                         ForEach([5, 10, 15, 30], id: \.self) { minutes in
-                            Text(L("\(minutes)분", "\(minutes) minutes")).tag(minutes * 60)
+                            Text(L("\(minutes)분", "\(minutes) minutes", "\(minutes) 分钟")).tag(minutes * 60)
                         }
                     }
                 } else {
                     HStack {
-                        Text(L("현재 모드", "Current Mode"))
+                        Text(L("현재 모드", "Current Mode", "当前方式"))
                             .font(.caption)
                         Spacer()
                         Text(monitoringModeText)
@@ -513,8 +513,8 @@ struct ClaudeUsageSettingsView: View {
     private var monitoringModeText: String {
         let minutes = Int(usageManager.currentMonitoringMode.interval / 60)
         return usageManager.currentMonitoringMode == .active
-            ? L("활성 · \(minutes)분마다", "Active · every \(minutes) min")
-            : L("대기 · \(minutes)분마다", "Idle · every \(minutes) min")
+            ? L("활성 · \(minutes)분마다", "Active · every \(minutes) min", "活跃 · 每 \(minutes) 分钟")
+            : L("대기 · \(minutes)분마다", "Idle · every \(minutes) min", "空闲 · 每 \(minutes) 分钟")
     }
 }
 

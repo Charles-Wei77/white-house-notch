@@ -7,18 +7,19 @@ enum NotchMode: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var expandedSize: CGSize { openNotchSize }
+    /// The widest this tab opens; `ClangNotchContentView.openPanelSize` narrows it to its content.
+    var expandedSize: CGSize { CGSize(width: openNotchMaxWidth, height: openNotchSize.height) }
 
     /// 탐색 메뉴와 설정에서 표시하는 이름.
     var label: String {
         switch self {
-        case .ai:           return "Agents"
-        case .clipboard:    return "Clipboard"
-        case .volume:       return "Volume"
+        case .ai:           return L("Agents", "Agents", "Agent")
+        case .clipboard:    return L("Clipboard", "Clipboard", "剪贴板")
+        case .volume:       return L("Volume", "Volume", "音量")
         case .sidecar:      return "Sidecar"
-        case .keyboardLock: return "Keyboard"
-        case .battery:      return "Battery"
-        case .speed:        return "Speed"
+        case .keyboardLock: return L("Keyboard", "Keyboard", "键盘")
+        case .battery:      return L("Battery", "Battery", "电量")
+        case .speed:        return L("Speed", "Speed", "网速")
         }
     }
 
@@ -30,82 +31,111 @@ enum NotchMode: String, CaseIterable, Identifiable {
 
 }
 
+/// The notch: closed (the wings beside the camera housing), peeking (a dropdown under it) or
+/// open (the panel). This file has its state, `body` and the modifier chains that follow the
+/// managers. The rest of the type is in the `ClangNotchContentView+….swift` files beside it:
+/// ClosedHeader (the wings) and ClosedJelly (how they come and go), Dropdowns and Questions
+/// (what comes down), AgentOverview, AgentsTab, Components and PanelSize (the open panel),
+/// SessionNavigation (going to a session's app).
 struct ClangNotchContentView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var notchVM = NotchViewModel()
-    @StateObject private var settings = AppSettings.shared
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @StateObject var notchVM = NotchViewModel()
+    @StateObject var settings = AppSettings.shared
     @StateObject private var appearance = NotchAppearance.shared
-    @StateObject private var claudeCodeManager = ClaudeCodeManager.shared
-    @StateObject private var codexManager = CodexManager.shared
+    @StateObject var claudeCodeManager = ClaudeCodeManager.shared
+    @StateObject var codexManager = CodexManager.shared
+    @StateObject var geminiManager = GeminiManager.shared
     // Not observed: only the tabs they are handed to read what these publish, and a copy
     // or a change in the sounding apps would otherwise redraw the whole notch.
     private let clipboardManager = ClipboardManager.shared
     private let audioMixer = AudioMixerManager.shared
     private let sidecarManager = SidecarManager.shared
-    @StateObject private var keyboardLockManager = KeyboardLockManager.shared
-    @StateObject private var batteryManager = BatteryManager.shared
-    @StateObject private var tetherMonitor = TetherPlaceMonitor.shared
-    @StateObject private var nowPlayingMonitor = NowPlayingMonitor.shared
-    @StateObject private var speedTest = SpeedTestManager.shared
+    @StateObject var keyboardLockManager = KeyboardLockManager.shared
+    @StateObject var batteryManager = BatteryManager.shared
+    @StateObject var tetherMonitor = TetherPlaceMonitor.shared
+    @StateObject var nowPlayingMonitor = NowPlayingMonitor.shared
+    @StateObject var speedTest = SpeedTestManager.shared
     /// Which closed wing the cursor rests on (`wingFade`).
     @ObservedObject private var ui = UICoordinator.shared
-    @State private var expandedMode: NotchMode = .ai
+    @State var expandedMode: NotchMode = .ai
     @State private var hoverTask: Task<Void, Never>?
     @State private var hoverExitNotBefore = Date.distantPast
     @State private var isMenuTracking = false
     @State private var showStartupGlow = false
     @State private var startupGlowTask: Task<Void, Never>?
-    @State private var showQuestionNotice = false
+    @State var showQuestionNotice = false
     /// The 질문 드롭다운 grown with its 확대 버튼 (Claude questions only).
-    @State private var questionExpanded = false
+    @State var questionExpanded = false
     /// The 닫기 알약 of the 질문 드롭다운 or 다음 단계 드롭다운 is open. Cleared as a dropdown
     /// comes in, not as one goes, so the one folding away keeps showing its capsule.
-    @State private var questionDismissOpen = false
-    @State private var codexInputRequest: CodexInputRequest?
-    @State private var claudeInputRequest: ClaudeInputRequest?
-    /// A Claude or Codex turn that just finished normally; the closed wings show Done for 3s.
-    @State private var doneFlash: DoneFlash?
-    @State private var doneFlashTask: Task<Void, Never>?
+    @State var questionDismissOpen = false
+    @State var codexInputRequest: CodexInputRequest?
+    @State var claudeInputRequest: ClaudeInputRequest?
+    /// A turn (any agent's) that just finished normally; the closed wings show Done for 3s.
+    @State var doneFlash: DoneFlash?
+    @State var doneFlashTask: Task<Void, Never>?
     /// Bumped when a working session reaches the hard hat (아이콘 모자), to redraw the wing.
-    @State private var hatClock = 0
-    @StateObject private var permissionCenter = PermissionRequestCenter.shared
-    @State private var showPermissionNotice = false
+    @State var hatClock = 0
+    @StateObject var permissionCenter = PermissionRequestCenter.shared
+    @StateObject var attention = AttentionGate.shared
+    @State var showPermissionNotice = false
+    /// White House: agent-autoloop's open cards. An ask card drops the 待签法案 dropdown.
+    @StateObject var autoloop = AutoloopManager.shared
+    @StateObject var withdrawals = BillWithdrawals.shared
+    @State var showBillNotice = false
+    /// The bill on screen, kept so the dropdown still shows it while folding away.
+    @State var shownBill: AutoloopCard?
+    /// A permission request or a 待签法案 holds the dropdown: both wait on a decision.
+    var showDecisionNotice: Bool { showPermissionNotice || showBillNotice }
     /// A `foldPeek` whose clear hasn't run yet; the after-close look leaves the notch to it.
-    @State private var foldingPeek = false
+    @State var foldingPeek = false
     /// The request on screen, kept so the dropdown still shows it while folding away.
-    @State private var shownPermission: PermissionRequestItem?
+    @State var shownPermission: PermissionRequestItem?
     /// The request whose 전체 보기 was pressed.
-    @State private var expandedPermission: UUID?
+    @State var expandedPermission: UUID?
     /// The session the 세션 화면 shows, opened from a 세션 줄.
     @State private var sessionDetail: SessionDetailTarget?
-    @State private var doneNotice: DoneNotice?
+    /// The open header's 요약 줄 as drawn (it is `fixedSize`), for `openPanelSize`.
+    @State var overviewWidth: CGFloat = 230
+    /// The Agents tab's scroll content as laid out (sections and their padding), for
+    /// `openPanelSize`'s height. Nil until the tab has been on screen once.
+    @State var aiContentHeight: CGFloat?
+    /// The tab chips' row as drawn, for the same.
+    @State var modeSwitcherHeight: CGFloat = 32
+    @State var doneNotice: DoneNotice?
     /// The 미디어 드롭다운 attached to the notch (설정 -> 기능 -> 지금 재생 -> 노치에 붙음): the
     /// lowest dropdown, shown only into a closed notch, folding like the 완료 드롭다운.
-    @State private var mediaNotice: NowPlaying?
-    @State private var mediaNoticeTask: Task<Void, Never>?
+    @State var mediaNotice: NowPlaying?
+    @State var mediaNoticeTask: Task<Void, Never>?
     /// The cursor is on the notch: the attached player's close button shows only then.
-    @State private var notchHovered = false
-    /// While the cursor is on the attached player: whether it rests on the camera itself, which
-    /// opens the notch as it always does (the player's body holds it instead).
-    @State private var housingWatch: Task<Void, Never>?
-    @State private var doneNoticeTask: Task<Void, Never>?
+    @State var notchHovered = false
+    /// A click into the 回复… or 批示 field made the panel key; typing goes to the notch.
+    @State private var notchPanelKey = false
+    /// While the cursor is on the attached player with 碰到展开: whether it rests on the camera
+    /// itself, which opens the notch as it always does (the player's body holds it instead).
+    @State var housingWatch: Task<Void, Never>?
+    @State var doneNoticeTask: Task<Void, Never>?
     /// A finish that came while another dropdown held the notch; shown once that one goes.
-    @State private var pendingDoneNotice: DoneNotice?
-    @State private var showSpeedNotice = false
-    @State private var speedPeekTask: Task<Void, Never>?
-    @State private var speedDismissTask: Task<Void, Never>?
-    @State private var tetherPlaceName: String?
-    @State private var tetherNoticeTask: Task<Void, Never>?
-    @State private var closedJellyScaleX: CGFloat = 1
-    @State private var closedJellyScaleY: CGFloat = 1
-    @State private var closedJellyContentOpacity: Double = 1
-    @State private var showClosedJellyRipple = false
-    @State private var closedJellyTask: Task<Void, Never>?
-    @State private var showClosedJellyDismiss = false
-    @State private var closedJellyDismissTask: Task<Void, Never>?
-    @State private var closedDisplayedLabel = ""
-    @State private var pendingClosedLabel: String?
-    @State private var closedLabelTransitionTask: Task<Void, Never>?
+    /// Finishes that came while another dropdown held the notch, each session's latest, in the
+    /// order they came. Each comes down in its turn; one that waited past `doneNoticeKeep` is
+    /// skipped (its row still says what it came to).
+    @State var pendingDoneNotices: [DoneNotice] = []
+    static let doneNoticeKeep: TimeInterval = 600
+    @State var showSpeedNotice = false
+    @State var speedPeekTask: Task<Void, Never>?
+    @State var speedDismissTask: Task<Void, Never>?
+    @State var tetherPlaceName: String?
+    @State var tetherNoticeTask: Task<Void, Never>?
+    @State var closedJellyScaleX: CGFloat = 1
+    @State var closedJellyScaleY: CGFloat = 1
+    @State var closedJellyContentOpacity: Double = 1
+    @State var showClosedJellyRipple = false
+    @State var closedJellyTask: Task<Void, Never>?
+    @State var showClosedJellyDismiss = false
+    @State var closedJellyDismissTask: Task<Void, Never>?
+    @State var closedDisplayedLabel = ""
+    @State var pendingClosedLabel: String?
+    @State var closedLabelTransitionTask: Task<Void, Never>?
     /// False while the surface resizes between states; the glow waits for it.
     @State private var isGlowSettled = true
     @State private var glowSettleTask: Task<Void, Never>?
@@ -119,8 +149,15 @@ struct ClangNotchContentView: View {
         // for the wings, which must match `closedWingResizeAnimation` on the wing content.
         return notchVM.isSettlingClosed ? notchVM.closeAnimation : closedWingResizeAnimation
     }
-    private var modeSwitchAnimation: Animation {
+    var modeSwitchAnimation: Animation {
         reduceMotion ? .easeOut(duration: 0.12) : .interactiveSpring(response: 0.3, dampingFraction: 0.86)
+    }
+    /// The open panel re-fitting itself, to another tab or to what its tab now shows, moves on
+    /// the curve the content inside changes on. On the opening spring it was still swinging a
+    /// point or two wider and narrower for 0.3 s after the content had landed, and every point
+    /// re-wrapped the text in it (recorded 2026-12-13: the picture moved until 590 ms).
+    private var resizeAnimation: Animation {
+        notchVM.notchState == .open && !reduceMotion ? modeSwitchAnimation : sizeAnimation
     }
 
     private var modeContentTransition: AnyTransition {
@@ -129,31 +166,35 @@ struct ClangNotchContentView: View {
             : .blurFade(radius: 6).combined(with: .scale(scale: 0.985, anchor: .top))
     }
 
-    private let startupGlowColor = Color(red: 0.55, green: 0.8, blue: 0.9)
-    private let startupBrightColor = Color(red: 0.75, green: 0.9, blue: 1.0)
+    // White House: the startup sweep is gold trim.
+    private let startupGlowColor = WhiteHouse.gold
+    private let startupBrightColor = WhiteHouse.lightGold
+    /// Anything waiting on a signature (permission, question, 待签法案) glows deep red with a
+    /// gold sweep; working agents keep their own colours.
+    private let signatureGlowColor = WhiteHouse.red
+    private let signatureBrightColor = WhiteHouse.lightGold
     private let errorGlowColor = Color(red: 0.9, green: 0.2, blue: 0.2)
-    private let errorBrightColor = Color(red: 1.0, green: 0.3, blue: 0.3)
-    private let claudeGlowColor = Color(red: 0.9, green: 0.4, blue: 0.1)
+    let errorBrightColor = Color(red: 1.0, green: 0.3, blue: 0.3)
+    let claudeGlowColor = Color(red: 0.9, green: 0.4, blue: 0.1)
     private let claudeBrightColor = Color(red: 1.0, green: 0.55, blue: 0.2)
     // Raised to Claude-level luminance: the darker blue left the sweeping border
     // looking grainy and sluggish against the black notch.
-    private let codexGlowColor = Color(red: 0.2, green: 0.5, blue: 1.0)
+    let codexGlowColor = Color(red: 0.2, green: 0.5, blue: 1.0)
     private let codexBrightColor = Color(red: 0.5, green: 0.75, blue: 1.0)
     // The closed wing's GPT icon glow keeps the original Codex blue.
-    private let codexIndicatorColor = Color(red: 0.1, green: 0.3, blue: 0.7)
+    let codexIndicatorColor = Color(red: 0.1, green: 0.3, blue: 0.7)
     // Apple Pay's confirmation blue (dark-mode system blue).
-    private let doneBlue = Color(red: 0.04, green: 0.52, blue: 1.0)
+    let doneBlue = Color(red: 0.04, green: 0.52, blue: 1.0)
 
-    private struct DoneFlash: Equatable {
-        enum Source { case claude, codex }
+    struct DoneFlash: Equatable {
         let id = UUID()
-        let source: Source
+        let source: AgentKind
         /// The finished turn; tapping the Done wing goes to its session.
         var turn: CompletedTurn?
     }
 
-    private struct DoneNotice: Equatable {
-        let source: DoneFlash.Source
+    struct DoneNotice: Equatable {
+        let source: AgentKind
         let turn: CompletedTurn
         let projectName: String
         let at = Date()
@@ -164,7 +205,7 @@ struct ClangNotchContentView: View {
     }
 
     /// 설정 › 노치 › 노치 색, for the whole notch, closed wings included.
-    private var theme: NotchTheme { appearance.theme(settings) }
+    var theme: NotchTheme { appearance.theme(settings) }
 
     private var notchScheme: ColorScheme { theme.scheme }
 
@@ -177,31 +218,62 @@ struct ClangNotchContentView: View {
     }
 
     /// Determines if Claude Code has real activity (not just grace period)
-    private var claudeHasRealActivity: Bool {
+    var claudeHasRealActivity: Bool {
         claudeCodeManager.state.isActive
             || claudeCodeManager.sessionStates.values.contains { $0.isActive }
     }
 
     /// Determines if Codex has real activity (not just grace period)
-    private var codexHasRealActivity: Bool {
+    var codexHasRealActivity: Bool {
         settings.showSourceCodex && (codexManager.state.isActive
             || codexManager.sessionStates.values.contains { $0.isActive })
     }
 
-    private var hasSimultaneousClaudeCodexActivity: Bool {
-        claudeHasRealActivity && codexHasRealActivity
+    var geminiHasRealActivity: Bool {
+        settings.showSourceGemini && geminiManager.workingCount > 0
+    }
+
+    func glow(of agent: AgentKind) -> (glow: Color, bright: Color) {
+        switch agent {
+        case .claude: (claudeGlowColor, claudeBrightColor)
+        case .codex: (codexGlowColor, codexBrightColor)
+        case .gemini: (NotchPalette.antigravity, NotchPalette.antigravityBright)
+        }
+    }
+
+    /// The two agents whose colours share the glow while several work, left wing's first, as
+    /// the wings draw them. All three: Codex and Claude; Antigravity shows as the small icon.
+    var sharedGlow: (first: AgentKind, second: AgentKind)? {
+        switch (claudeHasRealActivity, codexHasRealActivity, geminiHasRealActivity) {
+        case (true, true, _): (.codex, .claude)
+        case (true, false, true): (.gemini, .claude)
+        case (false, true, true): (.codex, .gemini)
+        default: nil
+        }
+    }
+
+    /// The agent the glow speaks for on its own; its grace period counts once no other works.
+    var glowAgent: AgentKind {
+        if claudeHasRealActivity { return .claude }
+        if codexHasRealActivity { return .codex }
+        if geminiHasRealActivity { return .gemini }
+        if claudeCodeManager.hasAnySessionActivity { return .claude }
+        if settings.showSourceCodex && codexManager.hasAnySessionActivity { return .codex }
+        if settings.showSourceGemini && geminiManager.hasAnySessionActivity { return .gemini }
+        return .claude
     }
 
     /// Any AI source currently active.
     private var anyAIActive: Bool {
         claudeCodeManager.hasAnySessionActivity
             || (settings.showSourceCodex && codexManager.hasAnySessionActivity)
+            || (settings.showSourceGemini && geminiManager.hasAnySessionActivity)
     }
 
     /// Real work state used for the one-shot closed-notch entrance. Retained idle
     /// sessions do not retrigger it, and tool changes keep the current panel steady.
     private var hasLiveAgentActivity: Bool {
-        claudeHasRealActivity || codexHasRealActivity
+        claudeHasRealActivity || codexHasRealActivity || geminiHasRealActivity
     }
 
     private var hasClipboard: Bool {
@@ -223,12 +295,12 @@ struct ClangNotchContentView: View {
 
     /// 설정에서 지정한 순서대로, 지금 쓸 수 있는 탭만. 탭이 보이는지는 설정 › 기능의 스위치
     /// 하나로만 정한다(2026-11-12: 노치 › 탭의 체크박스와 둘이서 엇갈려 없앰).
-    private var visibleModes: [NotchMode] {
+    var visibleModes: [NotchMode] {
         NotchMode.order(from: settings.notchModeOrder).filter(isAvailable)
     }
 
     /// 고른 탭이 숨겨지거나 사라졌으면 남은 첫 탭으로 넘어간다.
-    private var activeMode: NotchMode {
+    var activeMode: NotchMode {
         visibleModes.contains(expandedMode) ? expandedMode : (visibleModes.first ?? .ai)
     }
 
@@ -273,19 +345,33 @@ struct ClangNotchContentView: View {
         baseNotchActive || showClosedJellyDismiss
     }
 
+    /// `baseNotchActive` once the notch is closed: whether a collapse lands on anything.
+    private var closedNotchShows: Bool {
+        anyAIActive
+            || keyboardLockManager.isLocked
+            || tetherMonitor.activePlaceName != nil
+            || !claudeCodeManager.sessionsNeedingPermission.isEmpty
+            || !claudeCodeManager.sessionsAwaitingInput.isEmpty
+            || (settings.showSourceCodex && !codexManager.pendingInputRequests.isEmpty)
+            || batteryManager.closedNotchLowBattery != nil
+            || doneFlash != nil
+            || nowPlayingMonitor.isShowing
+    }
+
     /// Activity-glow border condition (extracted to keep the body type-checkable).
     private var shouldShowActivityGlow: Bool {
         // Also traces the open panel's and the dropdown's outline while an agent works.
         guard doneFlash == nil else { return false }
         // A question or permission dropdown glows even though the asking session sits idle waiting.
-        if notchVM.notchState == .peeking && (showQuestionNotice || showPermissionNotice) { return true }
+        if notchVM.notchState == .peeking && (showQuestionNotice || showDecisionNotice) { return true }
         // The 완료 드롭다운 glows only for work still really going on: the finished session's
         // activity grace period lit it and then cut it off mid-dropdown.
         if notchVM.notchState == .peeking && doneNotice != nil {
-            return claudeHasRealActivity || codexHasRealActivity
+            return hasLiveAgentActivity
         }
         return claudeCodeManager.hasAnySessionActivity
             || (settings.showSourceCodex && codexManager.hasAnySessionActivity)
+            || (settings.showSourceGemini && geminiManager.hasAnySessionActivity)
     }
 
     /// Opening from closed, the tethering glow is the same closed-sweep view it already was,
@@ -313,13 +399,12 @@ struct ClangNotchContentView: View {
                                     && (isGlowSettled || !glowExpandsFromClosed),
                                 wingFade: wingFade)
             } else if shouldShowActivityGlow {
-                let showBothSources = hasSimultaneousClaudeCodexActivity
-                    && !((showQuestionNotice || showPermissionNotice) && notchVM.notchState == .peeking)
+                let shared = (showQuestionNotice || showDecisionNotice) && notchVM.notchState == .peeking ? nil : sharedGlow
                 NotchGlowBorder(topCornerRadius: topCornerRadius, bottomCornerRadius: bottomCornerRadius,
-                                glowColor: showBothSources ? codexGlowColor : currentGlowColor,
-                                brightColor: showBothSources ? codexBrightColor : currentBrightColor,
-                                secondaryGlowColor: showBothSources ? claudeGlowColor : nil,
-                                secondaryBrightColor: showBothSources ? claudeBrightColor : nil,
+                                glowColor: shared.map { glow(of: $0.first).glow } ?? currentGlowColor,
+                                brightColor: shared.map { glow(of: $0.first).bright } ?? currentBrightColor,
+                                secondaryGlowColor: shared.map { glow(of: $0.second).glow },
+                                secondaryBrightColor: shared.map { glow(of: $0.second).bright },
                                 tracesOutline: notchVM.notchState != .closed,
                                 wingFade: wingFade)
             }
@@ -343,18 +428,16 @@ struct ClangNotchContentView: View {
                     trigger: closedDisplayedLabel,
                     topCornerRadius: topCornerRadius,
                     bottomCornerRadius: bottomCornerRadius,
-                    glowColor: hasSimultaneousClaudeCodexActivity ? codexBrightColor : currentBrightColor,
-                    secondaryGlowColor: hasSimultaneousClaudeCodexActivity ? claudeBrightColor : nil
+                    glowColor: sharedGlow.map { glow(of: $0.first).bright } ?? currentBrightColor,
+                    secondaryGlowColor: sharedGlow.map { glow(of: $0.second).bright }
                 )
                 .mask { WingFadeMask(fade: wingFade).animation(WingFade.animation, value: wingFade).padding(-24) }
             }
         }
     }
 
-    /// Tint of the selected tab chip.
-    private let chipAccent = NotchPalette.accent
     /// Keyboard-lock indicator — amber, the app's "something is held" tone.
-    private let lockedTint = Color(red: 1.0, green: 0.78, blue: 0.3)
+    let lockedTint = Color(red: 1.0, green: 0.78, blue: 0.3)
 
     /// Cursor enter(true)/exit(false) over the notch, from the coordinator's monitor.
     private var cursorHoverPublisher: AnyPublisher<Bool, Never> {
@@ -365,38 +448,18 @@ struct ClangNotchContentView: View {
 
     /// Determines which glow color to use based on active source
     private var currentGlowColor: Color {
-        if showPermissionNotice && notchVM.notchState == .peeking {
-            return permissionCenter.queue.first?.agent == .codex ? codexGlowColor : claudeGlowColor
+        if (showDecisionNotice || showQuestionNotice) && notchVM.notchState == .peeking {
+            return signatureGlowColor
         }
-        if showQuestionNotice && notchVM.notchState == .peeking {
-            return codexInputRequest == nil ? claudeGlowColor : codexGlowColor
-        }
-        if claudeHasRealActivity {
-            return claudeGlowColor
-        } else if codexHasRealActivity {
-            return codexGlowColor
-        } else if settings.showSourceCodex && codexManager.hasAnySessionActivity && !claudeCodeManager.hasAnySessionActivity {
-            return codexGlowColor
-        }
-        return claudeGlowColor
+        return glow(of: glowAgent).glow
     }
 
     /// Determines which bright color to use based on active source
     private var currentBrightColor: Color {
-        if showPermissionNotice && notchVM.notchState == .peeking {
-            return permissionCenter.queue.first?.agent == .codex ? codexBrightColor : claudeBrightColor
+        if (showDecisionNotice || showQuestionNotice) && notchVM.notchState == .peeking {
+            return signatureBrightColor
         }
-        if showQuestionNotice && notchVM.notchState == .peeking {
-            return codexInputRequest == nil ? claudeBrightColor : codexBrightColor
-        }
-        if claudeHasRealActivity {
-            return claudeBrightColor
-        } else if codexHasRealActivity {
-            return codexBrightColor
-        } else if settings.showSourceCodex && codexManager.hasAnySessionActivity && !claudeCodeManager.hasAnySessionActivity {
-            return codexBrightColor
-        }
-        return claudeBrightColor
+        return glow(of: glowAgent).bright
     }
 
     /// Visible notch outline for the current state; the closed body is one header tall.
@@ -428,7 +491,7 @@ struct ClangNotchContentView: View {
                     CornerResizeHandle(cornerRadius: cornerRadiusInsets.opened.bottom) { toggleQuestionExpanded() }
                         // In the surface's own corner: its sides sit the top corner radius in.
                         .padding(.trailing, cornerRadiusInsets.opened.top)
-                        .help(questionExpanded ? L("작게", "Smaller") : L("크게", "Larger"))
+                        .help(questionExpanded ? L("작게", "Smaller", "缩小") : L("크게", "Larger", "放大"))
                         .transition(.opacity)
                 }
             }
@@ -444,21 +507,26 @@ struct ClangNotchContentView: View {
                 handleHover(hovering)
             }
             .onTapGesture {
-                // Only open on tap. Don't close when tapping empty space while open —
-                // a near-miss on a button shouldn't dismiss the notch (closing is
-                // handled by the cursor leaving the notch region).
+                // A click opens the notch; with 点击展开 (설정 › 노치 › 펼치는 방법) only a click
+                // does. Don't close when tapping empty space while open — a near-miss on a button
+                // shouldn't dismiss the notch (closing is handled by the cursor leaving the
+                // notch region).
                 if notchVM.notchState == .closed {
                     if let doneFlash, let turn = doneFlash.turn {
                         focusSession(doneFlash.source, turn.sessionId)
                         return
                     }
                     openSelectedMode()
-                } else if notchVM.notchState == .peeking, doneNotice != nil,
-                          !showPermissionNotice, !showQuestionNotice {
-                    // Hovering holds the 완료 드롭다운 to read it; a click opens the notch,
-                    // which used to wait until the dropdown had folded away by itself.
+                } else if notchVM.notchState == .peeking, !showDecisionNotice, !showQuestionNotice,
+                          doneNotice != nil || !settings.notchOpensOnHover {
+                    // Resting on the 완료 드롭다운 holds it to read it, a click opens the notch. With
+                    // 点击展开 the same goes for the other dropdowns that wait for no answer (正在播放,
+                    // the speed test, the hotspot), which 碰到展开 opens by resting on them. The 완료
+                    // and 正在播放 ones go; the others stay, as they did when resting opened it.
                     doneNoticeTask?.cancel()
                     doneNotice = nil
+                    mediaNoticeTask?.cancel()
+                    mediaNotice = nil
                     openSelectedMode()
                 }
             }
@@ -476,9 +544,16 @@ struct ClangNotchContentView: View {
                     // A chosen colour is flat everywhere; only the original dark look has
                     // the open notch's black-to-slate fade.
                     if theme.surface == nil {
-                        LinearGradient(colors: [.black, NotchPalette.background], startPoint: .top, endPoint: .bottom)
+                        // White House: black at the camera, easing into navy.
+                        LinearGradient(colors: [.black, WhiteHouse.navy], startPoint: .top, endPoint: .bottom)
                             .opacity(notchVM.notchState == .open ? 1 : 0)
                     }
+                    // Gold trim around the open panel and dropdowns (half of it is masked off,
+                    // leaving a hairline just inside the edge).
+                    NotchShape(topCornerRadius: topCornerRadius, bottomCornerRadius: bottomCornerRadius)
+                        .stroke(WhiteHouse.gold.opacity(0.55), lineWidth: 1.6)
+                        // While the CA outline moves (`NotchShell`), it draws the trim.
+                        .opacity(isExpanded && !notchVM.shellActive ? 1 : 0)
                 }
                 .frame(width: notchSurfaceSize.width, height: notchSurfaceSize.height)
             }
@@ -502,7 +577,9 @@ struct ClangNotchContentView: View {
                     .frame(width: glowSurfaceWidth, height: notchSurfaceSize.height)
                     // Switching state swaps the glow for a new view that appears at its
                     // final size, ahead of the still-resizing surface; fade it in after.
-                    .opacity(isGlowSettled || tetherGlowGrowsWithSurface ? 1 : 0)
+                    .opacity((isGlowSettled || tetherGlowGrowsWithSurface) && !notchVM.shellActive ? 1 : 0)
+                    // Back once the CA outline (`NotchShell`) has settled, fading in as it did.
+                    .animation(.easeIn(duration: 0.2), value: notchVM.shellActive)
             }
             .modifier(IdleLandingFade(height: notchSurfaceSize.height,
                                       closedHeight: notchVM.closedNotchSize.height,
@@ -545,7 +622,7 @@ struct ClangNotchContentView: View {
                     }
                     // Opening goes back to the tabs' size (a 세션 화면 left it wider).
                     if newState == .open {
-                        notchVM.resizeOpen(to: activeMode.expandedSize)
+                        notchVM.resizeOpen(to: openPanelSize)
                     }
                     updateInteractiveRegion()
                 }
@@ -558,6 +635,9 @@ struct ClangNotchContentView: View {
                 .onChange(of: settings.showSourceCodex) { _, enabled in
                     codexManager.setTrackingEnabled(enabled)
                 }
+                .onChange(of: settings.showSourceGemini) { _, enabled in
+                    geminiManager.setTrackingEnabled(enabled)
+                }
     }
 
     private var layoutChanges: some View {
@@ -569,14 +649,64 @@ struct ClangNotchContentView: View {
             .onChange(of: activeMode) { _, mode in
                 hoverExitNotBefore = Date().addingTimeInterval(0.55)
                 sessionDetail = nil
-                notchVM.resizeOpen(to: mode.expandedSize)
+                notchVM.resizeOpen(to: openPanelSize(for: mode))
+            }
+            // Sessions, titles or the 요약 줄 changed what the panel needs: re-fit its width,
+            // with the same spring as everything else the open notch resizes with.
+            .onChange(of: openPanelSize) { _, size in
+                guard notchVM.notchState == .open, sessionDetail == nil else { return }
+                notchVM.resizeOpen(to: size)
             }
             .onChange(of: permissionCenter.queue) { _, queue in
                 handlePermissionQueue(queue)
             }
+            .onChange(of: autoloop.billQueue) { _, queue in
+                handleBillQueue(queue)
+            }
+            // A receipt (sending, failed) changes the bill's height: re-fit while it shows.
+            .onChange(of: autoloop.receipts) { _, _ in
+                if showBillNotice, !showPermissionNotice, !autoloop.billQueue.isEmpty {
+                    handleBillQueue(autoloop.billQueue)
+                }
+            }
+            // ...and so does 撤案, which turns the card into its short 撤销 strip and back.
+            .onChange(of: autoloop.withdrawing) { _, _ in
+                if showBillNotice, !showPermissionNotice, !autoloop.billQueue.isEmpty {
+                    handleBillQueue(autoloop.billQueue)
+                }
+            }
+            // ...and a plan opened out or folded, or a 定过 line found for the card.
+            .onChange(of: autoloop.openPlans) { _, _ in refitBill() }
+            .onChange(of: autoloop.precedents) { _, _ in refitBill() }
+            // The 批示 field can take typing only while an ask card is on the desk, and the
+            // 回复… field only while a next-step box can be answered from here.
+            .onChange(of: autoloop.cards.contains(where: \.isAsk)
+                        || !permissionCenter.answerableNextStepSessions.isEmpty, initial: true) { _, typing in
+                NotchPanel.acceptsTextInput = typing
+            }
             // Answer buttons and Send are taller than the read-only list: re-fit.
             .onChange(of: permissionCenter.answerableQuestionSessions) { _, _ in
-                if showQuestionNotice, !showPermissionNotice, let request = claudeInputRequest {
+                if showQuestionNotice, !showDecisionNotice, let request = claudeInputRequest {
+                    triggerClaudeInputNotice(request)
+                }
+            }
+            // ...and a Codex question whose way in came up or went away.
+            .onChange(of: codexManager.answerRoutes) { _, _ in
+                if showQuestionNotice, !showDecisionNotice, let request = codexInputRequest {
+                    triggerCodexInputNotice(request)
+                }
+            }
+            // ...and so is a next-step box with its 回复… row.
+            .onChange(of: permissionCenter.answerableNextStepSessions) { _, _ in
+                if showQuestionNotice, !showDecisionNotice, let request = claudeInputRequest, request.isWrapUp,
+                   claudeCodeManager.pendingInputRequests.contains(where: { $0.id == request.id }) {
+                    triggerClaudeInputNotice(request)
+                }
+            }
+            // ...and one whose 撤案 turns it into its short 撤销 strip and back.
+            .onChange(of: withdrawals.undoable) { _, _ in
+                if showQuestionNotice, !showDecisionNotice, let request = claudeInputRequest, request.isWrapUp,
+                   claudeCodeManager.pendingInputRequests.contains(where: { $0.id == request.id }) {
                     triggerClaudeInputNotice(request)
                 }
             }
@@ -589,7 +719,8 @@ struct ClangNotchContentView: View {
                 Task {
                     try? await Task.sleep(for: .milliseconds(400))
                     guard notchVM.notchState == .closed, !foldingPeek,
-                          !permissionCenter.queue.isEmpty || pendingDoneNotice != nil else { return }
+                          !permissionCenter.queue.isEmpty || !autoloop.billQueue.isEmpty
+                            || !pendingDoneNotices.isEmpty else { return }
                     restorePeek()
                 }
             }
@@ -621,6 +752,10 @@ struct ClangNotchContentView: View {
                     guard let turn, settings.showSourceCodex else { return }
                     handleCompletedTurn(turn, .codex)
                 }
+                .onChange(of: geminiManager.lastCompletedTurn) { _, turn in
+                    guard let turn, settings.showSourceGemini else { return }
+                    handleCompletedTurn(turn, .gemini)
+                }
                 .onChange(of: baseNotchActive) { wasActive, isActive in
                     // A collapse from the panel lands on the notch and clears there instead.
                     if wasActive && !isActive && !notchVM.isSettlingClosed {
@@ -642,40 +777,15 @@ struct ClangNotchContentView: View {
                         }
                     }
                 }
-                .onChange(of: claudeCodeManager.pendingInputRequests, initial: true) { old, requests in
-                    if let request = requests.first, request != claudeInputRequest {
-                        // `old == requests` is the launch pass: a question already waiting stays quiet.
-                        // A next-step box comes seconds before its turn's end, which plays the
-                        // done sound; chiming for the box too made every such turn ring twice.
-                        if old != requests, request.id != claudeInputRequest?.id, !request.isWrapUp {
-                            let sessionId = claudeCodeManager.sessionStates.first { $0.value.pendingInputRequests.contains { $0.id == request.id } }?.key
-                            NotchSounds.playAttention(for: sessionId)
-                        }
-                        triggerClaudeInputNotice(request)
-                    } else if requests.isEmpty, claudeInputRequest != nil {
-                        claudeInputRequest = nil
-                        if let request = codexManager.pendingInputRequests.first {
-                            triggerCodexInputNotice(request)
-                        } else {
-                            dismissQuestionNotice()
-                        }
-                    }
+                // Every waiting question goes past the gate first; the dropdown follows only the
+                // ones it lets through (`noticeClaudeRequests`, `noticeCodexRequests`).
+                .onChange(of: claudeCodeManager.pendingInputRequests, initial: true) { _, _ in observeQuestions() }
+                .onChange(of: codexManager.pendingInputRequests, initial: true) { _, _ in observeQuestions() }
+                .onChange(of: noticeClaudeRequests, initial: true) { old, requests in
+                    handleClaudeQuestions(old: old, requests)
                 }
-                .onChange(of: codexManager.pendingInputRequests, initial: true) { old, requests in
-                    if let request = requests.first, request != codexInputRequest {
-                        if old != requests, request.id != codexInputRequest?.id {
-                            let sessionId = codexManager.sessionStates.first { $0.value.pendingInputRequest?.id == request.id }?.key
-                            NotchSounds.playAttention(for: sessionId)
-                        }
-                        triggerCodexInputNotice(request)
-                    } else if requests.isEmpty, codexInputRequest != nil {
-                        codexInputRequest = nil
-                        if let request = claudeCodeManager.pendingInputRequests.first {
-                            triggerClaudeInputNotice(request)
-                        } else {
-                            dismissQuestionNotice()
-                        }
-                    }
+                .onChange(of: noticeCodexRequests, initial: true) { old, requests in
+                    handleCodexQuestions(old: old, requests)
                 }
                 .onChange(of: notchVM.notchState) { _, newState in
                     handleSpeedNotchState(newState)
@@ -692,7 +802,7 @@ struct ClangNotchContentView: View {
                     radius: 8
                 )
                 .animation(sizeAnimation, value: notchVM.notchState)
-                .animation(sizeAnimation, value: notchVM.notchSize)
+                .animation(resizeAnimation, value: notchVM.notchSize)
         }
     }
 
@@ -720,8 +830,27 @@ struct ClangNotchContentView: View {
             AirPodsDropdown.media.notchState = state
             // 배경 따라: catches a wallpaper changed since the last look.
             if state != .closed { appearance.refreshWallpaper() }
+            // Folded away while a 批示 or 回复… field had the keyboard: back to the app in front,
+            // as Esc gives it, or the typing would go to a notch no one can see.
+            if state == .closed { NotchPanel.giveKeyboardBack() }
+        }
+        // Esc closes what the notch shows, but only while the user is on it: the open panel, a
+        // dropdown under the cursor, or a notch field typed in. Otherwise the tap isn't there
+        // and Esc reaches the app in front (in Claude or Codex it stops the turn).
+        .onChange(of: escapeArmed, initial: true) { _, armed in
+            NotchTabShortcuts.shared.setEscapeActive(armed)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .notchEscape)) { _ in handleEscape() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            if note.object is NotchPanel { notchPanelKey = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if note.object is NotchPanel { notchPanelKey = false }
         }
         .onChange(of: settings.notchAppearance) { appearance.refreshWallpaper() }
+        // The CA outline's surface colour (`NotchShell`), and whether a collapse lands on anything.
+        .onChange(of: theme, initial: true) { _, theme in NotchShell.shared.theme = theme }
+        .onChange(of: closedNotchShows, initial: true) { _, shows in notchVM.closedNotchShows = shows }
         // The 조절창 moves under the open notch instead of covering it.
         .onChange(of: notchVM.notchState == .open ? notchVM.notchSize.height : 0, initial: true) { _, depth in
             SystemControlOSD.shared.openNotchDepth = depth
@@ -743,19 +872,32 @@ struct ClangNotchContentView: View {
                   visibleModes.indices.contains(index) else { return }
             withAnimation(modeSwitchAnimation) { expandedMode = visibleModes[index] }
         }
-        // Nag again while something keeps waiting: every N minutes, the attention sound for
-        // the first waiting session that isn't muted. Next-step boxes don't count; they linger.
+        // `--motion-bench`: opens and closes the panel whatever dropdown is down meanwhile, and
+        // goes to the next of the tabs it shows.
+        .onReceive(NotificationCenter.default.publisher(for: .motionBenchNotch)) { note in
+            if note.userInfo?["nextTab"] as? Bool == true {
+                guard notchVM.notchState == .open, visibleModes.count > 1 else { return }
+                let next = ((visibleModes.firstIndex(of: activeMode) ?? 0) + 1) % visibleModes.count
+                withAnimation(modeSwitchAnimation) { expandedMode = visibleModes[next] }
+            } else if note.userInfo?["open"] as? Bool == true {
+                openSelectedMode()
+            } else {
+                closeNotch()
+            }
+        }
+        // One more ring for what still waits after N minutes: the attention sound for the first
+        // waiting session that isn't muted. Once, not every N minutes (2026-11-30): a second
+        // reminder told nothing the first hadn't. Whatever joins or leaves the waiting starts
+        // the count again. Next-step boxes don't count; they linger.
         .task(id: "\(waitingSessionIDs)-\(settings.attentionReminderMinutes)") {
             let minutes = settings.attentionReminderMinutes
             guard minutes > 0, !waitingSessionIDs.isEmpty else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(minutes * 60))
-                guard !Task.isCancelled else { return }
-                // Looking at the open notch already; no need to nag.
-                if notchVM.notchState != .open,
-                   let id = waitingSessionIDs.first(where: { !NotchSounds.isMuted($0) }) {
-                    NotchSounds.playAttention(for: id)
-                }
+            try? await Task.sleep(for: .seconds(minutes * 60))
+            guard !Task.isCancelled else { return }
+            // Looking at the open notch already; no need to nag.
+            if notchVM.notchState != .open,
+               let id = waitingSessionIDs.first(where: { !NotchSounds.isMuted($0) }) {
+                NotchSounds.playAttention(for: id)
             }
         }
         // A context menu (세션 줄 right-click) draws outside the notch; leaving for it
@@ -795,6 +937,7 @@ struct ClangNotchContentView: View {
         }
         .onDisappear {
             NotchTabShortcuts.shared.setActive(false)
+            NotchTabShortcuts.shared.setEscapeActive(false)
             startupGlowTask?.cancel()
             speedPeekTask?.cancel()
             speedDismissTask?.cancel()
@@ -839,591 +982,6 @@ struct ClangNotchContentView: View {
         }
     }
 
-    /// Widest a wing's tool name may get. Both wings take the wider one's width, so a long name
-    /// comes back twice: 124 made a bar across the menu bar with a long command running (user,
-    /// 2026-11-12). Longer text ends in "…".
-    private static let wingLabelCap: CGFloat = 96
-
-    /// A closed wing's Claude icons. With 설정 › 실험 기능 › "Claude 아이콘에 모자 씌우기" on,
-    /// each wears its session's hat (아이콘 모자).
-    private func claudeWingIcons(count: Int, spreadsLeading: Bool, glowColor: Color) -> some View {
-        ClosedAgentIconStack(agent: .claude, count: count, hats: claudeWingHats,
-                             spreadsLeading: spreadsLeading, glowColor: glowColor)
-            // A turn that only thinks writes nothing for minutes, so nothing would redraw
-            // the wing when it reaches the hard hat: sleep until then, once.
-            .task(id: claudeHardhatDue) {
-                guard let due = claudeHardhatDue else { return }
-                try? await Task.sleep(for: .seconds(due.timeIntervalSinceNow + 0.2))
-                if !Task.isCancelled { hatClock &+= 1 }
-            }
-    }
-
-    /// The hat of every working Claude session, in the order the wing draws its icons. The
-    /// front icon is the selected session while it works (the wing names its tool first);
-    /// the others keep their places by turn start, so a hat doesn't hop between icons as
-    /// sessions report in.
-    private var claudeWingHats: [ClaudeIconHat?] {
-        guard settings.experimentalClaudeIconHats else { return [] }
-        _ = hatClock
-        let now = Date()
-        let selected = claudeCodeManager.selectedSession?.id
-        return claudeCodeManager.availableSessions
-            .compactMap { session in claudeCodeManager.sessionStates[session.id].map { (id: session.id, state: $0) } }
-            .filter { $0.state.isActive }
-            .sorted { a, b in
-                if (a.id == selected) != (b.id == selected) { return a.id == selected }
-                let (x, y) = (a.state.turnStartTime ?? .distantPast, b.state.turnStartTime ?? .distantPast)
-                return x != y ? x < y : a.id < b.id
-            }
-            .prefix(ClosedAgentIconStack.maxIcons)
-            .map { ClaudeIconHat.wearing($0.state, now: now) }
-    }
-
-    private var claudeHardhatDue: Date? {
-        guard settings.experimentalClaudeIconHats else { return nil }
-        let now = Date()
-        return claudeCodeManager.sessionStates.values
-            .filter(\.isActive)
-            .compactMap { ClaudeIconHat.hardhatDue($0, now: now) }
-            .min()
-    }
-
-    @ViewBuilder
-    private var closedHeader: some View {
-        // Claude Code active tool (from JSONL parsing) - check all sessions
-        let claudeActiveTool = claudeCodeManager.state.activeTools.first
-            ?? claudeCodeManager.sessionStates.values.compactMap { $0.activeTools.first }.first
-            // A session that only waits on its subagents shows what one of them is running.
-            ?? claudeCodeManager.sessionStates.values.compactMap { $0.subagents.compactMap(\.tool).first }.first
-        // Recent completed Claude tool (within last 5 seconds).
-        // Only while the session is still active — once activity ends, notchActive goes
-        // false (clear background), so drawing wings here would ghost over the desktop.
-        let recentClaudeTool: ClaudeToolExecution? = {
-            // Back to thinking: the model line beats a finished tool's time.
-            guard claudeCodeManager.hasAnySessionActivity,
-                  !claudeCodeManager.state.isThinking,
-                  let recent = claudeCodeManager.state.recentTools.first,
-                  let endTime = recent.endTime,
-                  Date().timeIntervalSince(endTime) < 5.0 else { return nil }
-            return recent
-        }()
-        let isClaudeActive = claudeCodeManager.hasAnySessionActivity
-
-        // Codex active tool (from JSONL parsing)
-        let codexActiveTool: CodexToolExecution? = settings.showSourceCodex
-            ? (codexManager.state.activeTools.first
-                ?? codexManager.sessionStates.values.compactMap { $0.activeTools.first }.first)
-            : nil
-        // Recent completed Codex tool (within last 5 seconds) — same activity gate as above.
-        let recentCodexTool: CodexToolExecution? = {
-            guard settings.showSourceCodex,
-                  codexManager.hasAnySessionActivity,
-                  !codexManager.state.isThinking,
-                  let recent = codexManager.state.recentTools.first,
-                  let endTime = recent.endTime,
-                  Date().timeIntervalSince(endTime) < 5.0 else { return nil }
-            return recent
-        }()
-        let isCodexActive = settings.showSourceCodex && codexManager.hasAnySessionActivity
-        let isClaudeQuestionWait = settings.showSourceClaudeCode && !claudeCodeManager.pendingInputRequests.isEmpty
-        let isCodexQuestionWait = settings.showSourceCodex && !codexManager.pendingInputRequests.isEmpty
-        let isSimultaneousClaudeCodex = (claudeHasRealActivity || isClaudeQuestionWait)
-            && (codexHasRealActivity || isCodexQuestionWait)
-
-        let hasPermissionNeeded = settings.showPermissionIndicator
-            && (!claudeCodeManager.sessionsNeedingPermission.isEmpty || !codexManager.pendingInputRequests.isEmpty)
-        // A system-wide keyboard block has to stay visible without opening anything.
-        let isKeyboardLocked = keyboardLockManager.isLocked
-
-        // Determine what tool to show (prefer active Codex, then active Claude, then recent)
-        let currentClaudeTool: ClaudeToolExecution? = claudeActiveTool ?? recentClaudeTool
-        let currentCodexTool: CodexToolExecution? = codexActiveTool ?? recentCodexTool
-        let isThinking = (isClaudeActive && currentClaudeTool == nil) || (isCodexActive && currentCodexTool == nil)
-
-        // Get current tool name (prefer Codex if active, otherwise Claude)
-        let currentToolName: String? = {
-            if let codexTool = currentCodexTool, isCodexActive || codexActiveTool != nil {
-                return codexTool.toolName
-            }
-            return currentClaudeTool?.displayName
-        }()
-        let hasCurrentTool = currentToolName != nil
-
-        // A lone question waiting on an answer is announced by the right wing's
-        // "Answer". Its tool name on the left would say nothing new and blow the bar up:
-        // "AskUserQuestion" alone claims 120pt, and since both wings must claim the same
-        // width to stay centred, that is 240pt of empty black bar. The left wing shows a
-        // short "Waiting" with the 날개 알약 line stopped instead.
-        let isQuestionWait = isClaudeQuestionWait || isCodexQuestionWait
-        // Keep Codex on the left and working Claude on the right, as when both work.
-        let showsCodexQuestionOnLeft = isCodexQuestionWait && isSimultaneousClaudeCodex
-        let showsClaudeQuestionOnRight = isClaudeQuestionWait && isSimultaneousClaudeCodex
-        let showsQuestionOnRight = showsClaudeQuestionOnRight || (isQuestionWait && !isSimultaneousClaudeCodex)
-        let showsQuestionWaitOnLeft = isQuestionWait && !isSimultaneousClaudeCodex
-
-        // A finished turn takes both wings for a moment, but never over something that
-        // waits on the user (Locked, Answer, Needs OK).
-        let showsDone = doneFlash != nil && !isKeyboardLocked && !isQuestionWait && !hasPermissionNeeded
-
-        // When fully idle (no tool/thinking), the closed notch shows nothing.
-        let showLeftWing = showsDone
-            || ((hasCurrentTool || isThinking) && (!isQuestionWait || isSimultaneousClaudeCodex))
-            || showsCodexQuestionOnLeft
-            || showsQuestionWaitOnLeft
-
-        let measuredTextWidth: (String, CGFloat, NSFont.Weight) -> CGFloat = { text, size, weight in
-            ceil((text as NSString).size(withAttributes: [
-                .font: NSFont.systemFont(ofSize: size, weight: weight)
-            ]).width)
-        }
-        // Durations draw in the monospaced design, which is wider than the proportional font
-        // above; a wing sized to the narrower font wrapped "1.1s" as "1." over "1s".
-        let measuredMonoTextWidth: (String, CGFloat) -> CGFloat = { text, size in
-            ceil((text as NSString).size(withAttributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
-            ]).width)
-        }
-
-        // The closed panel follows the content instead of reserving a full tool row.
-        // Long commands still stop at the previous compact cap and truncate there.
-        // With Claude and Codex both running, each wing takes one agent: Codex on the
-        // left (the glow sweep starts blue), Claude on the right.
-        let sourceLabel = showsQuestionWaitOnLeft ? "Waiting"
-            : isSimultaneousClaudeCodex
-            ? (currentCodexTool?.toolName ?? "Thinking")
-            : (currentToolName ?? "Thinking")
-        let closedLabel = closedDisplayedLabel.isEmpty ? sourceLabel : closedDisplayedLabel
-        let labelCapsuleWidth = min(Self.wingLabelCap, measuredTextWidth(closedLabel, 10, .medium) + 12)
-        let showsClaudeIcon = (hasCurrentTool || isThinking) && isClaudeActive && !isCodexActive
-        let showsCodexIcon = (hasCurrentTool || isThinking) && isCodexActive
-        // Working sessions per agent, counted like the 요약 줄's "작업 중 N"; the wing icon
-        // gets one zigzag copy behind it per extra session.
-        let claudeWorkingCount = claudeCodeManager.availableSessions
-            .filter { claudeCodeManager.sessionStates[$0.id]?.isActive == true }.count
-        let codexWorkingCount = codexManager.availableSessions
-            .filter { codexManager.sessionStates[$0.id]?.isActive == true }.count
-        let leftIconWidth: CGFloat = showsCodexIcon ? ClosedAgentIconStack.width(for: codexWorkingCount)
-            : showsClaudeIcon ? ClosedAgentIconStack.width(for: claudeWorkingCount)
-            : 8
-        let leftWingWidth: CGFloat = showsDone ? 12 + 6 + measuredTextWidth("Done", 10, .medium)
-            : showsCodexQuestionOnLeft ? 58
-            : showsQuestionWaitOnLeft ? 12 + 6 + labelCapsuleWidth
-            : (showLeftWing ? leftIconWidth + 6 + labelCapsuleWidth : 0)
-        let simultaneousClaudeLabel = currentClaudeTool?.displayName ?? "Thinking"
-        let showsSimultaneousClaudeWing = isSimultaneousClaudeCodex && !isClaudeQuestionWait
-            && (isCodexQuestionWait || !hasPermissionNeeded) && !showsDone
-
-        // A locked keyboard owns the right wing — while input is blocked, nothing else
-        // there is worth reading.
-        // "Answer" plus its dot is all the right wing carries while a question waits,
-        // so it claims only that much rather than a tool row's full 120.
-        // 경과 시간: the turn the wing speaks for is the shown session's, else the working
-        // session's that started last.
-        let claudeTurnStart = claudeCodeManager.state.turnStartTime
-            ?? claudeCodeManager.sessionStates.values.compactMap(\.turnStartTime).max()
-        let codexTurnStart = codexManager.state.turnStartTime
-            ?? codexManager.sessionStates.values.compactMap(\.turnStartTime).max()
-        let thinkingTurnStart = isCodexActive ? codexTurnStart : claudeTurnStart
-        // The spinner alone, or the time, a gap and the spinner.
-        let runningWidth: (Date?) -> CGFloat = { $0 == nil ? 8 : ClosedElapsedLabel.width + 4 + 8 }
-        let agentRightWingWidth: CGFloat = {
-            if isKeyboardLocked {
-                return measuredTextWidth("Locked", 10, .semibold) + 18
-            }
-            if showsDone { return DoneCheckmarkView.size }
-            if showsSimultaneousClaudeWing {
-                return min(Self.wingLabelCap, measuredTextWidth(simultaneousClaudeLabel, 10, .medium) + 12) + 6
-                    + ClosedAgentIconStack.width(for: claudeWorkingCount)
-            }
-            if showsQuestionOnRight || hasPermissionNeeded { return 58 }
-            if let codexTool = currentCodexTool, isCodexActive || codexActiveTool != nil {
-                if codexTool.isRunning { return runningWidth(codexTurnStart) }
-                return measuredMonoTextWidth(codexTool.formattedDuration, 9)
-            }
-            if let claudeTool = currentClaudeTool {
-                if claudeTool.isRunning { return runningWidth(claudeTurnStart) }
-                return measuredMonoTextWidth(claudeTool.formattedDuration, 9)
-            }
-            if isThinking { return runningWidth(thinkingTurnStart) }
-            return 0
-        }()
-        // Tethering at a saved place: with the agents quiet it takes both wings ("테더링" and
-        // "집 · 12분"); while they work it shrinks to a red hotspot icon at the right edge.
-        let tetherPlace = tetherMonitor.activePlaceName
-        let showsTetherWings = tetherPlace != nil && !showLeftWing && agentRightWingWidth == 0
-        let tetherRightLabel = tetherPlace.map { "\($0) · \(tetherMonitor.connectedLabel)" } ?? ""
-        let tetherLeftWidth = 14 + 6 + measuredTextWidth(L("테더링", "Tethering"), 10, .semibold)
-        let baseRightWingWidth = showsTetherWings ? measuredTextWidth(tetherRightLabel, 10, .medium) : agentRightWingWidth
-        let showsTetherIcon = tetherPlace != nil && !showsTetherWings
-        let tetherIconWidth: CGFloat = showsTetherIcon ? 14 + (baseRightWingWidth > 0 ? 6 : 0) : 0
-
-        // 지금 재생 표시: with the agents quiet and no tethering it takes both wings (the artwork
-        // on the left, bars on the right, as in the Dynamic Island); otherwise it shrinks to a
-        // few bars at the right edge, like the tethering icon.
-        let showsMediaWings = nowPlayingMonitor.isShowing && !showLeftWing && agentRightWingWidth == 0
-            && tetherPlace == nil
-        let showsMediaMini = nowPlayingMonitor.isShowing && !showsMediaWings && settings.nowPlayingMiniWhileWorking
-        let mediaArtSize: CGFloat = 20
-        let mediaWingWidth: CGFloat = showsMediaWings ? MediaWaveform.Style.wing.width : 0
-        let mediaMiniWidth: CGFloat = showsMediaMini
-            ? MediaWaveform.Style.mini.width + (baseRightWingWidth > 0 || showsTetherIcon ? 6 : 0) : 0
-
-        // A low priority battery rides at the outer edge of the right wing and stays there
-        // whatever else the wing is showing, until it recovers or is switched off. With nothing
-        // else on the wings it takes both: the device on the left, its battery on the right.
-        let lowBattery = batteryManager.closedNotchLowBattery
-        let showsBatteryWings = lowBattery != nil && !showLeftWing && agentRightWingWidth == 0
-            && tetherPlace == nil && !nowPlayingMonitor.isShowing
-        let batteryBadgeWidth: CGFloat = lowBattery == nil ? 0
-            : ClosedLowBatteryBadge.width(showsIcon: !showsBatteryWings)
-                + (baseRightWingWidth > 0 || showsTetherIcon || showsMediaMini || showsMediaWings ? 6 : 0)
-        let rightWingWidth = baseRightWingWidth + mediaWingWidth + tetherIconWidth + mediaMiniWidth + batteryBadgeWidth
-
-        // Both wings have to claim the same width, otherwise this centred row slides
-        // sideways by half the difference and the shorter side's content ends up under
-        // the physical notch. The slots include each wing's edge padding.
-        let hasLeftWing = showLeftWing || showsTetherWings || showsMediaWings || showsBatteryWings
-        let leftContentWidth = showsTetherWings ? tetherLeftWidth : showsMediaWings ? mediaArtSize
-            : showsBatteryWings ? ClosedLowBatteryBadge.wingIconWidth : leftWingWidth
-        // Music alone on the wings sits as far from the surface's sides as from its top and
-        // bottom, as in the Dynamic Island (user's photo, 2026-11-15): the 앨범 그림 6 pt in, the
-        // 음파 막대 7. The header's own 14 pt and the usual 8 left the picture 16 pt in, adrift
-        // of the side while 6 pt from the top. (The side is 6 pt inside the frame.)
-        // The other wings follow the same rule (2026-11-16): an agent's 12 pt icon sits 10 pt
-        // from the top and bottom, so 10 pt from the side, where the old 8 left it 16 pt in.
-        let wingEdgePadding: CGFloat = 2
-        let leftEdgePadding: CGFloat = showsMediaWings ? -2 : wingEdgePadding
-        let rightEdgePadding: CGFloat = showsMediaWings && lowBattery == nil ? -1 : wingEdgePadding
-        let leftSlot: CGFloat = hasLeftWing ? leftContentWidth + leftEdgePadding : 0
-        let rightSlot: CGFloat = rightWingWidth > 0 ? rightWingWidth + rightEdgePadding : 0
-        let wingWidth = max(leftSlot, rightSlot)
-
-        // If nothing to show, just return the notch width
-        let hasAnyContent = hasLeftWing || rightWingWidth > 0
-        // Each wing occupies exactly `wingWidth`; the physical notch stays fixed between them.
-        let totalWidth = notchVM.closedNotchSize.width + wingWidth * 2
-
-        if !hasAnyContent {
-            // Empty state - just the notch, no wings
-            Spacer()
-                .frame(width: notchVM.closedNotchSize.width)
-                // The surface can stay drawn with nothing in it (the tethering glow), so give
-                // back the width the wings last claimed instead of leaving an empty wide bar.
-                .onAppear {
-                    notchVM.updateClosedPresentationWidth(notchVM.closedNotchSize.width)
-                    // Forget the last tool name so the next entrance sizes to its own label
-                    // instead of the old one, then resizing and wiping again.
-                    closedLabelTransitionTask?.cancel()
-                    closedLabelTransitionTask = nil
-                    pendingClosedLabel = nil
-                    closedDisplayedLabel = ""
-                }
-        } else {
-            HStack(spacing: 0) {
-                // Left wing
-                if hasLeftWing {
-                    HStack(spacing: 6) {
-                        if showsMediaWings, let playing = nowPlayingMonitor.nowPlaying {
-                            MediaArtwork(playing: playing, size: mediaArtSize)
-                                .transition(.scale(scale: 0.5).combined(with: .opacity))
-                        } else if showsBatteryWings, let lowBattery {
-                            Image(systemName: lowBattery.compactSymbol)
-                                .font(.system(size: 15))
-                                .foregroundColor(NotchPalette.ink.opacity(0.92))
-                                .frame(width: ClosedLowBatteryBadge.wingIconWidth)
-                                .transition(.scale(scale: 0.5).combined(with: .opacity))
-                        } else if showsTetherWings {
-                            Image(systemName: "personalhotspot")
-                                .font(.system(size: 10, weight: .semibold))
-                                .frame(width: 14)
-                            Text(L("테더링", "Tethering"))
-                                .font(.system(size: 10, weight: .semibold))
-                                .lineLimit(1)
-                                .fixedSize()
-                        } else if showsCodexQuestionOnLeft {
-                            HStack(spacing: 4) {
-                                Image(systemName: "bubble.left.and.bubble.right")
-                                    .font(.system(size: 8))
-                                Text("Answer")
-                                    .font(.system(size: 9, weight: .medium))
-                            }
-                            .foregroundColor(.blue)
-                        } else if showsQuestionWaitOnLeft {
-                            let waitColor = isCodexQuestionWait ? codexIndicatorColor : claudeGlowColor
-                            Group {
-                                if isCodexQuestionWait {
-                                    Image("ChatGPTIcon")
-                                        .resizable()
-                                        .foregroundColor(NotchPalette.ink)
-                                } else {
-                                    Image("ClaudeIcon")
-                                        .resizable()
-                                }
-                            }
-                            .frame(width: 12, height: 12)
-                            ClosedToolTransitionLabel(
-                                label: closedLabel,
-                                foregroundOpacity: 0.7,
-                                glowColor: waitColor,
-                                isPaused: true
-                            )
-                        } else if showsDone, let doneFlash {
-                            if doneFlash.source == .claude {
-                                Image("ClaudeIcon")
-                                    .resizable()
-                                    .frame(width: 12, height: 12)
-                                    .overlay {
-                                        if settings.experimentalClaudeIconHats { ClaudeIconHatView(hat: .crown) }
-                                    }
-                            } else {
-                                Image("ChatGPTIcon")
-                                    .resizable()
-                                    .foregroundColor(NotchPalette.ink)
-                                    .frame(width: 12, height: 12)
-                            }
-                            Text("Done")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundColor(doneBlue)
-                                .lineLimit(1)
-                                .fixedSize()
-                        } else if hasCurrentTool || isThinking {
-                            // Source-specific indicator color
-                            let indicatorColor = isCodexActive ? codexIndicatorColor : claudeGlowColor
-                            let isActive = isCodexActive || isClaudeActive
-                            if showsClaudeIcon {
-                                claudeWingIcons(count: claudeWorkingCount, spreadsLeading: true, glowColor: indicatorColor)
-                                    .matchedGeometryEffect(id: "claudeWingIcon", in: wingIconNamespace)
-                            } else if showsCodexIcon {
-                                ClosedAgentIconStack(agent: .codex, count: codexWorkingCount,
-                                                     spreadsLeading: true, glowColor: indicatorColor)
-                                    // Codex taking the left wing from Claude pops in there.
-                                    .transition(reduceMotion ? .opacity : .scale(scale: 0.3).combined(with: .opacity))
-                            } else {
-                                Circle()
-                                    .fill(indicatorColor)
-                                    .frame(width: 8, height: 8)
-                                    .shadow(color: indicatorColor.opacity(isActive ? 0.6 : 0.3), radius: isActive ? 3 : 1)
-                            }
-
-                            if hasCurrentTool || isThinking {
-                                // Single Text so content changes crossfade instead of popping.
-                                ClosedToolTransitionLabel(
-                                    label: closedLabel,
-                                    foregroundOpacity: currentToolName != nil ? 0.85 : 0.7,
-                                    glowColor: indicatorColor
-                                )
-                            }
-                        }
-                    }
-                    // The activity label anchors to the outer-left edge of its wing;
-                    // only the right-side stats hug the physical notch.
-                    .foregroundColor(showsTetherWings ? errorBrightColor : nil)
-                    .frame(width: leftContentWidth, alignment: .leading)
-                    .padding(.leading, leftEdgePadding)
-                }
-
-                // Unused width belongs between the outer-aligned content and the
-                // physical notch, not before the content.
-                if leftSlot < wingWidth {
-                    Spacer().frame(width: wingWidth - leftSlot)
-                }
-
-                Spacer().frame(width: notchVM.closedNotchSize.width)
-
-                if rightSlot < wingWidth {
-                    Spacer().frame(width: wingWidth - rightSlot)
-                }
-
-                // Right wing - tool info or status
-                if baseRightWingWidth > 0 {
-                    Group {
-                        if isKeyboardLocked {
-                            HStack(spacing: 4) {
-                                Image(systemName: "lock.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text("Locked")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .foregroundColor(lockedTint)
-                        } else if showsDone, let doneFlash {
-                            DoneCheckmarkView(color: doneBlue)
-                                .id(doneFlash.id)
-                        } else if showsQuestionOnRight {
-                            HStack(spacing: 4) {
-                                Image(systemName: "bubble.left.and.bubble.right")
-                                    .font(.system(size: 8))
-                                Text("Answer")
-                                    .font(.system(size: 9, weight: .medium))
-                            }
-                            .foregroundColor(showsClaudeQuestionOnRight || !isCodexQuestionWait ? .orange : .blue)
-                        } else if showsSimultaneousClaudeWing {
-                            // Mirror of the left wing: label, then the dot at the outer edge.
-                            HStack(spacing: 6) {
-                                ClosedToolTransitionLabel(
-                                    label: simultaneousClaudeLabel,
-                                    foregroundOpacity: currentClaudeTool != nil ? 0.85 : 0.7,
-                                    glowColor: claudeGlowColor
-                                )
-                                claudeWingIcons(count: claudeWorkingCount, spreadsLeading: false, glowColor: claudeGlowColor)
-                                    // Same id as the left wing's Claude icon: when Codex joins,
-                                    // Claude's icon glides across the notch instead of popping.
-                                    .matchedGeometryEffect(id: "claudeWingIcon", in: wingIconNamespace)
-                            }
-                        } else if let codexTool = currentCodexTool, isCodexActive || codexActiveTool != nil {
-                            // Codex tool info
-                            HStack(spacing: 4) {
-                                if codexTool.isRunning {
-                                    if let codexTurnStart { ClosedElapsedLabel(since: codexTurnStart) }
-                                    ProgressView()
-                                        .scaleEffect(0.3)
-                                        .frame(width: 8, height: 8)
-                                } else {
-                                    Text(codexTool.formattedDuration)
-                                        .font(.system(size: 9, design: .monospaced))
-                                        .foregroundColor(NotchPalette.ink.opacity(0.6))
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
-                            }
-                        } else if let claudeTool = currentClaudeTool, !hasPermissionNeeded {
-                            // Claude Code tool info
-                            HStack(spacing: 4) {
-                                if claudeTool.isRunning {
-                                    if let claudeTurnStart { ClosedElapsedLabel(since: claudeTurnStart) }
-                                    ProgressView()
-                                        .scaleEffect(0.3)
-                                        .frame(width: 8, height: 8)
-                                } else {
-                                    Text(claudeTool.formattedDuration)
-                                        .font(.system(size: 9, design: .monospaced))
-                                        .foregroundColor(NotchPalette.ink.opacity(0.6))
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
-                            }
-                        } else if isThinking {
-                            HStack(spacing: 4) {
-                                if let thinkingTurnStart { ClosedElapsedLabel(since: thinkingTurnStart) }
-                                ProgressView()
-                                    .scaleEffect(0.3)
-                                    .frame(width: 8, height: 8)
-                            }
-                        } else if hasPermissionNeeded {
-                            HStack(spacing: 4) {
-                                NeedsOKDot()
-                                Text("Needs OK")
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundColor(.orange)
-                            }
-                        } else if showsTetherWings {
-                            Text(tetherRightLabel)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundColor(NotchPalette.ink.opacity(0.75))
-                                .lineLimit(1)
-                                .fixedSize()
-                        }
-                    }
-                    .frame(width: baseRightWingWidth, alignment: .trailing)
-                    .padding(.trailing, lowBattery == nil && !showsTetherIcon && !showsMediaMini ? wingEdgePadding : 6)
-                }
-                if showsMediaWings {
-                    MediaWaveform(style: .wing, playing: nowPlayingMonitor.nowPlaying?.isPlaying ?? false,
-                                  color: nowPlayingMonitor.nowPlaying?.accent)
-                        .frame(width: mediaWingWidth, height: MediaWaveform.Style.wing.height)
-                        .opacity(rightWingLayerOpacity)
-                        .animation(WingFade.animation, value: rightWingLayerOpacity)
-                        .padding(.trailing, lowBattery == nil ? rightEdgePadding : 6)
-                        .transition(.opacity)
-                }
-                if showsTetherIcon {
-                    Image(systemName: "personalhotspot")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(errorBrightColor)
-                        .frame(width: 14)
-                        .padding(.trailing, lowBattery == nil && !showsMediaMini ? wingEdgePadding : 6)
-                }
-                if showsMediaMini {
-                    MediaWaveform(style: .mini, playing: nowPlayingMonitor.nowPlaying?.isPlaying ?? false,
-                                  color: nowPlayingMonitor.nowPlaying?.accent)
-                        .frame(width: MediaWaveform.Style.mini.width, height: MediaWaveform.Style.mini.height)
-                        .opacity(rightWingLayerOpacity)
-                        .animation(WingFade.animation, value: rightWingLayerOpacity)
-                        .padding(.trailing, lowBattery == nil ? wingEdgePadding : 6)
-                        .transition(.opacity.combined(with: .scale(scale: 0.5, anchor: .trailing)))
-                }
-                if let lowBattery {
-                    ClosedLowBatteryBadge(device: lowBattery, showsIcon: !showsBatteryWings)
-                        .frame(width: ClosedLowBatteryBadge.width(showsIcon: !showsBatteryWings), alignment: .trailing)
-                        .padding(.trailing, wingEdgePadding)
-                }
-            }
-            .frame(width: totalWidth)
-            .onChange(of: totalWidth, initial: true) { _, width in
-                notchVM.updateClosedPresentationWidth(
-                    width + cornerRadiusInsets.closed.bottom * 2
-                )
-            }
-            .onAppear {
-                if closedDisplayedLabel.isEmpty {
-                    closedDisplayedLabel = sourceLabel
-                } else if closedDisplayedLabel != sourceLabel {
-                    scheduleClosedLabelTransition(to: sourceLabel)
-                }
-            }
-            .onChange(of: sourceLabel) { _, label in
-                scheduleClosedLabelTransition(to: label)
-            }
-            .opacity(closedJellyContentOpacity)
-            .animation(.easeInOut(duration: 0.18), value: closedDisplayedLabel)
-            // Same curve as the surface, so the content moves with the black edge.
-            .animation(closedWingResizeAnimation, value: totalWidth)
-            // Codex joining or leaving moves Claude between the wings; animate it even if
-            // the wings keep their width.
-            .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.45, dampingFraction: 0.72),
-                       value: isSimultaneousClaudeCodex)
-            // The bars coming and going often leave the width as it is (the wings match the
-            // wider side, the tool name while an agent works), and only a width change was
-            // animated: music stopping dropped them in one frame (user, 2026-11-13).
-            .animation(.easeOut(duration: 0.28), value: showsMediaMini)
-            .animation(.easeOut(duration: 0.28), value: showsMediaWings)
-            .animation(.easeOut(duration: 0.28), value: showsBatteryWings)
-        }
-    }
-
-    /// Let each wipe finish. Events arriving during it are coalesced to the newest
-    /// label so rapid tool bursts stay current without making the effect invisible.
-    private func scheduleClosedLabelTransition(to label: String) {
-        if closedLabelTransitionTask != nil {
-            pendingClosedLabel = label
-            return
-        }
-
-        guard label != closedDisplayedLabel else { return }
-
-        closedLabelTransitionTask = Task { @MainActor in
-            var nextLabel = label
-
-            while !Task.isCancelled {
-                closedDisplayedLabel = nextLabel
-                try? await Task.sleep(for: .milliseconds(1500))
-                guard !Task.isCancelled else { return }
-
-                guard let pending = pendingClosedLabel,
-                      pending != closedDisplayedLabel else {
-                    pendingClosedLabel = nil
-                    break
-                }
-
-                pendingClosedLabel = nil
-                nextLabel = pending
-            }
-
-            closedLabelTransitionTask = nil
-        }
-    }
-
     private var openHeader: some View {
         VStack(spacing: 0) {
             // Keep all controls below the physical camera housing. Beside it, the 노치 띠 shows
@@ -1452,19 +1010,23 @@ struct ClangNotchContentView: View {
             .frame(height: notchVM.closedNotchSize.height)
             HStack(spacing: 10) {
                 agentOverview
+                    .onGeometryChange(for: CGFloat.self, of: { ceil($0.size.width) }) { overviewWidth = $0 }
                 // Takes the width left between the 요약 줄 and the buttons, and shrinks to fit it.
                 HeaderStatusChips()
                     .frame(maxWidth: .infinity, alignment: .trailing)
+                // 白宫 · 总统每日简报: the brief's own window.
+                WhiteHouseBriefButton { PresidentsBriefWindowController.shared.show() }
+                    .help("白宫 · 总统每日简报")
                 // Apple's own mute look: the bell, struck through when the sounds are off.
                 NotchControlButton(systemName: settings.notchSoundsEnabled ? "bell" : "bell.slash",
                                    tint: settings.notchSoundsEnabled ? nil : NotchPalette.ink.opacity(0.45)) {
                     settings.notchSoundsEnabled.toggle()
                 }
-                .help(settings.notchSoundsEnabled ? L("효과음 끄기", "Mute sounds") : L("효과음 켜기", "Turn sounds on"))
+                .help(settings.notchSoundsEnabled ? L("효과음 끄기", "Mute sounds", "静音") : L("효과음 켜기", "Turn sounds on", "打开声音"))
                 NotchControlButton(systemName: "gearshape") { openSettings() }
-                    .help(L("설정", "Settings"))
+                    .help(L("설정", "Settings", "设置"))
                 NotchControlButton(systemName: "power", tint: NotchPalette.ink.opacity(0.5)) { confirmQuit() }
-                    .help(L("ClangNotch 종료", "Quit ClangNotch"))
+                    .help(L("ClangNotch 종료", "Quit ClangNotch", "退出 ClangNotch"))
             }
             .frame(height: openHeaderHeight)
         }
@@ -1472,7 +1034,10 @@ struct ClangNotchContentView: View {
 
     private var expandedContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if visibleModes.count > 1 { modeSwitcher }
+            if visibleModes.count > 1 {
+                modeSwitcher
+                    .onGeometryChange(for: CGFloat.self, of: { ceil($0.size.height) }) { modeSwitcherHeight = $0 }
+            }
             selectedModeContent
                 .id(activeMode)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -1499,13 +1064,13 @@ struct ClangNotchContentView: View {
             SessionDetailView(
                 target: sessionDetail, manager: claudeCodeManager, codexManager: codexManager,
                 onBack: { showSessionDetail(nil) },
-                openTitle: openTitle(sessionDetail.agent == .codex ? .codex : .claude, sessionDetail.sessionId),
+                openTitle: openTitle(sessionDetail.agent, sessionDetail.sessionId),
                 onOpenTerminal: {
                     // 확인 on an SSH host's session: back to the list.
-                    if acknowledgesOnly(sessionDetail.agent == .codex ? .codex : .claude, sessionDetail.sessionId) {
+                    if acknowledgesOnly(sessionDetail.agent, sessionDetail.sessionId) {
                         showSessionDetail(nil)
                     } else {
-                        focusSession(sessionDetail.agent == .codex ? .codex : .claude, sessionDetail.sessionId)
+                        focusSession(sessionDetail.agent, sessionDetail.sessionId)
                         notchVM.close()
                     }
                 }
@@ -1536,7 +1101,7 @@ struct ClangNotchContentView: View {
 
     @Namespace private var chipNamespace
     /// Ties the left and right wings' Claude icons together so it moves between them.
-    @Namespace private var wingIconNamespace
+    @Namespace var wingIconNamespace
 
     /// Each `ViewThatFits` branch gets its own capsule id, in case both get measured at once.
     private func modeChips(matchID: String) -> some View {
@@ -1554,13 +1119,14 @@ struct ClangNotchContentView: View {
         }
     }
 
-    private var attentionCount: Int {
-        (settings.showSourceClaudeCode ? claudeCodeManager.sessionsNeedingPermission.count : 0)
-            + (settings.showSourceClaudeCode ? claudeCodeManager.sessionsAwaitingInput.count : 0)
-            + (settings.showSourceCodex ? codexManager.pendingInputRequests.count : 0)
+    /// 等你: sessions with a permission, a question, a next step, or a reply that ended on 没收尾.
+    var attentionCount: Int {
+        (settings.showSourceClaudeCode ? claudeCodeManager.sessionsWaitingOnYou.count : 0)
+            + (settings.showSourceCodex ? codexManager.sessionsWaitingOnYou.count : 0)
     }
 
-    /// Sessions waiting on a permission or a real question (not a next-step box).
+    /// Sessions stopped mid-turn, on a permission or a question (`SessionStanding.blocked`): what
+    /// rings once more. A finished turn's next step waits too, but rang when it finished.
     private var waitingSessionIDs: [String] {
         var ids: [String] = []
         if settings.showSourceClaudeCode {
@@ -1568,7 +1134,7 @@ struct ClangNotchContentView: View {
                 ids += claudeCodeManager.sessionsNeedingPermission.map(\.id)
             }
             ids += claudeCodeManager.availableSessions
-                .filter { claudeCodeManager.sessionStates[$0.id]?.pendingInputRequests.contains { !$0.isWrapUp } == true }
+                .filter { claudeCodeManager.sessionStates[$0.id]?.asksMidTurn == true }
                 .map(\.id)
         }
         if settings.showSourceCodex {
@@ -1577,854 +1143,12 @@ struct ClangNotchContentView: View {
         return ids
     }
 
-    private var overviewHasActivity: Bool {
-        (settings.showSourceClaudeCode && claudeHasRealActivity)
-            || codexHasRealActivity
-    }
-
-    /// 요약 줄, at the head of the open notch so it shows on every tab.
-    private var agentOverview: some View {
-        HStack(spacing: 12) {
-            // How many sessions are working right now.
-            let working = (settings.showSourceClaudeCode
-                           ? claudeCodeManager.availableSessions.filter { claudeCodeManager.sessionStates[$0.id]?.isActive == true }.count : 0)
-                + (settings.showSourceCodex
-                   ? codexManager.availableSessions.filter { codexManager.sessionStates[$0.id]?.isActive == true }.count : 0)
-            let glow = overviewGlow
-            HStack(spacing: 6) {
-                StatusDot(active: overviewHasActivity, color: glow.color, secondary: glow.secondary)
-                // Lit by the glow while working; the grey only reaches the text when idle.
-                SweptText(text: !overviewHasActivity ? L("대기 중", "Quiet")
-                          : working > 0 ? L("작업 중 \(working)", "Working \(working)") : L("작업 중", "Working"),
-                          glow: glow)
-                    .foregroundStyle(NotchPalette.ink.opacity(0.55))
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 24)
-            .background(Capsule().fill(NotchPalette.ink.opacity(0.08)))
-            // Sessions per agent, by logo; an agent with none is left out.
-            let claudeCount = settings.showSourceClaudeCode ? claudeCodeManager.availableSessions.count : 0
-            if claudeCount > 0 {
-                let count = claudeCount
-                overviewAgentCount(Image("ClaudeIcon").resizable(), count)
-                    .help(L("Claude 세션 \(count)", "Claude sessions: \(count)"))
-            }
-            let codexCount = settings.showSourceCodex ? codexManager.availableSessions.count : 0
-            if codexCount > 0 {
-                let count = codexCount
-                overviewAgentCount(Image("ChatGPTIcon").resizable().foregroundColor(NotchPalette.ink), count)
-                    .help(L("Codex 세션 \(count)", "Codex sessions: \(count)"))
-            }
-            if attentionCount > 0 {
-                Label("\(attentionCount)", systemImage: "bubble.left.and.exclamationmark.bubble.right")
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 10)
-                    .frame(height: 24)
-                    .background(Capsule().fill(Color.red.opacity(0.18)))
-                    .modifier(Breathing(active: true))
-                    .help(L("답변·승인 대기", "Waiting for your response"))
-            }
-        }
-        .font(.system(size: 13, weight: .semibold))
-        .monospacedDigit()
-        .lineLimit(1)
-        .fixedSize()
-        .accessibilityElement(children: .combine)
-    }
-
-    private func overviewAgentCount(_ logo: some View, _ count: Int) -> some View {
-        HStack(spacing: 4) {
-            logo.frame(width: 12, height: 12)
-            Text("\(count)")
-        }
-    }
-
-    /// "작업 중" lit in the working agent's colour like the glow; both working → it alternates.
-    private var overviewGlow: GlowSweepText {
-        let claude = settings.showSourceClaudeCode && claudeHasRealActivity
-        let codex = codexHasRealActivity
-        if claude && codex {
-            return GlowSweepText(active: true, color: codexGlowColor, bright: codexBrightColor,
-                                 secondary: claudeGlowColor, secondaryBright: claudeBrightColor)
-        }
-        let useCodex = codex && !claude
-        return GlowSweepText(active: overviewHasActivity,
-                             color: useCodex ? codexGlowColor : claudeGlowColor,
-                             bright: useCodex ? codexBrightColor : claudeBrightColor)
-    }
-
-    private var usageOverview: some View {
-        VStack(spacing: 12) {
-            // The demo's Codex-only scene has no Claude card at all.
-            if settings.showSourceClaudeCode && !(DemoMode.isActive && DemoMode.scene == .codex) {
-                NotchSection {
-                    if settings.enableClaudeUsage {
-                        ClaudeUsageNotchSection()
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Claude")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(NotchPalette.ink.opacity(0.55))
-                            Text(L("사용량 조회가 꺼져 있습니다. 설정에서 켜면 5시간·7일 사용량을 확인할 수 있습니다.", "Usage tracking is off. Turn it on in Settings to see 5-hour and 7-day usage."))
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Button(L("사용량 설정 열기", "Open usage settings")) { openSettings() }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(chipAccent)
-                        }
-                    }
-                }
-            }
-            // The demo's Claude-only scenes have no Codex card at all (it read "no usage data yet").
-            if settings.showSourceCodex && settings.showCodexUsage,
-               !(DemoMode.isActive && (DemoMode.scene == .claude || DemoMode.scene == .ssh)) {
-                NotchSection {
-                    if codexManager.rateLimits.hasData {
-                        CodexUsageNotchSection(rateLimits: codexManager.rateLimits)
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Codex")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(NotchPalette.ink.opacity(0.55))
-                            Text(L("아직 사용량 데이터가 없습니다. Codex 세션에서 한도 정보가 수신되면 표시됩니다.", "No usage data yet. It appears once a Codex session reports its limits."))
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var aiExpandedContent: some View {
-        ScrollView(.vertical) {
-            VStack(spacing: 12) {
-                if settings.showSourceCodex, let request = codexManager.pendingInputRequests.first {
-                    let sessionId = codexManager.sessionStates.first { $0.value.pendingInputRequest?.id == request.id }?.key
-                    NotchSection(title: "NEEDS YOU · Codex", rail: codexGlowColor, onDismiss: { codexManager.dismissInputRequest(id: request.id) }) {
-                        QuestionOptionsView(questions: request.questions, sourceName: "Codex", accentColor: .blue,
-                                            onSubmit: codexQuestionAnswer(for: request),
-                                            openTitle: sessionId.map { openTitle(.codex, $0) },
-                                            onOpen: sessionId.map { id in {
-                                                if acknowledgesOnly(.codex, id) {
-                                                    codexManager.dismissInputRequest(id: request.id)
-                                                } else {
-                                                    focusSession(.codex, id)
-                                                    notchVM.close()
-                                                }
-                                            } })
-                    }
-                }
-                if settings.showSourceClaudeCode && settings.showPermissionIndicator && !claudeCodeManager.sessionsNeedingPermission.isEmpty {
-                    NotchSection(title: "NEEDS YOU · Claude", rail: claudeGlowColor, onDismiss: {
-                        if let session = claudeCodeManager.sessionsNeedingPermission.first {
-                            claudeCodeManager.dismissPermission(sessionId: session.id)
-                        }
-                    }) {
-                        let permissionSession = claudeCodeManager.sessionsNeedingPermission.first
-                        Button {
-                            if let permissionSession {
-                                if acknowledgesOnly(.claude, permissionSession.id) {
-                                    claudeCodeManager.dismissPermission(sessionId: permissionSession.id)
-                                } else {
-                                    focusSession(.claude, permissionSession.id)
-                                    notchVM.close()
-                                }
-                            }
-                        } label: {
-                            Label(permissionSession.map { openTitle(.claude, $0.id) } ?? L("에디터에서 권한 확인", "Review permission in your editor"),
-                                  systemImage: permissionSession.map { acknowledgesOnly(.claude, $0.id) } == true ? "checkmark" : "arrow.up.forward.app")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.orange)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                        }
-                        .buttonStyle(NotchHoverButtonStyle())
-                    }
-                }
-                if settings.showSourceClaudeCode, let request = claudeCodeManager.pendingInputRequests.first {
-                    let sessionId = claudeCodeManager.sessionStates.first { $0.value.pendingInputRequests.contains { $0.id == request.id } }?.key
-                    NotchSection(title: "NEEDS YOU · Claude", rail: claudeGlowColor, onDismiss: { claudeCodeManager.dismissInputRequest(id: request.id) }) {
-                        QuestionOptionsView(questions: request.questions, sourceName: "Claude", accentColor: .orange,
-                                            // A question or next-step box the notch can answer: its options are
-                                            // buttons here too, as in the dropdown.
-                                            onSubmit: request.isWrapUp ? nextStepSubmit(for: request, sessionId: sessionId)
-                                                : claudeQuestionAnswer(for: request),
-                                            openTitle: sessionId.map { openTitle(.claude, $0) },
-                                            onOpen: sessionId.map { id in {
-                                                if acknowledgesOnly(.claude, id) {
-                                                    acknowledgeClaude(request.id, sessionId: id)
-                                                } else {
-                                                    focusSession(.claude, id)
-                                                    notchVM.close()
-                                                }
-                                            } })
-                            .id(request.id)
-                    }
-                }
-
-
-                usageOverview
-
-                // Show todo list if enabled and has items
-                if settings.showSourceClaudeCode && settings.showTodoList && !claudeCodeManager.state.todos.isEmpty {
-                    NotchSection(title: claudeCodeManager.selectedSession.map { "Current Tasks · \($0.displayName)" } ?? "Current Tasks") {
-                        TodoListView(todos: claudeCodeManager.state.todos, maxItems: 4)
-                    }
-                }
-
-                // The outer AI scroll view owns scrolling, so the session list renders all rows.
-                NotchSection(title: "Sessions") {
-                    ClaudeSessionListView(
-                        manager: claudeCodeManager,
-                        codexManager: codexManager,
-                        onSelect: { showSessionDetail($0) }
-                    )
-                }
-
-            }
-            .padding(.horizontal, 1)
-            .padding(.top, 1)
-            .padding(.bottom, 8)
-        }
-        .scrollIndicators(.visible)
-    }
-
-    @ViewBuilder
-    private var peekHeader: some View {
-        Group {
-            if showPermissionNotice || showQuestionNotice {
-                Color.clear
-            } else if showSpeedNotice {
-                SpeedPeekHeader(manager: speedTest)
-            } else if let tetherPlaceName {
-                TetherPeekHeader(placeName: tetherPlaceName)
-            } else if doneNotice == nil, mediaNotice != nil {
-                // The attached player's close button, in the free space right of the camera, on
-                // the notch's own colour, while the cursor is on the notch (user, 2026-11-18).
-                HStack {
-                    Spacer()
-                    Button { dismissMediaNotice() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(NotchPalette.ink.opacity(0.7))
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(theme.surface ?? .black))
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(L("닫기", "Close"))
-                    .scaleEffect(notchHovered ? 1 : 0.4)
-                    .opacity(notchHovered ? 1 : 0)
-                    .allowsHitTesting(notchHovered)
-                    .animation(.spring(response: 0.3, dampingFraction: 0.65), value: notchHovered)
-                }
-            } else {
-                Color.clear
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var peekContent: some View {
-        Group {
-            if showPermissionNotice, let item = permissionCenter.queue.first ?? shownPermission {
-                permissionDropdown(item)
-            } else if showQuestionNotice {
-                questionContent
-            } else if showSpeedNotice {
-                SpeedPeekContent(manager: speedTest)
-            } else if let tetherPlaceName {
-                TetherPeekContent(placeName: tetherPlaceName)
-            } else if let doneNotice {
-                doneDropdown(doneNotice)
-            } else if let mediaNotice {
-                mediaDropdown(nowPlayingMonitor.nowPlaying ?? mediaNotice)
-            }
-        }
-    }
-
-    /// Set while the asking Claude session's hook waits on the notch, so picking an option
-    /// answers the question from here.
-    private var claudeQuestionAnswer: (([String: Any]) -> Void)? {
-        claudeInputRequest.flatMap(claudeQuestionAnswer(for:))
-    }
-
-    /// The same for any Claude question: the 질문 드롭다운's and the NEEDS YOU 카드's, so a
-    /// question still gets its answer after the notch was opened over the dropdown (user,
-    /// 2026-11-12). The hook stays held while the notch is open.
-    private func claudeQuestionAnswer(for request: ClaudeInputRequest) -> (([String: Any]) -> Void)? {
-        // A next-step box's buttons send a message in the app; the notch can't press them.
-        guard !request.isWrapUp, let sessionId = claudeSessionId(asking: request),
-              permissionCenter.answerableQuestionSessions.contains(sessionId) else { return nil }
-        let center = permissionCenter
-        return { answers in center.answerQuestion(sessionId: sessionId, answers: answers) }
-    }
-
-    /// Set when the notch can answer the Codex question itself (`canAnswerFromNotch`); the
-    /// rest are answered where they were asked.
-    private var codexQuestionAnswer: (([String: Any]) -> Void)? {
-        codexInputRequest.flatMap(codexQuestionAnswer(for:))
-    }
-
-    private func codexQuestionAnswer(for request: CodexInputRequest) -> (([String: Any]) -> Void)? {
-        // 실험 기능: it rides Codex's internal sockets, which an update can change.
-        // The demo shows it switched on without touching the saved setting.
-        guard settings.experimentalCodexAppAnswers || DemoMode.isActive,
-              let sessionId = codexManager.sessionStates.first(where: {
-                  $0.value.pendingInputRequest?.id == request.id
-              })?.key,
-              codexManager.canAnswerFromNotch(request, sessionId: sessionId) else { return nil }
-        let manager = codexManager
-        return { answers in manager.answerInputRequest(request, sessionId: sessionId, answers: answers) }
-    }
-
-    private var questionNoticeColor: Color {
-        codexInputRequest == nil ? .orange : codexGlowColor
-    }
-
-    /// Type size in the 질문 드롭다운: larger once it is enlarged, so the extra room reads.
-    private var questionScale: CGFloat { questionExpanded ? 1.4 : 1 }
-
-    private var questionHeader: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(questionNoticeColor)
-                .frame(width: 12 * questionScale, height: 12 * questionScale)
-                .shadow(color: questionNoticeColor.opacity(0.6), radius: 4)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Waiting for Your Answer")
-                    .font(.system(size: 13 * questionScale, weight: .semibold))
-                    .foregroundColor(NotchPalette.ink)
-
-                // Who asked and where from, as the 다음 단계 드롭다운 and 완료 드롭다운 say it:
-                // the session's name and folder, behind the SSH mark and host for a remote one.
-                HStack(spacing: 4) {
-                    Text(codexInputRequest == nil ? L("Claude가 질문했습니다", "Claude asked a question") : L("Codex가 질문했습니다", "Codex asked a question"))
-                    if let origin = askingSessionOrigin {
-                        if let host = origin.host {
-                            Text("·")
-                            // `SessionAppDestination.ssh`'s mark.
-                            Image(systemName: "network")
-                                .font(.system(size: 10 * questionScale, weight: .semibold))
-                            Text(host)
-                        }
-                        if !origin.label.isEmpty {
-                            Text("·")
-                            Text(origin.label)
-                                .truncationMode(.middle)
-                        }
-                    }
-                }
-                .font(.system(size: 11 * questionScale))
-                .foregroundColor(NotchPalette.ink.opacity(0.7))
-                .lineLimit(1)
-            }
-
-            Spacer()
-
-            // The go button sits at the bottom, as in the 완료 드롭다운 (`QuestionOptionsView`).
-            DismissPill(expanded: $questionDismissOpen, scale: questionScale,
-                        onCollapse: { dismissQuestionNotice() }, onClear: { clearQuestionNotice() })
-        }
-    }
-
-    /// Where the question in the 질문 드롭다운 comes from: the asking session's name and folder,
-    /// and its SSH host when it runs on one.
-    private var askingSessionOrigin: (label: String, host: String?)? {
-        if let request = codexInputRequest,
-           let session = codexManager.availableSessions.first(where: {
-               codexManager.sessionStates[$0.id]?.pendingInputRequest?.id == request.id
-           }) {
-            return (sessionLabel(.codex, session.id), session.remoteHost)
-        }
-        if let request = claudeInputRequest, let sessionId = claudeSessionId(asking: request) {
-            return (sessionLabel(.claude, sessionId),
-                    claudeCodeManager.availableSessions.first { $0.id == sessionId }?.remoteHost)
-        }
-        return nil
-    }
-
-    /// The session that holds a Claude question, by its request.
-    private func claudeSessionId(asking request: ClaudeInputRequest) -> String? {
-        claudeCodeManager.sessionStates.first { $0.value.pendingInputRequests.contains { $0.id == request.id } }?.key
-    }
-
-    /// Set while the session's next-step hook waits on the notch (설정 › 실험 기능), so a
-    /// button in the 다음 단계 드롭다운 answers the box from here.
-    private func nextStepAnswer(for request: ClaudeInputRequest, sessionId: String?) -> ((AgentInputOption) -> Void)? {
-        guard let sessionId, permissionCenter.answerableNextStepSessions.contains(sessionId) else { return nil }
-        let center = permissionCenter
-        return { option in
-            center.answerNextStep(sessionId: sessionId, requestId: request.id,
-                                  label: option.label, message: option.description)
-        }
-    }
-
-    /// The same answer from the NEEDS YOU 카드, whose options come back as `[question: label]`.
-    private func nextStepSubmit(for request: ClaudeInputRequest, sessionId: String?) -> (([String: Any]) -> Void)? {
-        guard let pick = nextStepAnswer(for: request, sessionId: sessionId),
-              let question = request.questions.first else { return nil }
-        return { answers in
-            guard let label = answers[question.question] as? String,
-                  let option = question.options.first(where: { $0.label == label }) else { return }
-            pick(option)
-        }
-    }
-
-    private func wrapUpDropdown(_ request: ClaudeInputRequest) -> some View {
-        let sessionId = claudeSessionId(asking: request)
-        return WrapUpDropdownView(
-            request: request,
-            projectName: sessionId.map { sessionLabel(.claude, $0) } ?? "",
-            accent: agentAccent(.claude),
-            openTitle: askingSessionOpenTitle,
-            onOpen: { goToAskingSession() },
-            dismissOpen: $questionDismissOpen,
-            // Collapses only, like the 질문 드롭다운; Answer and the NEEDS YOU 카드 stay.
-            onDismiss: { dismissQuestionNotice() },
-            onClear: { clearQuestionNotice() },
-            onPick: nextStepAnswer(for: request, sessionId: sessionId)
-        )
-    }
-
-    private var questionContent: some View {
-        Group {
-            if let request = claudeInputRequest, request.isWrapUp {
-                wrapUpDropdown(request)
-            } else {
-                plainQuestionContent
-            }
-        }
-    }
-
-    private var plainQuestionContent: some View {
-        VStack(spacing: 8) {
-            questionHeader
-
-            if let request = codexInputRequest {
-                ScrollView(.vertical) {
-                    QuestionOptionsView(questions: request.questions, sourceName: "Codex", accentColor: .blue,
-                                        onSubmit: codexQuestionAnswer, goTitle: askingSessionOpenTitle,
-                                        onGo: { goToAskingSession() }, scale: questionScale)
-                        .id(request.id)
-                        .background(ThinScrollers())
-                }
-            } else if let request = claudeInputRequest {
-                ScrollView(.vertical) {
-                    QuestionOptionsView(questions: request.questions, sourceName: "Claude", accentColor: .orange,
-                                        onSubmit: claudeQuestionAnswer, goTitle: askingSessionOpenTitle,
-                                        onGo: { goToAskingSession() }, scale: questionScale)
-                        .id(request.id)
-                        .background(ThinScrollers())
-                }
-            }
-        }
-        .padding(.top, 10)
-    }
-
-    /// The 질문 드롭다운's 크기 손잡이, for Claude and Codex questions alike. The 다음 단계
-    /// 드롭다운 has none.
-    private var showsQuestionResizeHandle: Bool {
-        notchVM.notchState == .peeking && showQuestionNotice && !showPermissionNotice
-            && (codexInputRequest != nil || claudeInputRequest.map { !$0.isWrapUp } == true)
-    }
-
-    private func toggleQuestionExpanded() {
-        questionExpanded.toggle()
-        if questionExpanded {
-            notchVM.resizePeek(to: expandedQuestionSize())
-        } else if let request = claudeInputRequest {
-            triggerClaudeInputNotice(request)
-        } else if let request = codexInputRequest {
-            triggerCodexInputNotice(request)
-        }
-    }
-
-    struct CodexUsageNotchSection: View {
-        let rateLimits: CodexRateLimits
-        @ObservedObject private var codexManager = CodexManager.shared
-        @AppStorage("usagePaceEnabled") private var paceEnabled = true
-        @AppStorage("showCodexPlan") private var showPlan = true
-
-        var body: some View {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Codex")
-                        .font(.system(size: 10, weight: .semibold))
-                        .tracking(0.8)
-                        .foregroundColor(NotchPalette.ink.opacity(0.4))
-                    // "plus", "pro"… as Codex reports it with the limits.
-                    if showPlan, let plan = rateLimits.planType, !plan.isEmpty {
-                        PlanBadge(text: plan.prefix(1).uppercased() + plan.dropFirst(),
-                                  tint: Color(red: 0.2, green: 0.5, blue: 1.0))
-                    }
-                    if rateLimits.limitReached {
-                        // A window can sit well under 100% while a different one
-                        // is what's actually blocking, so say so outright.
-                        Text(L("한도 도달", "Limit reached"))
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(.red)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(Color.red.opacity(0.18), in: Capsule())
-                    }
-                    Spacer()
-                    if codexManager.isRefreshingRateLimits {
-                        HStack(spacing: 3) {
-                            Image(systemName: "arrow.clockwise")
-                            Text(L("갱신 중", "Refreshing"))
-                        }
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(NotchPalette.ink.opacity(0.5))
-                    } else if let nextRefreshAt = codexManager.nextRateLimitRefreshAt {
-                        // A spent weekly window pauses polling for days; "138:54:03" reads as
-                        // nonsense, so use the same day/hour wording as the Claude card.
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            let remaining = max(0, nextRefreshAt.timeIntervalSince(context.date))
-                            HStack(spacing: 3) {
-                                Image(systemName: "timer")
-                                Text(remaining >= 1 ? ClaudeUsageNotchSection.formatCountdown(remaining) : L("곧", "soon"))
-                            }
-                            .font(.system(size: 10, weight: .medium).monospacedDigit())
-                            .foregroundColor(NotchPalette.ink.opacity(0.5))
-                        }
-                    }
-                    Button(action: codexManager.refresh) {
-                        // One symbol name, as in the Claude card: a swap under the repeatForever
-                        // below loops its replace transition forever, even in the closed popover.
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 10))
-                            .foregroundColor(NotchPalette.ink.opacity(0.55))
-                            .rotationEffect(.degrees(codexManager.isRefreshingRateLimits ? 360 : 0))
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
-                            .animation(
-                                codexManager.isRefreshingRateLimits
-                                    ? .linear(duration: 1).repeatForever(autoreverses: false)
-                                    : .default,
-                                value: codexManager.isRefreshingRateLimits
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(codexManager.isRefreshingRateLimits)
-                }
-                if let primary = rateLimits.primary {
-                    rateLimitRow(primary)
-                }
-                if let secondary = rateLimits.secondary {
-                    rateLimitRow(secondary)
-                }
-            }
-        }
-
-        private func rateLimitRow(_ window: CodexRateLimitWindow) -> some View {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Image(systemName: window.windowMinutes >= 1_440 ? "calendar" : "clock")
-                        .font(.system(size: 10))
-                        .foregroundColor(.secondary)
-                    Text(windowLabel(window.windowMinutes))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    Spacer()
-                    Text("\(Int(window.usedPercent.rounded()))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundColor(levelColor(window.usedPercent))
-                        .contentTransition(.numericText(value: window.usedPercent))
-                        .animation(.smooth, value: window.usedPercent)
-                    if let resetsAt = window.resetsAt {
-                        Text("• \(relativeResetText(resetsAt)) · \(resetsAt, format: .dateTime.hour().minute())")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                }
-                let length = TimeInterval(window.windowMinutes * 60)
-                UsageBar(percent: window.usedPercent, color: levelColor(window.usedPercent),
-                         projectedFraction: paceEnabled
-                            ? UsagePace.projectedFraction(percent: window.usedPercent, resetsAt: window.resetsAt, window: length) : nil)
-                if paceEnabled {
-                    UsagePaceLine(percent: window.usedPercent, resetsAt: window.resetsAt, window: length)
-                }
-            }
-        }
-
-        private func relativeResetText(_ date: Date) -> String {
-            let formatter = DateComponentsFormatter()
-            formatter.allowedUnits = [.day, .hour, .minute]
-            formatter.unitsStyle = .abbreviated
-            formatter.maximumUnitCount = 2
-            var calendar = Calendar.current
-            calendar.locale = Locale(identifier: L("ko_KR", "en_US"))
-            formatter.calendar = calendar
-            return formatter.string(from: max(0, date.timeIntervalSinceNow)) ?? L("0분", "0m")
-        }
-
-        private func windowLabel(_ minutes: Int) -> String {
-            if minutes % 1_440 == 0 { return L("\(minutes / 1_440)일", "\(minutes / 1_440)d") }
-            if minutes % 60 == 0 { return L("\(minutes / 60)시간", "\(minutes / 60)h") }
-            return L("\(minutes)분", "\(minutes)m")
-        }
-
-        private func levelColor(_ percentage: Double) -> Color {
-            if percentage >= 80 { return .red }
-            if percentage >= 50 { return .orange }
-            return .green
-        }
-    }
-
-    private struct QuestionOptionsView: View {
-        let questions: [AgentInputQuestion]
-        let sourceName: String
-        let accentColor: Color
-        /// Set while the agent's hook waits on the notch: options become buttons and the
-        /// picks go back as `[question: label]` (a label list for multi-select).
-        var onSubmit: (([String: Any]) -> Void)? = nil
-        /// NEEDS YOU 카드: the footer becomes a button that goes to the session's GUI or
-        /// terminal (it looked like one before and did nothing). `openTitle` names where.
-        var openTitle: String? = nil
-        var onOpen: (() -> Void)? = nil
-        /// 질문 드롭다운: the 완료 드롭다운's go button (터미널 열기 / GUI 열기) at the bottom right.
-        var goTitle: String? = nil
-        var onGo: (() -> Void)? = nil
-        /// The enlarged 질문 드롭다운 draws everything this much bigger.
-        var scale: CGFloat = 1
-        @State private var picks: [Int: Set<Int>] = [:]
-
-        /// One single-choice question needs no Send: the tap is the answer.
-        private var answersOnTap: Bool {
-            questions.count == 1 && questions.first?.multiSelect == false
-        }
-
-        private var canSend: Bool {
-            questions.indices.allSatisfy { picks[$0]?.isEmpty == false }
-        }
-
-        var body: some View {
-            VStack(alignment: .leading, spacing: 10 * scale) {
-                ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
-                    VStack(alignment: .leading, spacing: 5 * scale) {
-                        Text(question.multiSelect ? L("\(question.header) · 복수 선택", "\(question.header) · multiple choice") : question.header)
-                            .font(.system(size: 10 * scale, weight: .semibold))
-                            .foregroundColor(accentColor)
-                        Text(question.question)
-                            .font(.system(size: 11 * scale, weight: .medium))
-                            .foregroundColor(NotchPalette.ink)
-                        ForEach(Array(question.options.enumerated()), id: \.offset) { optionIndex, option in
-                            if onSubmit != nil {
-                                optionButton(option, picked: picks[index]?.contains(optionIndex) == true,
-                                             multiSelect: question.multiSelect) {
-                                    pick(optionIndex, in: index, multiSelect: question.multiSelect)
-                                }
-                                .popIn(.rise, delay: Double(min(optionIndex, 6)) * 0.035)
-                            } else {
-                                HStack(alignment: .top, spacing: 5) {
-                                    Circle()
-                                        .fill(NotchPalette.ink.opacity(0.5))
-                                        .frame(width: 4, height: 4)
-                                        .padding(.top, 5)
-                                    optionText(option)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if questions.isEmpty {
-                    Text(L("질문 내용은 \(sourceName)에서 확인해 주세요.", "See \(sourceName) for the question."))
-                        .font(.system(size: 11 * scale))
-                        .foregroundColor(NotchPalette.ink.opacity(0.7))
-                }
-                HStack {
-                    if let onOpen {
-                        Button(action: onOpen) {
-                            Label(openTitle ?? L("\(sourceName)에서 응답", "Answer in \(sourceName)"),
-                                  systemImage: "arrow.up.right.square")
-                                .font(.system(size: 11 * scale, weight: .semibold))
-                                .foregroundColor(accentColor)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(NotchPalette.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    } else if onGo != nil {
-                        // The go button beside it does the going; this only says where to answer.
-                        Text(onSubmit == nil ? L("\(sourceName)에서 응답", "Answer in \(sourceName)")
-                                             : L("다른 답은 \(sourceName)에서", "Other answers in \(sourceName)"))
-                            .font(.system(size: 10 * scale, weight: .medium))
-                            .foregroundColor(NotchPalette.ink.opacity(0.55))
-                    } else {
-                        Label(onSubmit == nil ? L("\(sourceName)에서 응답", "Answer in \(sourceName)")
-                                              : L("다른 답은 \(sourceName)에서", "Other answers in \(sourceName)"),
-                              systemImage: "arrow.up.right.square")
-                            .font(.system(size: 10 * scale, weight: .medium))
-                            .foregroundColor(accentColor.opacity(0.8))
-                    }
-                    Spacer(minLength: 0)
-                    if onSubmit != nil, !answersOnTap {
-                        Button(action: submit) {
-                            Text(L("보내기", "Send"))
-                                .font(.system(size: 11 * scale, weight: .semibold))
-                                .foregroundColor(canSend ? .black : NotchPalette.ink.opacity(0.4))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 5)
-                                .background(Capsule().fill(canSend ? accentColor : NotchPalette.ink.opacity(0.08)))
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!canSend)
-                    }
-                    if let onGo, let goTitle {
-                        // Filled as in the 완료 드롭다운, unless 보내기 is the button to press.
-                        DropdownButton(title: goTitle, tint: accentColor, filled: onSubmit == nil || answersOnTap,
-                                       scale: scale, action: onGo)
-                            .newHighlight(cornerRadius: 12 * scale, delay: 0.25)
-                            .help(L("질문한 에이전트가 실행 중인 터미널이나 앱으로 이동", "Go to the terminal or app running the agent that asked"))
-                            // Clear of the 크기 손잡이 in the corner.
-                            .padding(.trailing, onSubmit != nil ? 18 : 0)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-
-        private func optionText(_ option: AgentInputOption) -> some View {
-            VStack(alignment: .leading, spacing: 2 * scale) {
-                Text(option.label)
-                    .font(.system(size: 10 * scale, weight: .semibold))
-                    .foregroundColor(NotchPalette.ink.opacity(0.9))
-                if !option.description.isEmpty {
-                    Text(option.description)
-                        .font(.system(size: 10 * scale))
-                        .foregroundColor(NotchPalette.ink.opacity(0.6))
-                }
-            }
-        }
-
-        private func optionButton(_ option: AgentInputOption, picked: Bool, multiSelect: Bool,
-                                  action: @escaping () -> Void) -> some View {
-            Button(action: action) {
-                HStack(alignment: .top, spacing: 7 * scale) {
-                    Image(systemName: multiSelect ? (picked ? "checkmark.square.fill" : "square")
-                                                  : (picked ? "largecircle.fill.circle" : "circle"))
-                        .font(.system(size: 11 * scale))
-                        .foregroundColor(picked ? accentColor : NotchPalette.ink.opacity(0.45))
-                        .padding(.top, 1)
-                    optionText(option)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 8 * scale)
-                .padding(.vertical, 6 * scale)
-                .background(RoundedRectangle(cornerRadius: 7 * scale, style: .continuous)
-                    .fill(picked ? accentColor.opacity(0.16) : NotchPalette.ink.opacity(0.05)))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-
-        private func pick(_ option: Int, in question: Int, multiSelect: Bool) {
-            if multiSelect {
-                picks[question, default: []].formSymmetricDifference([option])
-            } else {
-                picks[question] = [option]
-            }
-            if answersOnTap { submit() }
-        }
-
-        private func submit() {
-            guard canSend, let onSubmit else { return }
-            var answers: [String: Any] = [:]
-            for (index, question) in questions.enumerated() {
-                let labels = (picks[index] ?? []).sorted().map { question.options[$0].label }
-                answers[question.question] = question.multiSelect ? labels : labels.first
-            }
-            onSubmit(answers)
-        }
-    }
-
-
-    private struct NotchSection<Content: View>: View {
-        let title: String?
-        var rail: Color? = nil
-        var onDismiss: (() -> Void)? = nil
-        let content: Content
-
-        init(title: String? = nil, rail: Color? = nil,
-             onDismiss: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
-            self.title = title
-            self.rail = rail
-            self.onDismiss = onDismiss
-            self.content = content()
-        }
-
-        var body: some View {
-            VStack(alignment: .leading, spacing: 8) {
-                if let title {
-                    HStack(spacing: 0) {
-                        // Small tracked label, the way cyclop/Sapphire head their cards.
-                        Text(title)
-                            .font(.system(size: 10, weight: .semibold))
-                            .tracking(0.8)
-                            .foregroundColor(NotchPalette.ink.opacity(0.4))
-                            .lineLimit(1)
-                        if let onDismiss {
-                            Spacer(minLength: 0)
-                            Button(action: onDismiss) {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10))
-                                    .foregroundColor(NotchPalette.ink.opacity(0.55))
-                                    .frame(width: 22, height: 22)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help(L("닫기", "Dismiss"))
-                            .padding(.vertical, -5)
-                        }
-                    }
-                }
-
-                content
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .notchCard(rail: rail)
-        }
-    }
-
-    private struct NotchControlButton: View {
-        let systemName: String
-        var tint: Color? = nil
-        let action: () -> Void
-        @State private var hovering = false
-
-        var body: some View {
-            // Padding and circle live inside the label so the whole circle is clickable.
-            Button(action: action) {
-                Image(systemName: systemName)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(tint ?? NotchPalette.ink.opacity(0.75))
-                    .padding(6)
-                    .background(Circle().fill(NotchPalette.ink.opacity(hovering ? 0.16 : 0.08)))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(NotchPressButtonStyle())
-            .onHover { hovering = $0 }
-        }
-    }
-
     private func handleHover(_ hovering: Bool) {
         hoverTask?.cancel()
         notchHovered = hovering
 
         if hovering {
-            if notchVM.notchState == .peeking && (showQuestionNotice || showPermissionNotice) {
+            if notchVM.notchState == .peeking && (showQuestionNotice || showDecisionNotice) {
                 return
             }
             // Reading the 완료 드롭다운 holds it; it doesn't turn into the full panel.
@@ -2434,10 +1158,12 @@ struct ClangNotchContentView: View {
             }
             if notchVM.notchState == .peeking && mediaNotice != nil {
                 mediaNoticeTask?.cancel()
-                watchHousing()
+                if settings.notchOpensOnHover { watchHousing() }
                 return
             }
-            guard notchVM.notchState != .open else { return }
+            // 点击展开 (설정 › 노치 › 펼치는 방법): resting opens nothing, a click does (the tap
+            // gesture). Coming back onto it keeps it open (the cancel above).
+            guard settings.notchOpensOnHover, notchVM.notchState != .open else { return }
 
             hoverTask = Task {
                 try? await Task.sleep(for: .seconds(settings.notchOpenDelay))
@@ -2445,7 +1171,7 @@ struct ClangNotchContentView: View {
 
                 await MainActor.run {
                     guard notchVM.notchState != .open,
-                          !(notchVM.notchState == .peeking && (showQuestionNotice || showPermissionNotice || doneNotice != nil || mediaNotice != nil)) else { return }
+                          !(notchVM.notchState == .peeking && (showQuestionNotice || showDecisionNotice || doneNotice != nil || mediaNotice != nil)) else { return }
                     if settings.notchHapticsEnabled {
                         TrackpadHaptics.tap(strength: settings.notchHapticStrength)
                     }
@@ -2453,18 +1179,17 @@ struct ClangNotchContentView: View {
                 }
             }
         } else {
-            // Question and permission reading stays compact until answered or explicitly dismissed.
-            if notchVM.notchState == .peeking && (showQuestionNotice || showPermissionNotice) {
-                return
-            }
-            if notchVM.notchState == .peeking && doneNotice != nil {
-                scheduleDoneNoticeDismiss(after: 1.5)
-                return
-            }
-            if notchVM.notchState == .peeking && mediaNotice != nil {
-                housingWatch?.cancel()
-                scheduleMediaNoticeDismiss(after: 1.5)
-                return
+            if notchVM.notchState == .peeking {
+                // Leaving ends a hover hold even if another dropdown now covers it.
+                let reading = showQuestionNotice || showDecisionNotice
+                if doneNotice != nil, !reading || doneNoticeTask?.isCancelled == true {
+                    scheduleDoneNoticeDismiss(after: 1.5)
+                }
+                if mediaNotice != nil, (!reading && doneNotice == nil) || mediaNoticeTask?.isCancelled == true {
+                    housingWatch?.cancel()
+                    scheduleMediaNoticeDismiss(after: 1.5)
+                }
+                if reading || doneNotice != nil || mediaNotice != nil { return }
             }
             guard !isMenuTracking else { return }
             let delay = max(0.15, hoverExitNotBefore.timeIntervalSinceNow)
@@ -2473,734 +1198,94 @@ struct ClangNotchContentView: View {
                 guard !Task.isCancelled else { return }
 
                 await MainActor.run {
+                    // Something typed in a 批示 or 回复… field keeps the notch open: Esc, 批示 or
+                    // 发送 ends it, not the pointer passing off the notch.
+                    guard !Task.isCancelled, !notchFieldHasDraft,
+                          !(notchVM.notchState == .peeking && (showQuestionNotice || showDecisionNotice || doneNotice != nil || mediaNotice != nil)) else { return }
                     // .peeking too, not just .open: a peek whose own timer was cancelled
                     // (by an open() that has since gone away) has nothing else left to close
                     // it, and it would sit there as an expanded rectangle indefinitely.
                     if notchVM.notchState == .open || notchVM.notchState == .peeking {
-                        dismissQuestionNotice()
-                        // Moving away closes the tethering dropdown too; left set, it took the
-                        // re-drop's turn ahead of a Done that was waiting behind it.
-                        tetherNoticeTask?.cancel()
-                        tetherPlaceName = nil
-                        notchVM.close()
-                        updateInteractiveRegion()
+                        closeNotch()
                     }
                 }
             }
         }
     }
 
-    private func triggerClosedJellyReveal() {
-        guard notchVM.notchState == .closed else { return }
-
-        closedJellyTask?.cancel()
-        showClosedJellyRipple = false
-
-        if reduceMotion {
-            closedJellyContentOpacity = 0
-            withAnimation(.easeOut(duration: 0.2)) {
-                closedJellyContentOpacity = 1
-            }
-            return
-        }
-
-        snapClosedJellyScale(x: 0.55, y: 0.78)
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            closedJellyContentOpacity = 0
-        }
-
-        closedJellyTask = Task {
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-
-            withAnimation(.spring(response: 0.62, dampingFraction: 0.58, blendDuration: 0)) {
-                closedJellyScaleX = 1
-                closedJellyScaleY = 1
-            }
-
-            try? await Task.sleep(for: .milliseconds(140))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.18)) {
-                closedJellyContentOpacity = 1
-            }
-
-            try? await Task.sleep(for: .milliseconds(80))
-            guard !Task.isCancelled else { return }
-            showClosedJellyRipple = true
-
-            try? await Task.sleep(for: .milliseconds(650))
-            guard !Task.isCancelled else { return }
-            showClosedJellyRipple = false
-        }
-    }
-
-    /// Puts the jelly scale somewhere at once. A write without an animation leaves the rest of a
-    /// running one on top of the new value: the dismiss's 1 → 0.04, cut short by a Done, drew the
-    /// closed notch at 1.93× and eased it down over the dismiss's remaining third of a second
-    /// (seen in a screen recording, 2026-11-14). A zero-length animation replaces the running one.
-    private func snapClosedJellyScale(x: CGFloat, y: CGFloat) {
-        withAnimation(.linear(duration: 0)) {
-            closedJellyScaleX = x
-            closedJellyScaleY = y
-        }
-    }
-
-    private func resetClosedJellyReveal() {
-        closedJellyTask?.cancel()
-        snapClosedJellyScale(x: 1, y: 1)
-        closedJellyContentOpacity = 1
-        showClosedJellyRipple = false
-    }
-
-    private func triggerClosedJellyDismiss() {
-        guard notchVM.notchState == .closed else { return }
-
-        closedJellyTask?.cancel()
-        closedJellyDismissTask?.cancel()
-        showClosedJellyRipple = false
-        showClosedJellyDismiss = true
-
-        if reduceMotion {
-            withAnimation(.easeOut(duration: 0.12)) {
-                closedJellyContentOpacity = 0
-            }
-        } else {
-            withAnimation(.timingCurve(0.42, 0, 1, 1, duration: 0.38)) {
-                closedJellyScaleX = 0.04
-                closedJellyScaleY = 0.04
-            }
-        }
-
-        closedJellyDismissTask = Task {
-            try? await Task.sleep(for: .milliseconds(reduceMotion ? 120 : 380))
-            guard !Task.isCancelled else { return }
-
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                showClosedJellyDismiss = false
-                closedJellyScaleX = 1
-                closedJellyScaleY = 1
-                closedJellyContentOpacity = 1
-                notchVM.resetClosedPresentationAfterDismiss()
-            }
-            closedJellyDismissTask = nil
-        }
-    }
-
-    private func cancelClosedJellyDismiss() {
-        guard showClosedJellyDismiss || closedJellyDismissTask != nil else { return }
-
-        closedJellyDismissTask?.cancel()
-        closedJellyDismissTask = nil
-        snapClosedJellyScale(x: 1, y: 1)
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            showClosedJellyDismiss = false
-            closedJellyContentOpacity = 1
-        }
-    }
-
-    /// Only a closed notch shows it: the open panel already lists the session, and a
-    /// dropdown covers the wings. A second finish within 3s replays it and restarts the clock.
-    private func showDoneFlash(_ source: DoneFlash.Source, turn: CompletedTurn? = nil) {
-        guard notchVM.notchState == .closed else { return }
-        doneFlash = DoneFlash(source: source, turn: turn)
-        // The turn's end can drop the surface a pass before doneFlash holds it up.
-        cancelClosedJellyDismiss()
-        doneFlashTask?.cancel()
-        doneFlashTask = Task {
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                withAnimation(.easeOut(duration: 0.3)) { doneFlash = nil }
-            }
-        }
-    }
-
-    private func triggerCodexInputNotice(_ request: CodexInputRequest) {
-        // A new question starts at the usual size.
-        if request.id != codexInputRequest?.id { questionExpanded = false }
-        // A dropdown that comes in, new or shown again, starts with the 닫기 알약 as a plain X.
-        if request.id != codexInputRequest?.id || !showQuestionNotice { questionDismissOpen = false }
-        codexInputRequest = request
-        claudeInputRequest = nil
-
-        showInputNotice(questions: request.questions, sourceName: "Codex", accentColor: .blue)
-    }
-
-    private func triggerClaudeInputNotice(_ request: ClaudeInputRequest) {
-        // A new question starts at the usual size.
-        if request.id != claudeInputRequest?.id { questionExpanded = false }
-        // ...and with the 닫기 알약 as a plain X, also when the same question is shown again.
-        if request.id != claudeInputRequest?.id || !showQuestionNotice { questionDismissOpen = false }
-        claudeInputRequest = request
-        codexInputRequest = nil
-
-        if request.isWrapUp {
-            showQuestionNotice = true
-            guard !showPermissionNotice else { return }
-            resetClosedJellyReveal()
-            notchVM.peek(duration: nil, additionalHeight: peekHeight(for: wrapUpDropdown(request), width: permissionNotchWidth),
-                         width: permissionNotchWidth)
-            return
-        }
-        showInputNotice(questions: request.questions, sourceName: "Claude", accentColor: .orange)
-    }
-
-    private func showInputNotice(questions: [AgentInputQuestion], sourceName: String, accentColor: Color) {
-
-        let content = VStack(spacing: 8) {
-            questionHeader
-            QuestionOptionsView(questions: questions, sourceName: sourceName, accentColor: accentColor,
-                                onSubmit: sourceName == "Claude" ? claudeQuestionAnswer : codexQuestionAnswer,
-                                goTitle: askingSessionOpenTitle, onGo: {})
-        }
-        .padding(.top, 10)
-        .frame(width: openNotchSize.width - expandedNotchInset * 2)
-        .fixedSize(horizontal: false, vertical: true)
-        let additionalHeight = ceil(NSHostingView(rootView: content).fittingSize.height) + 12
-        showQuestionNotice = true
-        // The 권한 드롭다운 has a deadline; the question shows once it's gone.
-        guard !showPermissionNotice else { return }
-        resetClosedJellyReveal()
-        // A re-fit (answer buttons arriving) keeps a dropdown the user made bigger.
-        if questionExpanded, notchVM.notchState == .peeking {
-            notchVM.resizePeek(to: expandedQuestionSize())
-            return
-        }
-        notchVM.peek(duration: nil, additionalHeight: additionalHeight, width: openNotchSize.width)
-    }
-
-    /// The 질문 드롭다운's go button reads like the session's: 터미널 열기 or GUI 열기.
-    private var askingSessionOpenTitle: String {
-        if let request = codexInputRequest,
-           let session = codexManager.availableSessions.first(where: {
-               codexManager.sessionStates[$0.id]?.pendingInputRequest?.id == request.id
-           }) {
-            return openTitle(.codex, session.id)
-        }
-        if let request = claudeInputRequest,
-           let session = claudeCodeManager.sessionsAwaitingInput.first(where: {
-               claudeCodeManager.sessionStates[$0.id]?.pendingInputRequests.contains { $0.id == request.id } == true
-           }) {
-            return openTitle(.claude, session.id)
-        }
-        return L("이동", "Go")
-    }
-
-    /// Brings the asking session's own app or terminal forward — the same destination as
-    /// 터미널 열기 / GUI 열기 on its 세션 화면 — since the answer has to be typed there. Falls
-    /// back to expanding the AI tab only when the asking session can't be identified.
-    private func goToAskingSession() {
-        if let request = codexInputRequest,
-           let session = codexManager.availableSessions.first(where: {
-               codexManager.sessionStates[$0.id]?.pendingInputRequest?.id == request.id
-           }) {
-            if acknowledgesOnly(.codex, session.id) {
-                codexManager.dismissInputRequest(id: request.id)
-            } else {
-                codexManager.focusApp(for: session)
-            }
-            dismissQuestionNotice()
-        } else if let request = claudeInputRequest,
-                  let session = claudeCodeManager.sessionsAwaitingInput.first(where: {
-                      claudeCodeManager.sessionStates[$0.id]?.pendingInputRequests.contains { $0.id == request.id } == true
-                  }) {
-            if acknowledgesOnly(.claude, session.id) {
-                acknowledgeClaude(request.id, sessionId: session.id)
-            } else {
-                claudeCodeManager.focusIDE(for: session)
-            }
-            dismissQuestionNotice()
-        } else {
-            expandedMode = .ai
-            resetClosedJellyReveal()
-            notchVM.open(size: NotchMode.ai.expandedSize)
-        }
-    }
-
-    /// Mirrors `dismissSpeedNotice()`: dropping the notice also has to collapse the peek it
-    /// opened, otherwise the notch is left expanded with nothing in it.
-    private func dismissQuestionNotice() {
-        showQuestionNotice = false
-        questionExpanded = false
-        if notchVM.notchState != .open {
-            restorePeek()
-        }
-    }
-
-    /// The 닫기 알약's 알림도 지우기: what the NEEDS YOU 카드's X does, then the dropdown folds.
-    private func clearQuestionNotice() {
-        if let request = codexInputRequest {
-            codexManager.dismissInputRequest(id: request.id)
-        } else if let request = claudeInputRequest {
-            claudeCodeManager.dismissInputRequest(id: request.id)
-        }
+    /// What moving away from the open notch does; Esc on the open panel does the same.
+    private func closeNotch() {
+        hoverTask?.cancel()
         dismissQuestionNotice()
-    }
-
-    /// 측정 중에 노치를 빠져나오면, 진행 상황을 닫힌 노치 아래 드롭다운으로 이어 보여준다.
-    /// 펼친 상태에선 Speed 탭이 같은 내용을 이미 보여주므로 띄우지 않는다.
-    private func handleSpeedNotchState(_ state: NotchState) {
-        switch state {
-        case .open:
-            speedPeekTask?.cancel()
-            speedDismissTask?.cancel()
-            showSpeedNotice = false
-        case .closed:
-            guard speedTest.isRunning else {
-                showSpeedNotice = false
-                return
-            }
-            guard !showSpeedNotice else { return }
-            showSpeedNotice = true
-            // 닫히는 애니메이션이 끝난 뒤에 내려와야 크기가 튀지 않는다.
-            speedPeekTask?.cancel()
-            speedPeekTask = Task {
-                try? await Task.sleep(for: .milliseconds(400))
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    guard showSpeedNotice, notchVM.notchState == .closed else { return }
-                    // 측정이 끝나면 직접 접으므로, 여기 시간제한은 멈춘 측정용 안전장치다.
-                    resetClosedJellyReveal()
-                    notchVM.peek(duration: 90)
-                }
-            }
-        case .peeking:
-            break
-        }
-    }
-
-    private func handleSpeedPhase(_ phase: SpeedTestPhase) {
-        guard showSpeedNotice else { return }
-        switch phase {
-        case .finished, .failed:
-            scheduleSpeedNoticeDismiss()
-        case .idle:
-            // 사용자가 취소했다 — 결과가 없으니 곧장 접는다.
-            dismissSpeedNotice()
-        case .ping, .download, .upload:
-            break
-        }
-    }
-
-    /// 결과를 읽을 시간(설정 › 노치 › 드롭다운 머무는 시간)을 주고 드롭다운을 접는다.
-    private func scheduleSpeedNoticeDismiss() {
-        speedDismissTask?.cancel()
-        speedDismissTask = Task {
-            try? await Task.sleep(for: .seconds(Double(settings.foldSecondsSpeed)))
-            guard !Task.isCancelled else { return }
-            await MainActor.run { dismissSpeedNotice() }
-        }
-    }
-
-    private func dismissSpeedNotice() {
-        speedPeekTask?.cancel()
-        speedDismissTask?.cancel()
-        showSpeedNotice = false
-        if notchVM.notchState == .peeking {
-            restorePeek()
-        }
-    }
-
-    /// Only drops from a closed notch: an open panel or another notice already owns the
-    /// space, and the monitor repeats the alert while tethering continues.
-    private func triggerTetherNotice(_ placeName: String) {
-        guard notchVM.notchState == .closed, !showQuestionNotice, !showSpeedNotice,
-              !showPermissionNotice, doneNotice == nil else { return }
-        tetherPlaceName = placeName
-        resetClosedJellyReveal()
-        notchVM.peek(duration: nil, additionalHeight: 64)
+        // Moving away closes the tethering dropdown too; left set, it took the
+        // re-drop's turn ahead of a Done that was waiting behind it.
         tetherNoticeTask?.cancel()
-        tetherNoticeTask = Task {
-            try? await Task.sleep(for: .seconds(Double(settings.foldSecondsTether) + Self.peekSettleTime))
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                withAnimation(.easeOut(duration: 0.3)) { dismissTetherNotice() }
-            }
-        }
-    }
-
-    private func dismissTetherNotice() {
-        tetherNoticeTask?.cancel()
-        let wasShowing = tetherPlaceName != nil
         tetherPlaceName = nil
-        // A notice that dropped in on top owns the peek now; leave closing it to that notice.
-        if wasShowing, notchVM.notchState == .peeking,
-           !showQuestionNotice, !showSpeedNotice, !showPermissionNotice, doneNotice == nil {
-            restorePeek()
-        }
+        notchVM.close()
+        updateInteractiveRegion()
     }
 
-    // MARK: - 권한 드롭다운 / 완료 드롭다운
-
-    private func agentAccent(_ agent: PermissionRequestItem.Agent) -> Color {
-        agent == .codex ? codexGlowColor : claudeGlowColor
+    /// A 批示 or 回复… field has the keyboard, with something typed in it.
+    private var notchFieldHasDraft: Bool {
+        guard let panel = NSApp.keyWindow as? NotchPanel, let text = panel.firstResponder as? NSText else { return false }
+        return !text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private func permissionDropdown(_ item: PermissionRequestItem, expanded: Bool? = nil) -> some View {
-        PermissionDropdownView(
-            item: item, position: 1, total: permissionCenter.queue.count, accent: agentAccent(item.agent),
-            inTerminal: item.sessionId.flatMap { sessionDestination(item.agent == .codex ? .codex : .claude, $0) }?.isTerminal ?? true,
-            expanded: expanded ?? (expandedPermission == item.id),
-            onExpand: {
-                expandedPermission = item.id
-                notchVM.peek(duration: nil, additionalHeight: peekHeight(for: permissionDropdown(item, expanded: true), width: permissionNotchWidth),
-                             width: permissionNotchWidth)
-            }
-        ) { decision in
-            permissionCenter.decide(item.id, decision)
-            // "In terminal" also brings that terminal forward, where the prompt will be.
-            if decision == .terminal, let sessionId = item.sessionId {
-                focusSession(item.agent == .codex ? .codex : .claude, sessionId)
-            }
-        }
+    /// When the tap takes Esc (`NotchTabShortcuts`).
+    private var escapeArmed: Bool {
+        if notchVM.notchState == .peeking && showPermissionNotice { return notchHovered }
+        return notchVM.notchState == .open || (notchVM.notchState == .peeking && (notchHovered || notchPanelKey))
     }
 
-    private func mediaDropdown(_ playing: NowPlaying) -> some View {
-        MediaDropdownCardContent(playing: playing, visible: true, attached: true)
-            .frame(height: 126)
-    }
-
-    /// Something started playing, with 노치에 붙음 chosen (`NowPlayingMonitor.showAttached`).
-    /// It doesn't push out another dropdown: into a closed notch only, else it isn't shown. Up
-    /// already, it follows the new track in place and its time doesn't start over.
-    private func showMediaNotice(_ playing: NowPlaying) -> Bool {
-        if mediaNotice != nil, notchVM.notchState == .peeking {
-            mediaNotice = playing
-            return true
-        }
-        guard notchVM.notchState == .closed, !foldingPeek, !hasNoticeAfter() else { return false }
-        mediaNotice = playing
-        resetClosedJellyReveal()
-        notchVM.peek(duration: nil, additionalHeight: peekHeight(for: mediaDropdown(playing), width: mediaNotchWidth),
-                     width: mediaNotchWidth)
-        scheduleMediaNoticeDismiss(after: Double(settings.foldSecondsMedia) + Self.peekSettleTime)
-        return true
-    }
-
-    private func scheduleMediaNoticeDismiss(after seconds: Double) {
-        mediaNoticeTask?.cancel()
-        mediaNoticeTask = Task {
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            await MainActor.run { dismissMediaNotice() }
-        }
-    }
-
-    /// The camera's own spot opens the notch even with the attached player down, as with the
-    /// card (user, 2026-11-18): resting there for the usual open delay folds the player and opens.
-    private func watchHousing() {
-        housingWatch?.cancel()
-        housingWatch = Task { @MainActor in
-            var since: Date?
-            while !Task.isCancelled, mediaNotice != nil, notchVM.notchState == .peeking {
-                if let screen = NotchDetector.notchScreen {
-                    let mouse = NSEvent.mouseLocation
-                    let size = notchVM.closedNotchSize
-                    let onHousing = abs(mouse.x - screen.frame.midX) <= size.width / 2 && mouse.y >= screen.frame.maxY - size.height
-                    if onHousing {
-                        let start = since ?? Date()
-                        since = start
-                        if Date().timeIntervalSince(start) >= settings.notchOpenDelay {
-                            mediaNoticeTask?.cancel()
-                            mediaNotice = nil
-                            if settings.notchHapticsEnabled { TrackpadHaptics.tap(strength: settings.notchHapticStrength) }
-                            openSelectedMode()
-                            return
-                        }
-                    } else {
-                        since = nil
-                    }
-                }
-                try? await Task.sleep(for: .milliseconds(80))
-            }
-        }
-    }
-
-    private func dismissMediaNotice() {
-        housingWatch?.cancel()
-        mediaNoticeTask?.cancel()
-        guard let notice = mediaNotice else { return }
-        if notchVM.notchState == .peeking, !hasNoticeAfter(media: true) {
-            foldPeek { if mediaNotice == notice { mediaNotice = nil } }
+    /// Esc: what the shown dropdown's X does, or folds the open panel. It never answers,
+    /// allows, denies or signs anything.
+    private func handleEscape() {
+        guard escapeArmed else { return }
+        if notchVM.notchState == .peeking && showPermissionNotice {
+            if let item = shownPermission { closePermission(item) }
             return
         }
-        mediaNotice = nil
-        if notchVM.notchState != .open { restorePeek() }
-    }
-
-    private func doneDropdown(_ notice: DoneNotice) -> some View {
-        DoneDropdownView(
-            agent: notice.source == .codex ? .codex : .claude,
-            projectName: notice.projectName, turn: notice.turn, accent: doneBlue,
-            openTitle: openTitle(notice.source, notice.turn.sessionId)
-        ) {
-            // Fold first, then switch apps: doing both at once cut the fold off mid-way.
-            dismissDoneNotice()
-            // 확인 on an SSH host's session: folding is all there is.
-            guard !acknowledgesOnly(notice.source, notice.turn.sessionId) else { return }
-            Task {
-                try? await Task.sleep(for: .seconds(dropdownFoldDuration))
-                await MainActor.run { focusSession(notice.source, notice.turn.sessionId) }
-            }
+        // In the 回复… or 批示 field: Esc leaves it and gives the keyboard back to the app in
+        // front. With something typed, that is all, so the text isn't lost with the dropdown.
+        if NSApp.keyWindow is NotchPanel {
+            let typed = notchFieldHasDraft
+            NotchPanel.giveKeyboardBack()
+            if typed { return }
         }
-    }
-
-    /// Height a dropdown needs below the closed notch at the given dropdown width.
-    private func peekHeight<V: View>(for view: V, width: CGFloat) -> CGFloat {
-        let content = view
-            .frame(width: width - expandedNotchInset * 2)
-            .fixedSize(horizontal: false, vertical: true)
-        return ceil(NSHostingView(rootView: content).fittingSize.height) + 12
-    }
-
-    /// Requests come and go on their own (answered, timed out, or answered in Claude's
-    /// own prompt); the dropdown follows the oldest one still waiting.
-    private func handlePermissionQueue(_ queue: [PermissionRequestItem]) {
-        if let first = queue.first {
-            guard notchVM.notchState != .open else { return }
-            if first.id != shownPermission?.id { NotchSounds.playAttention(for: first.sessionId) }
-            showPermissionNotice = true
-            shownPermission = first
-            resetClosedJellyReveal()
-            notchVM.peek(duration: nil, additionalHeight: peekHeight(for: permissionDropdown(first), width: permissionNotchWidth),
-                         width: permissionNotchWidth)
-        } else if showPermissionNotice {
-            if notchVM.notchState == .peeking, !hasNoticeAfter(permission: true) {
-                foldPeek {
-                    // A request that arrived meanwhile owns the dropdown now.
-                    guard permissionCenter.queue.isEmpty else { return }
-                    showPermissionNotice = false
-                    shownPermission = nil
-                }
-                return
-            }
-            showPermissionNotice = false
-            shownPermission = nil
-            // Closed too: a question that came behind it has no other way down.
-            if notchVM.notchState != .open { restorePeek() }
+        if notchVM.notchState == .open {
+            closeNotch()
+            return
         }
-    }
-
-    /// Whether anything still wants the dropdown once the given notice is gone.
-    private func hasNoticeAfter(permission: Bool = false, done: Bool = false, media: Bool = false) -> Bool {
-        (!permission && showPermissionNotice) || showQuestionNotice || showSpeedNotice
-            || tetherPlaceName != nil || (!done && doneNotice != nil) || pendingDoneNotice != nil
-            || (!media && mediaNotice != nil)
-    }
-
-    /// Folds the dropdown with its content still in it and clears that content once it's
-    /// tucked away; clearing first left the dropdown empty for the whole close.
-    /// The clear is followed by `restorePeek()`: a notice that came during the fold (or one
-    /// the fold's notice was hiding) would otherwise never come down, and a dropdown re-dropped
-    /// for the notice being cleared would be left empty (both found by a model of these
-    /// handlers, 2026-11-17).
-    private func foldPeek(then clear: @escaping () -> Void) {
-        foldingPeek = true
-        notchVM.fold()
-        Task {
-            try? await Task.sleep(for: .seconds(dropdownFoldDuration))
-            await MainActor.run {
-                clear()
-                foldingPeek = false
-                restorePeek()
-            }
-        }
-    }
-
-    /// Re-fits the dropdown to whichever notice still holds it, highest priority first,
-    /// or closes it. Every notice that goes away comes through here, so none of them can
-    /// close the notch out from under another (or leave it stuck open, empty).
-    private func restorePeek() {
-        // The queue, not showPermissionNotice: a request that came while the panel was open was never shown.
-        if !permissionCenter.queue.isEmpty {
-            handlePermissionQueue(permissionCenter.queue)
-        } else if showQuestionNotice, let request = claudeInputRequest {
-            triggerClaudeInputNotice(request)
-        } else if showQuestionNotice, let request = codexInputRequest {
-            triggerCodexInputNotice(request)
+        if showBillNotice, let card = autoloop.billQueue.first ?? shownBill {
+            autoloop.defer_(card)                          // 暂缓
+        } else if showQuestionNotice {
+            dismissQuestionNotice()                        // 只关闭: the question stays pending
         } else if showSpeedNotice {
-            notchVM.peek(duration: 90)
+            dismissSpeedNotice()
         } else if tetherPlaceName != nil {
-            notchVM.peek(duration: nil, additionalHeight: 64)
-        } else if let doneNotice {
-            notchVM.peek(duration: nil, additionalHeight: peekHeight(for: doneDropdown(doneNotice), width: permissionNotchWidth),
-                         width: permissionNotchWidth)
-        } else if let pending = pendingDoneNotice {
-            pendingDoneNotice = nil
-            if Date().timeIntervalSince(pending.at) < 60 {
-                showDoneNotice(pending)
-            } else {
-                notchVM.fold()
-            }
-        } else if let mediaNotice {
-            notchVM.peek(duration: nil, additionalHeight: peekHeight(for: mediaDropdown(mediaNotice), width: mediaNotchWidth),
-                         width: mediaNotchWidth)
-        } else if notchVM.notchState == .peeking {
+            dismissTetherNotice()
+        } else if doneNotice != nil {
+            dismissDoneNotice()
+        } else if mediaNotice != nil {
+            dismissMediaNotice()
+        } else {
             notchVM.fold()
         }
     }
 
-    /// A finish drops the 완료 드롭다운, unless its own app is in front (the wing's Done is
-    /// enough there) or another dropdown holds the notch (it waits its turn).
-    private func handleCompletedTurn(_ turn: CompletedTurn, _ source: DoneFlash.Source) {
-        guard notchVM.notchState != .open else { return }
-        NotchSounds.playDone(for: turn.sessionId)
-        if settings.doneHapticsEnabled, !NotchSounds.isMuted(turn.sessionId) {
-            TrackpadHaptics.tap(strength: settings.notchHapticStrength)
-        }
-        if isSessionAppFrontmost(source, turn.sessionId) {
-            showDoneFlash(source, turn: turn)
-            return
-        }
-        let notice = DoneNotice(source: source, turn: turn, projectName: sessionLabel(source, turn.sessionId))
-        if showPermissionNotice || showQuestionNotice || showSpeedNotice || tetherPlaceName != nil {
-            pendingDoneNotice = notice
-        } else {
-            showDoneNotice(notice)
-        }
-    }
-
-    private func showDoneNotice(_ notice: DoneNotice) {
-        doneFlashTask?.cancel()
-        doneFlash = nil
-        doneNotice = notice
-        resetClosedJellyReveal()
-        notchVM.peek(duration: nil, additionalHeight: peekHeight(for: doneDropdown(notice), width: permissionNotchWidth),
-                     width: permissionNotchWidth)
-        // 설정 › 노치 › 드롭다운 머무는 시간, from when it is all the way down.
-        scheduleDoneNoticeDismiss(after: Double(settings.foldSecondsDone) + Self.peekSettleTime)
-    }
-
-    /// How long a dropdown takes to come all the way down (`notchOpenSpring`); its time to stay
-    /// is counted from there, as the AirPods card's is.
-    private static let peekSettleTime: Double = 0.5
-
-    private func scheduleDoneNoticeDismiss(after seconds: Double) {
-        doneNoticeTask?.cancel()
-        doneNoticeTask = Task {
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            await MainActor.run { dismissDoneNotice() }
-        }
-    }
-
-    private func dismissDoneNotice() {
-        doneNoticeTask?.cancel()
-        guard let notice = doneNotice else { return }
-        if notchVM.notchState == .peeking, !hasNoticeAfter(done: true) {
-            foldPeek { if doneNotice == notice { doneNotice = nil } }
-            return
-        }
-        doneNotice = nil
-        if notchVM.notchState != .open { restorePeek() }
-    }
-
-    /// "세션 이름 · 폴더", or just the folder while the session has no name.
-    private func sessionLabel(_ source: DoneFlash.Source, _ sessionId: String) -> String {
-        let title: String? = switch source {
-        case .claude: claudeCodeManager.sessionStates[sessionId]?.title
-        case .codex: codexManager.threadNames[sessionId]
-        }
-        return [title, projectName(source, sessionId)].compactMap { $0 }.filter { !$0.isEmpty }
-            .joined(separator: " · ")
-    }
-
-    private func projectName(_ source: DoneFlash.Source, _ sessionId: String) -> String {
-        let cwd: String? = switch source {
-        case .claude: claudeCodeManager.sessionStates[sessionId]?.cwd
-        case .codex: codexManager.availableSessions.first { $0.id == sessionId }?.cwd
-        }
-        guard let cwd, !cwd.isEmpty else { return "" }
-        return URL(fileURLWithPath: cwd).lastPathComponent
-    }
-
-    /// Where clicking the session in the list would go: its terminal, desktop app or editor.
-    private func sessionDestination(_ source: DoneFlash.Source, _ sessionId: String) -> SessionAppDestination? {
-        switch source {
-        case .claude:
-            guard let session = claudeCodeManager.availableSessions.first(where: { $0.id == sessionId }) else { return nil }
-            return SessionAppDestination.claude(
-                entrypoint: claudeCodeManager.sessionStates[sessionId]?.entrypoint ?? .unknown,
-                ideName: session.ideName)
-        case .codex:
-            guard let session = codexManager.availableSessions.first(where: { $0.id == sessionId }) else { return nil }
-            return codexManager.appDestination(for: session)
-        }
-    }
-
-    private func sessionTerminal(_ source: DoneFlash.Source, _ sessionId: String) -> TerminalLocation? {
-        switch source {
-        case .claude:
-            return claudeCodeManager.availableSessions.first { $0.id == sessionId }
-                .flatMap { claudeCodeManager.terminalLocation(for: $0) }
-        case .codex:
-            return codexManager.sessionTerminals[sessionId]
-        }
-    }
-
-    /// "터미널 열기" or "GUI 열기", by where the session runs; "확인" for one on an SSH host.
-    private func openTitle(_ source: DoneFlash.Source, _ sessionId: String) -> String {
-        (sessionDestination(source, sessionId) ?? .terminal).openTitle
-    }
-
-    /// 확인 on an SSH host's question: the question goes, and so does the approval mark Claude
-    /// Code raises alongside it (a `permission_prompt` notification), which otherwise stayed in
-    /// the wing as Needs OK.
-    private func acknowledgeClaude(_ requestId: String, sessionId: String) {
-        claudeCodeManager.dismissInputRequest(id: requestId)
-        claudeCodeManager.dismissPermission(sessionId: sessionId)
-    }
-
-    /// The session runs on an SSH host: its button has nowhere to go and only clears the notice.
-    private func acknowledgesOnly(_ source: DoneFlash.Source, _ sessionId: String) -> Bool {
-        sessionDestination(source, sessionId)?.acknowledgesOnly == true
-    }
-
-    /// App-level: the session's terminal or editor is the frontmost app.
-    private func isSessionAppFrontmost(_ source: DoneFlash.Source, _ sessionId: String) -> Bool {
-        // Demo sessions have no app of their own; whatever is in front isn't theirs.
-        guard !DemoMode.isActive else { return false }
-        guard let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-              let destination = sessionDestination(source, sessionId) else { return false }
-        if destination == .terminal, let terminal = sessionTerminal(source, sessionId)?.bundleIdentifier {
-            return terminal == front
-        }
-        return destination.bundleIdentifiers.contains(front)
-    }
-
-    /// The same destination as clicking the session in the list.
-    private func focusSession(_ source: DoneFlash.Source, _ sessionId: String) {
-        switch source {
-        case .claude:
-            if let session = claudeCodeManager.availableSessions.first(where: { $0.id == sessionId }) {
-                claudeCodeManager.focusIDE(for: session)
-            }
-        case .codex:
-            if let session = codexManager.availableSessions.first(where: { $0.id == sessionId }) {
-                codexManager.focusApp(for: session)
-            }
-        }
-    }
-
     /// Opens (or, with nil, leaves) the 세션 화면, widening the notch for it.
-    private func showSessionDetail(_ target: SessionDetailTarget?) {
+    func showSessionDetail(_ target: SessionDetailTarget?) {
         // The resize moves the edges under a cursor that may sit near one; don't let that
         // read as leaving the notch.
         hoverExitNotBefore = Date().addingTimeInterval(0.55)
         withAnimation(modeSwitchAnimation) { sessionDetail = target }
-        notchVM.resizeOpen(to: target == nil ? activeMode.expandedSize : sessionDetailNotchSize)
+        notchVM.resizeOpen(to: target == nil ? openPanelSize : sessionDetailNotchSize)
     }
 
-    private func openSelectedMode() {
+    func openSelectedMode() {
         expandedMode = keyboardLockManager.isLocked ? .keyboardLock : activeMode
         resetClosedJellyReveal()
-        notchVM.open(size: activeMode.expandedSize)
+        notchVM.open(size: openPanelSize)
     }
 
     /// Visible outer bounds own interaction; transparent hosting space passes through.
@@ -3217,7 +1302,7 @@ struct ClangNotchContentView: View {
 
     /// The 음파 막대 are an NSView, which the surface's SwiftUI mask doesn't reach: they take
     /// the faded wing's opacity directly. They sit past the ramp, where it is flat anyway.
-    private var rightWingLayerOpacity: Double {
+    var rightWingLayerOpacity: Double {
         1 - wingFade.right * (1 - WingFade.floor)
     }
 
@@ -3259,9 +1344,9 @@ struct ClangNotchContentView: View {
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(notchCloseDuration))
             let alert = NSAlert()
-            alert.messageText = L("ClangNotch를 종료할까요?", "Quit ClangNotch?")
-            alert.addButton(withTitle: L("종료", "Quit"))
-            alert.addButton(withTitle: L("취소", "Cancel"))
+            alert.messageText = L("ClangNotch를 종료할까요?", "Quit ClangNotch?", "退出 ClangNotch？")
+            alert.addButton(withTitle: L("종료", "Quit", "退出"))
+            alert.addButton(withTitle: L("취소", "Cancel", "取消"))
             NSApp.activate(ignoringOtherApps: true)
             if alert.runModal() == .alertFirstButtonReturn {
                 NSApp.terminate(nil)

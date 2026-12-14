@@ -1,23 +1,73 @@
 import SwiftUI
+import AppKit
 
 private struct UnifiedWorkspaceGroup: Identifiable {
     let path: String
     var claude: [ClaudeSession] = []
     var codex: [CodexSession] = []
+    var gemini: [GeminiSession] = []
 
     var id: String { path }
     /// One row per session (a folder can hold several).
-    var rowID: String { (claude.first?.id ?? codex.first.map { "codex-\($0.id)" }) ?? path }
+    var rowID: String { claude.first?.id ?? codex.first.map { "codex-\($0.id)" } ?? gemini.first.map { "gemini-\($0.id)" } ?? path }
 }
 
 struct ClaudeSessionListView: View {
     @ObservedObject var manager: ClaudeCodeManager
     @ObservedObject var codexManager: CodexManager
+    @ObservedObject private var geminiManager = GeminiManager.shared
+    /// What the sessions have handed to Codex and Gemini, hung under each like its subagents.
+    @ObservedObject private var handoffs = HandoffManager.shared
     /// A row opens its 세션 화면.
     let onSelect: (SessionDetailTarget) -> Void
     @State private var listAppearedAt = Date()
     /// Row order captured while the cursor is over the list, so a row never moves under it.
     @State private var frozenOrder: [String]?
+
+    /// The width the widest 세션 줄 asks for with its title line unshortened: icon column,
+    /// title (or folder), source badge and app capsule. The open notch narrows to this
+    /// (`ClangNotchContentView.openPanelSize`); past its cap the title ends in "…".
+    @MainActor
+    static func idealRowWidth(manager: ClaudeCodeManager, codexManager: CodexManager,
+                              claude: Bool, codex: Bool, gemini: Bool) -> CGFloat {
+        func width(_ text: String, _ size: CGFloat, _ weight: NSFont.Weight) -> CGFloat {
+            ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width)
+        }
+        func folder(_ path: String) -> String {
+            let name = URL(fileURLWithPath: path).lastPathComponent
+            return name.isEmpty ? path : name
+        }
+        // Row padding, the 26pt icon column and its gap, then the trailing padding and the
+        // room the row's × takes in its corner past that padding.
+        let chrome: CGFloat = 8 + 26 + 8 + 8 + 12
+        // The app capsule ("Terminal", "Cursor", "SSH · host"): icon, label and padding.
+        let appCapsule: CGFloat = 5 + 70
+        func row(title: String?, path: String, badge: String) -> CGFloat {
+            let titleLine = (title.map { width($0, 12, .semibold) } ?? width(folder(path), 13, .semibold))
+                + 5 + 15 + width(badge, 10, .medium) + appCapsule
+            let folderLine = title == nil ? 0 : 14 + width(folder(path), 10, .regular)
+            return chrome + max(titleLine, folderLine)
+        }
+        var widest: CGFloat = 0
+        if claude {
+            for session in manager.availableSessions {
+                widest = max(widest, row(title: manager.sessionStates[session.id]?.title,
+                                         path: session.workspacePath ?? "", badge: "Claude"))
+            }
+        }
+        if codex {
+            for session in codexManager.availableSessions {
+                widest = max(widest, row(title: codexManager.threadNames[session.id],
+                                         path: session.cwd, badge: "Codex"))
+            }
+        }
+        if gemini {
+            for session in GeminiManager.shared.availableSessions {
+                widest = max(widest, row(title: session.title, path: session.cwd, badge: AgentKind.gemini.name))
+            }
+        }
+        return widest
+    }
 
     var body: some View {
         let groups = unifiedGroups
@@ -28,9 +78,9 @@ struct ClaudeSessionListView: View {
                     Image(systemName: "terminal")
                         .font(.system(size: 24, weight: .light))
                         .foregroundStyle(NotchPalette.accent)
-                    Text(L("세션 없음", "Ready when you are"))
+                    Text(L("세션 없음", "Ready when you are", "随时待命"))
                         .font(.system(size: 14, weight: .semibold))
-                    Text(L("작업 폴더에서 Claude Code나 Codex 세션을 시작하면 여기에 활동이 표시됩니다.", "Start a Claude Code or Codex session in your workspace. Its activity will appear here."))
+                    Text(L("작업 폴더에서 Claude Code, Codex, Antigravity 세션을 시작하면 여기에 활동이 표시됩니다.", "Start a Claude Code, Codex or Antigravity session in your workspace. Its activity will appear here.", "在你的工作区里开一个 Claude Code、Codex 或 Antigravity 会话，它的动态会显示在这里。"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -41,15 +91,18 @@ struct ClaudeSessionListView: View {
                 let rows = frozen(groups.flatMap { group in
                     group.claude.map { UnifiedWorkspaceGroup(path: group.path, claude: [$0]) }
                         + group.codex.map { UnifiedWorkspaceGroup(path: group.path, codex: [$0]) }
+                        + group.gemini.map { UnifiedWorkspaceGroup(path: group.path, gemini: [$0]) }
                 })
                 VStack(spacing: 8) {
                     ForEach(Array(rows.enumerated()), id: \.element.rowID) { index, row in
                         VStack(spacing: 3) {
                             UnifiedWorkspaceSessionRow(
                                 group: row,
-                                onSelect: onSelect, manager: manager, codexManager: codexManager
+                                onSelect: onSelect, manager: manager, codexManager: codexManager,
+                                geminiManager: geminiManager
                             )
                             SubagentRows(subagents: row.claude.first.flatMap { manager.sessionStates[$0.id]?.subagents } ?? [])
+                            HandoffRows(lines: row.claude.first.map { handoffs.lines(for: manager.conversationId(for: $0)) } ?? [])
                         }
                         // Rows rise in one after another as the list opens (the first eight;
                         // past that the wait would be noticeable). A session that shows up
@@ -87,6 +140,14 @@ struct ClaudeSessionListView: View {
             }
         }
 
+        if AppSettings.shared.showSourceGemini {
+            for session in geminiManager.availableSessions {
+                // A conversation outside a project has no folder: its own group, by its name.
+                let path = session.cwd.isEmpty ? session.displayName : normalizedPath(session.cwd)
+                grouped[path, default: UnifiedWorkspaceGroup(path: path)].gemini.append(session)
+            }
+        }
+
         // Working folders first, in name order: sorting them by last activity swapped two
         // busy rows every time either wrote a line. Idle ones keep most recent first, which
         // holds still because they write nothing. The path breaks ties.
@@ -106,7 +167,7 @@ struct ClaudeSessionListView: View {
     }
 
     private func normalizedPath(_ path: String) -> String {
-        guard !path.isEmpty else { return L("알 수 없음", "Unknown") }
+        guard !path.isEmpty else { return L("알 수 없음", "Unknown", "未知") }
         return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
     }
 
@@ -119,17 +180,18 @@ struct ClaudeSessionListView: View {
             .map(\.element)
     }
 
-    /// A permission or a real question waiting (a lingering next-step box doesn't count).
+    /// 等你: a permission, a question, or the next step a finished turn asks about.
     private func needsYou(_ group: UnifiedWorkspaceGroup) -> Bool {
         group.claude.contains { session in
             manager.sessionsNeedingPermission.contains { $0.id == session.id }
-                || manager.sessionStates[session.id]?.pendingInputRequests.contains { !$0.isWrapUp } == true
-        } || group.codex.contains { codexManager.sessionStates[$0.id]?.pendingInputRequest != nil }
+                || manager.sessionStates[session.id]?.standing.waitsOnYou == true
+        } || group.codex.contains { codexManager.sessionStates[$0.id]?.standing.waitsOnYou == true }
     }
 
     private func isActive(_ group: UnifiedWorkspaceGroup) -> Bool {
         group.claude.contains { manager.sessionStates[$0.id]?.isActive == true }
             || group.codex.contains { codexManager.sessionStates[$0.id]?.isActive == true }
+            || group.gemini.contains { geminiManager.sessionStates[$0.id]?.isActive == true }
     }
 
     private func latestActivity(for group: UnifiedWorkspaceGroup) -> Date {
@@ -150,6 +212,9 @@ struct ClaudeSessionListView: View {
         for session in group.codex {
             latest = max(latest, codexManager.sessionStates[session.id]?.lastUpdateTime ?? session.timestamp)
         }
+        for session in group.gemini {
+            latest = max(latest, geminiManager.sessionStates[session.id]?.lastUpdateTime ?? session.timestamp)
+        }
         return latest
     }
 
@@ -160,6 +225,7 @@ private struct UnifiedWorkspaceSessionRow: View {
     let onSelect: (SessionDetailTarget) -> Void
     @ObservedObject var manager: ClaudeCodeManager
     @ObservedObject var codexManager: CodexManager
+    @ObservedObject var geminiManager: GeminiManager
     @ObservedObject private var settings = AppSettings.shared
     @State private var hovering = false
     /// Bumped when the session reaches the hard hat (아이콘 모자), to redraw the row.
@@ -194,12 +260,28 @@ private struct UnifiedWorkspaceSessionRow: View {
         group.codex.contains { codexManager.sessionStates[$0.id]?.isActive == true }
     }
 
+    private var geminiActive: Bool {
+        group.gemini.contains { geminiManager.sessionStates[$0.id]?.isActive == true }
+    }
+
+    /// Background tasks an Antigravity session left running, its turn over or not.
+    private var backgroundTaskCount: Int {
+        group.gemini.reduce(0) { $0 + (geminiManager.sessionStates[$1.id]?.backgroundShells.count ?? 0) }
+    }
+
     private var needsPermission: Bool {
         group.claude.contains { manager.sessionStates[$0.id]?.needsPermission == true }
     }
 
+    /// Stopped mid-turn on a question.
     private var awaitingAnswer: Bool {
-        group.claude.contains { manager.sessionStates[$0.id]?.isAwaitingInput == true }
+        group.claude.contains { manager.sessionStates[$0.id]?.asksMidTurn == true }
+    }
+
+    /// What a finished turn left for the user: the next step it asks about, or its 没收尾 line.
+    private var nextStep: String? {
+        group.claude.lazy.compactMap { manager.sessionStates[$0.id] }.first { $0.standing == .asked }?.result
+            ?? group.codex.lazy.compactMap { codexManager.sessionStates[$0.id] }.first { $0.standing == .asked }?.result
     }
 
     /// Subagents the session is running now; each also has its own 서브에이전트 줄 below.
@@ -208,21 +290,30 @@ private struct UnifiedWorkspaceSessionRow: View {
     }
 
     private var preview: String? {
-        if awaitingAnswer { return L("Claude: 답변 대기", "Claude: Waiting for your answer") }
-        if needsPermission { return L("Claude: 권한 승인 대기", "Claude: Waiting for permission") }
+        if awaitingAnswer { return L("Claude: 답변 대기", "Claude: Waiting for your answer", "Claude：等你回答") }
+        if needsPermission { return L("Claude: 권한 승인 대기", "Claude: Waiting for permission", "Claude：等待授权") }
         if let tool = group.claude.compactMap({ manager.sessionStates[$0.id]?.currentToolName }).first {
             return "Claude: \(tool)"
         }
         // Nothing of its own running: the session is waiting on the subagents it started.
         if subagentCount > 0 {
             return L("Claude: 서브에이전트 \(subagentCount)개 실행 중",
-                     subagentCount == 1 ? "Claude: running 1 subagent" : "Claude: running \(subagentCount) subagents")
+                     subagentCount == 1 ? "Claude: running 1 subagent" : "Claude: running \(subagentCount) subagents", subagentCount == 1 ? "Claude：正在运行 1 个子代理" : "Claude：正在运行 \(subagentCount) 个子代理")
         }
         if let tool = group.codex.compactMap({ codexManager.sessionStates[$0.id]?.currentToolName }).first {
             return "Codex: \(tool)"
         }
         if group.codex.contains(where: { codexManager.sessionStates[$0.id]?.isThinking == true }) {
-            return L("Codex: 생각 중", "Codex: Thinking")
+            return L("Codex: 생각 중", "Codex: Thinking", "Codex：思考中")
+        }
+        if let state = group.gemini.compactMap({ geminiManager.sessionStates[$0.id] }).first {
+            if let tool = state.activeTool { return "Antigravity: \(tool.displayName)" }
+            if state.isThinking { return L("Antigravity: 생각 중", "Antigravity: Thinking", "Antigravity：思考中") }
+        }
+        if backgroundTaskCount > 0 {
+            return L("Antigravity: 백그라운드 작업 \(backgroundTaskCount)개 실행 중",
+                     backgroundTaskCount == 1 ? "Antigravity: 1 background task running" : "Antigravity: \(backgroundTaskCount) background tasks running",
+                     "Antigravity：\(backgroundTaskCount) 个后台任务在运行")
         }
         return nil
     }
@@ -252,20 +343,27 @@ private struct UnifiedWorkspaceSessionRow: View {
             if let preview { return ("\(preview) · \(note.text)", true) }
             return ("\(note.agent): \(note.text)", true)
         }
-        return (preview ?? sessionHint).map { ($0, needsPermission || awaitingAnswer) }
+        if let preview { return (preview, needsPermission || awaitingAnswer) }
+        if let nextStep { return (nextStep, true) }
+        return sessionHint.map { ($0, false) }
     }
 
-    /// Tells rows of one folder apart when nothing is running: the session's last prompt,
-    /// or its id when the replayed history holds no prompt.
+    /// A row at rest: what its last turn came to; else, to tell rows of one folder apart, the
+    /// session's last prompt, or its id when the replayed history holds no prompt.
     private var sessionHint: String? {
         if let session = group.claude.first {
+            if let result = manager.sessionStates[session.id]?.result { return result }
             if let prompt = manager.sessionStates[session.id]?.recentMessages.last(where: { $0.role == .user })?.text {
                 return prompt
             }
             return manager.conversationId(for: session).map { String($0.prefix(8)) }
         }
         if let session = group.codex.first {
-            return codexManager.sessionStates[session.id]?.lastUserPrompt ?? String(session.id.prefix(8))
+            let state = codexManager.sessionStates[session.id]
+            return state?.result ?? state?.lastUserPrompt ?? String(session.id.prefix(8))
+        }
+        if let session = group.gemini.first {
+            return geminiManager.sessionStates[session.id]?.lastUserPrompt ?? String(session.id.prefix(8))
         }
         return nil
     }
@@ -274,6 +372,7 @@ private struct UnifiedWorkspaceSessionRow: View {
     private var activeOutline: Color? {
         if claudeActive { return Color(red: 0.9, green: 0.4, blue: 0.1) }
         if codexActive { return Color(red: 0.2, green: 0.5, blue: 1.0) }
+        if geminiActive { return NotchPalette.antigravity }
         return nil
     }
 
@@ -284,16 +383,18 @@ private struct UnifiedWorkspaceSessionRow: View {
             .compactMap { $0.turnStartTime ?? $0.activeTools.first?.startTime }
         let codex = group.codex.compactMap { codexManager.sessionStates[$0.id] }.filter(\.isActive)
             .compactMap { $0.turnStartTime ?? $0.activeTools.first?.startTime }
-        return (claude + codex).min()
+        let gemini = group.gemini.compactMap { geminiManager.sessionStates[$0.id] }.filter(\.isActive)
+            .compactMap { $0.turnStartTime ?? $0.activeTool?.startTime }
+        return (claude + codex + gemini).min()
     }
 
     private var isMuted: Bool {
-        (group.claude.map(\.id) + group.codex.map(\.id)).contains(where: NotchSounds.isMuted)
+        sessionIDs.contains(where: NotchSounds.isMuted)
     }
 
     /// 세션 고정: the row stays in the list whatever 쉬는 세션이 목록에 남는 시간 says
-    /// (`SessionRetention`). A row can hold a Claude and a Codex session; both are pinned.
-    private var sessionIDs: [String] { group.claude.map(\.id) + group.codex.map(\.id) }
+    /// (`SessionRetention`). Every session the row holds is pinned.
+    private var sessionIDs: [String] { group.claude.map(\.id) + group.codex.map(\.id) + group.gemini.map(\.id) }
     private var pinnedIDs: Set<String> { Set(settings.pinnedSessionIDs.split(separator: "\n").map(String.init)) }
     private var isPinned: Bool { sessionIDs.contains(where: pinnedIDs.contains) }
 
@@ -304,6 +405,24 @@ private struct UnifiedWorkspaceSessionRow: View {
         // An unpinned row that is past its time goes now, not at the next scan.
         manager.scanForSessions()
         codexManager.scanForSessions()
+        geminiManager.scanForSessions()
+    }
+
+    /// 세션 닫기: a row whose turn is over can be closed by hand, a next step left unanswered
+    /// included; one that works or stopped mid-turn for the user stays.
+    private var canClose: Bool {
+        !(claudeActive || codexActive || geminiActive || needsPermission)
+            && !group.claude.contains { manager.sessionStates[$0.id]?.standing.isUnderway == true }
+            && !group.codex.contains { codexManager.sessionStates[$0.id]?.standing.isUnderway == true }
+    }
+
+    /// Takes the row off the list until its session is written to again (`SessionRetention.closed`).
+    private func close() {
+        if isPinned { settings.pinnedSessionIDs = pinnedIDs.subtracting(sessionIDs).sorted().joined(separator: "\n") }
+        SessionRetention.close(sessionIDs)
+        manager.scanForSessions()
+        codexManager.scanForSessions()
+        geminiManager.scanForSessions()
     }
 
     /// The session whose todos, context and tokens the open notch shows.
@@ -319,6 +438,8 @@ private struct UnifiedWorkspaceSessionRow: View {
             } else if let session = group.codex.first {
                 codexManager.selectSession(session)
                 onSelect(SessionDetailTarget(agent: .codex, sessionId: session.id))
+            } else if let session = group.gemini.first {
+                onSelect(SessionDetailTarget(agent: .gemini, sessionId: session.id))
             }
         } label: {
             HStack(spacing: 8) {
@@ -341,6 +462,7 @@ private struct UnifiedWorkspaceSessionRow: View {
                             }
                     }
                     if !group.codex.isEmpty { sourceIcon("ChatGPTIcon", glow: .blue, active: codexActive) }
+                    if !group.gemini.isEmpty { sourceIcon("GeminiIcon", glow: NotchPalette.antigravity, active: geminiActive) }
                 }
                 .frame(width: 26, alignment: .leading)
 
@@ -356,6 +478,9 @@ private struct UnifiedWorkspaceSessionRow: View {
                         if !group.codex.isEmpty {
                             SourceBadge(label: "Codex", color: .blue, active: codexActive)
                         }
+                        if !group.gemini.isEmpty {
+                            SourceBadge(label: AgentKind.gemini.name, color: NotchPalette.antigravity, active: geminiActive)
+                        }
                         if subagentCount > 0 {
                             // 서브에이전트 배지: this session started subagents and they are at work.
                             HStack(spacing: 2) {
@@ -370,7 +495,7 @@ private struct UnifiedWorkspaceSessionRow: View {
                             .background(Color.orange.opacity(0.18), in: Capsule())
                             .fixedSize()
                             .help(L("서브에이전트 \(subagentCount)개 실행 중",
-                                    subagentCount == 1 ? "Running 1 subagent" : "Running \(subagentCount) subagents"))
+                                    subagentCount == 1 ? "Running 1 subagent" : "Running \(subagentCount) subagents", subagentCount == 1 ? "正在运行 1 个子代理" : "正在运行 \(subagentCount) 个子代理"))
                         }
                         HStack(spacing: 3) {
                             Image(systemName: destination?.iconName ?? "macwindow")
@@ -411,13 +536,13 @@ private struct UnifiedWorkspaceSessionRow: View {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
-                        .help(L("고정한 세션", "Pinned"))
+                        .help(L("고정한 세션", "Pinned", "已固定"))
                 }
                 if isMuted {
                     Image(systemName: "bell.slash.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .help(L("소리 꺼둔 세션", "Sounds muted"))
+                        .help(L("소리 꺼둔 세션", "Sounds muted", "声音已静音"))
                 }
             }
             .padding(.horizontal, 8)
@@ -434,19 +559,41 @@ private struct UnifiedWorkspaceSessionRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(L("세션 진행 보기", "Show session progress", "显示会话进度"))
+        .overlay(alignment: .topTrailing) {
+            if hovering, canClose {
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(NotchPalette.ink.opacity(0.7))
+                        .frame(width: 16, height: 16)
+                        .background(Circle().fill(NotchPalette.ink.opacity(0.12)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(L("세션 닫기", "Close Session", "关闭会话"))
+                .padding(4)
+                .transition(.opacity)
+            }
+        }
         .onHover { hovering = $0 }
-        .help(L("세션 진행 보기", "Show session progress"))
         .contextMenu {
-            Button(isPinned ? L("고정 해제", "Unpin") : L("세션 고정", "Pin Session")) { togglePin() }
+            Button(L("세션 닫기", "Close Session", "关闭会话"), action: close)
+                .disabled(!canClose)
+            Button(isPinned ? L("고정 해제", "Unpin", "取消固定") : L("세션 고정", "Pin Session", "固定会话")) { togglePin() }
             Divider()
             ForEach(group.claude) { session in
                 if let id = manager.conversationId(for: session) {
-                    Button(L("Claude 세션 ID 복사 (\(id.prefix(8)))", "Copy Claude Session ID (\(id.prefix(8)))")) { copyToPasteboard(id) }
+                    Button(L("Claude 세션 ID 복사 (\(id.prefix(8)))", "Copy Claude Session ID (\(id.prefix(8)))", "复制 Claude 会话 ID（\(id.prefix(8))）")) { copyToPasteboard(id) }
                 }
                 muteButton(session.id)
             }
             ForEach(group.codex) { session in
-                Button(L("Codex 세션 ID 복사 (\(session.id.prefix(8)))", "Copy Codex Session ID (\(session.id.prefix(8)))")) { copyToPasteboard(session.id) }
+                Button(L("Codex 세션 ID 복사 (\(session.id.prefix(8)))", "Copy Codex Session ID (\(session.id.prefix(8)))", "复制 Codex 会话 ID（\(session.id.prefix(8))）")) { copyToPasteboard(session.id) }
+                muteButton(session.id)
+            }
+            ForEach(group.gemini) { session in
+                Button(L("Antigravity 세션 ID 복사 (\(session.id.prefix(8)))", "Copy Antigravity Session ID (\(session.id.prefix(8)))", "复制 Antigravity 会话 ID（\(session.id.prefix(8))）")) { copyToPasteboard(session.id) }
                 muteButton(session.id)
             }
         }
@@ -454,7 +601,7 @@ private struct UnifiedWorkspaceSessionRow: View {
 
     private func muteButton(_ sessionId: String) -> some View {
         // `settings` is observed so the label flips right after a toggle.
-        Button(NotchSounds.isMuted(sessionId) ? L("이 세션 소리 켜기", "Unmute This Session") : L("이 세션 소리 끄기", "Mute This Session")) {
+        Button(NotchSounds.isMuted(sessionId) ? L("이 세션 소리 켜기", "Unmute This Session", "取消静音此会话") : L("이 세션 소리 끄기", "Mute This Session", "静音此会话")) {
             NotchSounds.toggleMute(sessionId)
         }
     }
@@ -471,7 +618,7 @@ private struct UnifiedWorkspaceSessionRow: View {
         if let session = group.claude.first {
             return SessionAppDestination.claude(entrypoint: manager.sessionStates[session.id]?.entrypoint ?? .unknown, ideName: session.ideName)
         }
-        return nil
+        return group.gemini.first.map { geminiManager.destination(for: $0.id) }
     }
 
     private var destinationLabel: String {
@@ -483,7 +630,7 @@ private struct UnifiedWorkspaceSessionRow: View {
     private var sessionTitle: String? {
         if let session = group.claude.first { return manager.sessionStates[session.id]?.title }
         if let session = group.codex.first { return codexManager.threadNames[session.id] }
-        return nil
+        return group.gemini.first?.title
     }
 
     private var displayName: String {
@@ -556,7 +703,7 @@ private struct SubagentRows: View {
                     .help(subagent.agentType)
                 }
                 if subagents.count > limit {
-                    Text(L("+\(subagents.count - limit)개 더", "+\(subagents.count - limit) more"))
+                    Text(L("+\(subagents.count - limit)개 더", "+\(subagents.count - limit) more", "还有 \(subagents.count - limit) 个"))
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -571,8 +718,76 @@ private struct SubagentRows: View {
 
     /// The tool the subagent is running and what on, or that it is thinking.
     private func activity(of subagent: ClaudeSubagent) -> String {
-        guard let tool = subagent.tool else { return L("생각 중", "Thinking") }
+        guard let tool = subagent.tool else { return L("생각 중", "Thinking", "思考中") }
         return [tool.displayName, tool.description ?? tool.argument].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// What the session handed to Codex or Gemini: who, to do what, and where it stands. The same
+/// place and shape as its subagents' rows; the colour says whose move it is, red only the user's.
+struct HandoffRows: View {
+    let lines: [HandoffLine]
+    private let limit = 3
+
+    var body: some View {
+        if !lines.isEmpty {
+            VStack(spacing: 3) {
+                ForEach(lines.prefix(limit)) { line in
+                    HStack(spacing: 6) {
+                        FolderElbow()
+                            .stroke(Color.secondary.opacity(0.7), style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+                            .frame(width: 7, height: 6)
+                            .offset(y: -2.5)
+                        icon(line.to)
+                        Text(line.title)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .fixedSize()
+                        Text(line.what)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(line.label)
+                            .font(.system(size: 10, weight: line.tone == .done ? .regular : .semibold))
+                            .foregroundColor(tint(line.tone))
+                            .fixedSize()
+                    }
+                    .padding(.leading, 10)
+                    .padding(.trailing, 8)
+                    .padding(.vertical, 5)
+                    .background(NotchPalette.ink.opacity(0.035), in: RoundedRectangle(cornerRadius: 7))
+                    .help(line.steps.map { "\($0.who) \($0.text)" }.joined(separator: "\n"))
+                }
+                if lines.count > limit {
+                    Text(L("+\(lines.count - limit)개 더", "+\(lines.count - limit) more", "还有 \(lines.count - limit) 件"))
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 39)
+                }
+            }
+            // Indented under the session's own text.
+            .padding(.leading, 18)
+        }
+    }
+
+    @ViewBuilder
+    private func icon(_ party: Handoff.Party) -> some View {
+        switch party {
+        case .codex: Image("ChatGPTIcon").resizable().foregroundColor(NotchPalette.ink).frame(width: 10, height: 10)
+        case .gemini: Image("GeminiIcon").resizable().frame(width: 10, height: 10)
+        case .verify: Image(systemName: "checkmark.shield").font(.system(size: 9, weight: .semibold)).foregroundColor(.secondary).frame(width: 10, height: 10)
+        }
+    }
+
+    private func tint(_ tone: HandoffTone) -> Color {
+        switch tone {
+        case .you: return WhiteHouse.brightRed
+        case .going: return Color(red: 0.36, green: 0.75, blue: 0.54)
+        case .agent: return WhiteHouse.lightGold
+        case .done: return .secondary
+        }
     }
 }
 

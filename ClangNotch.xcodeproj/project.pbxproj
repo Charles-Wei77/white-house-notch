@@ -144,18 +144,18 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/EnergyHelper/ClangNotchEnergyHelper.c",
-				"$(SRCROOT)/EnergyHelper/com.clangerror.ClangNotch.EnergyHelper.plist",
+				"$(SRCROOT)/EnergyHelper/com.charles.whitehousenotch.EnergyHelper.plist",
 			);
 			name = "Energy helper";
 			outputFileListPaths = (
 			);
 			outputPaths = (
 				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/ClangNotchEnergyHelper",
-				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchDaemons/com.clangerror.ClangNotch.EnergyHelper.plist",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchDaemons/com.charles.whitehousenotch.EnergyHelper.plist",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\nbin=\"$SCRIPT_OUTPUT_FILE_0\"\nplist=\"$SCRIPT_OUTPUT_FILE_1\"\nmkdir -p \"$(dirname \"$bin\")\" \"$(dirname \"$plist\")\"\narchs=\"\"\nfor a in $ARCHS; do archs=\"$archs -arch $a\"; done\n# The helper lets only an app signed by this team call it (EnergyHelper/ClangNotchEnergyHelper.c).\npeer=\n[ \"$CONFIGURATION\" = Release ] && peer=-DRELEASE_PEER\nxcrun clang -O2 $archs -mmacosx-version-min=\"$MACOSX_DEPLOYMENT_TARGET\" -DTEAM_ID=\"\\\"$DEVELOPMENT_TEAM\\\"\" $peer \"$SCRIPT_INPUT_FILE_0\" -o \"$bin\"\ncp \"$SCRIPT_INPUT_FILE_1\" \"$plist\"\nif [ \"$CODE_SIGNING_ALLOWED\" = YES ] && [ -n \"$EXPANDED_CODE_SIGN_IDENTITY\" ]; then\n  stamp=--timestamp=none\n  [ \"$CONFIGURATION\" = Release ] && stamp=--timestamp\n  codesign --force --sign \"$EXPANDED_CODE_SIGN_IDENTITY\" --identifier com.clangerror.ClangNotch.EnergyHelper --options runtime $stamp \"$bin\"\nfi\n";
+			shellScript = "set -e\nbin=\"$SCRIPT_OUTPUT_FILE_0\"\nplist=\"$SCRIPT_OUTPUT_FILE_1\"\nmkdir -p \"$(dirname \"$bin\")\" \"$(dirname \"$plist\")\"\narchs=\"\"\nfor a in $ARCHS; do archs=\"$archs -arch $a\"; done\n# The helper lets only an app signed by this team call it (EnergyHelper/ClangNotchEnergyHelper.c).\npeer=\n[ \"$CONFIGURATION\" = Release ] && peer=-DRELEASE_PEER\nxcrun clang -O2 $archs -mmacosx-version-min=\"$MACOSX_DEPLOYMENT_TARGET\" -DTEAM_ID=\"\\\"$DEVELOPMENT_TEAM\\\"\" $peer \"$SCRIPT_INPUT_FILE_0\" -o \"$bin\"\ncp \"$SCRIPT_INPUT_FILE_1\" \"$plist\"\nif [ \"$CODE_SIGNING_ALLOWED\" = YES ] && [ -n \"$EXPANDED_CODE_SIGN_IDENTITY\" ]; then\n  stamp=--timestamp=none\n  [ \"$CONFIGURATION\" = Release ] && stamp=--timestamp\n  codesign --force --sign \"$EXPANDED_CODE_SIGN_IDENTITY\" --identifier com.charles.whitehousenotch.EnergyHelper --options runtime $stamp \"$bin\"\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -313,7 +313,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = "1.5.0-beta.1";
-				PRODUCT_BUNDLE_IDENTIFIER = com.clangerror.ClangNotch;
+				PRODUCT_BUNDLE_IDENTIFIER = com.charles.whitehousenotch;
 				PRODUCT_NAME = ClangNotch;
 				REGISTER_APP_GROUPS = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -344,7 +344,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = "1.5.0-beta.1";
-				PRODUCT_BUNDLE_IDENTIFIER = com.clangerror.ClangNotch;
+				PRODUCT_BUNDLE_IDENTIFIER = com.charles.whitehousenotch;
 				PRODUCT_NAME = ClangNotch;
 				REGISTER_APP_GROUPS = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;

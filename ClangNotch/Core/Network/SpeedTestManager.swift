@@ -63,6 +63,7 @@ final class SpeedTestManager: ObservableObject {
         finishedAt = nil
         liveMbps = 0
         runTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             if DemoMode.isActive { await self?.runDemo() } else { await self?.run() }
         }
     }
@@ -80,7 +81,7 @@ final class SpeedTestManager: ObservableObject {
         latencyMs = await measureLatency()
         guard !Task.isCancelled else { return }
         guard latencyMs != nil else {
-            fail(L("연결 없음", "No connection"))
+            fail(L("연결 없음", "No connection", "没有连接"))
             return
         }
 
@@ -95,7 +96,7 @@ final class SpeedTestManager: ObservableObject {
         liveMbps = 0
 
         if downloadMbps == nil && uploadMbps == nil {
-            fail(L("측정 실패", "Measurement failed"))
+            fail(L("측정 실패", "Measurement failed", "测量失败"))
         } else {
             finishedAt = Date()
             phase = .finished
@@ -328,13 +329,13 @@ extension SpeedTestManager {
     /// `--demo`: the dial climbs through made-up numbers; nothing goes over the network.
     fileprivate func runDemo() async {
         phase = .ping
-        try? await Task.sleep(for: .milliseconds(700))
+        do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
         latencyMs = 12
         phase = .download
         for step in 1...24 {
             guard !Task.isCancelled else { return }
             liveMbps = 486 * (1 - pow(0.86, Double(step))) + Double(step % 3) * 6
-            try? await Task.sleep(for: .milliseconds(110))
+            do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
         }
         downloadMbps = 482
         liveMbps = 0
@@ -342,7 +343,7 @@ extension SpeedTestManager {
         for step in 1...18 {
             guard !Task.isCancelled else { return }
             liveMbps = 214 * (1 - pow(0.82, Double(step))) + Double(step % 2) * 4
-            try? await Task.sleep(for: .milliseconds(110))
+            do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
         }
         uploadMbps = 211
         liveMbps = 0

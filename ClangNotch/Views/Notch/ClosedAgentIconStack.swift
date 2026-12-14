@@ -6,9 +6,7 @@ import SwiftUI
 /// shape stays symmetric top to bottom. No backing discs: every icon is ringed in black,
 /// which cuts it out of the copies behind it.
 struct ClosedAgentIconStack: View {
-    enum Agent { case claude, codex }
-
-    let agent: Agent
+    let agent: AgentKind
     /// Working sessions of this agent; 1 draws the plain icon.
     let count: Int
     /// 아이콘 모자: the front icon's hat, then one per copy in order; empty draws none.
@@ -120,7 +118,7 @@ struct ClosedAgentIconStack: View {
                 }
             }
             switch agent {
-            case .claude:
+            case .claude, .gemini:
                 base.frame(width: Self.iconSize, height: Self.iconSize)
             case .codex:
                 base.renderingMode(.template)
@@ -131,6 +129,10 @@ struct ClosedAgentIconStack: View {
     }
 
     private var base: Image {
-        Image(agent == .claude ? "ClaudeIcon" : "ChatGPTIcon").resizable()
+        switch agent {
+        case .claude: Image("ClaudeIcon").resizable()
+        case .codex: Image("ChatGPTIcon").resizable()
+        case .gemini: Image("GeminiIcon").resizable()
+        }
     }
 }

@@ -16,7 +16,7 @@ struct TodoListView: View {
                 Button {
                     withAnimation(.easeOut(duration: 0.2)) { expanded.toggle() }
                 } label: {
-                    Text(expanded ? L("접기", "Show less") : L("+\(todos.count - maxItems)개 더", "+\(todos.count - maxItems) more"))
+                    Text(expanded ? L("접기", "Show less", "收起") : L("+\(todos.count - maxItems)개 더", "+\(todos.count - maxItems) more", "还有 \(todos.count - maxItems) 项"))
                         .font(.system(size: 10))
                         .foregroundStyle(NotchPalette.ink.opacity(hovering ? 0.8 : 0.5))
                         .padding(.leading, 18)

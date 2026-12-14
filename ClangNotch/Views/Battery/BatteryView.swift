@@ -28,20 +28,20 @@ struct BatteryView: View {
                                 manager.watchMacPower(macOpen)
                             }
                             .contextMenu {
-                                Button(headerIDs.contains(device.id) ? L("헤더에서 빼기", "Remove from header") : L("헤더에 표시", "Show in header")) {
+                                Button(headerIDs.contains(device.id) ? L("헤더에서 빼기", "Remove from header", "从顶栏移除") : L("헤더에 표시", "Show in header", "在顶栏显示")) {
                                     toggleHeader(device.id)
                                 }
                                 Divider()
                                 if let rank = closedIDs.firstIndex(of: device.id) {
                                     if rank > 0 {
-                                        Button(L("닫힌 노치 순위 올리기", "Move up in closed notch")) { moveClosed(device.id, by: -1) }
+                                        Button(L("닫힌 노치 순위 올리기", "Move up in closed notch", "在收起的刘海中上移")) { moveClosed(device.id, by: -1) }
                                     }
                                     if rank < closedIDs.count - 1 {
-                                        Button(L("닫힌 노치 순위 내리기", "Move down in closed notch")) { moveClosed(device.id, by: 1) }
+                                        Button(L("닫힌 노치 순위 내리기", "Move down in closed notch", "在收起的刘海中下移")) { moveClosed(device.id, by: 1) }
                                     }
-                                    Button(L("닫힌 노치에서 빼기", "Remove from closed notch")) { setClosedIDs(closedIDs.filter { $0 != device.id }) }
+                                    Button(L("닫힌 노치에서 빼기", "Remove from closed notch", "从收起的刘海中移除")) { setClosedIDs(closedIDs.filter { $0 != device.id }) }
                                 } else {
-                                    Button(L("닫힌 노치 경고에 추가 (\(closedIDs.count + 1)순위)", "Add to closed-notch warning (#\(closedIDs.count + 1))")) {
+                                    Button(L("닫힌 노치 경고에 추가 (\(closedIDs.count + 1)순위)", "Add to closed-notch warning (#\(closedIDs.count + 1))", "加入收起刘海的提醒（#\(closedIDs.count + 1)）")) {
                                         setClosedIDs(closedIDs + [device.id])
                                     }
                                 }
@@ -71,12 +71,12 @@ struct BatteryView: View {
                 .font(.system(size: 11))
                 .foregroundColor(Color(red: 0.95, green: 0.35, blue: 0.35))
             VStack(alignment: .leading, spacing: 1) {
-                Text(L("닫힌 노치에 \(device.name) \(device.displayLevel)% 표시", "Showing \(device.name) \(device.displayLevel)% in the closed notch"))
+                Text(L("닫힌 노치에 \(device.name) \(device.displayLevel)% 표시", "Showing \(device.name) \(device.displayLevel)% in the closed notch", "正在收起的刘海中显示 \(device.name) \(device.displayLevel)%"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(NotchPalette.ink)
                     .lineLimit(1)
                 if snoozed {
-                    Text(L("20%를 넘으면 다시 켜집니다", "Turns back on above 20%"))
+                    Text(L("20%를 넘으면 다시 켜집니다", "Turns back on above 20%", "高于 20% 后重新开启"))
                         .font(.system(size: 10))
                         .foregroundColor(NotchPalette.ink.opacity(0.5))
                 }
@@ -105,11 +105,11 @@ struct BatteryView: View {
                 .font(.system(size: 11))
                 .foregroundColor(NotchPalette.ink.opacity(0.6))
             VStack(alignment: .leading, spacing: 2) {
-                Text(L("USB 연결 없이도 보려면", "To see it without a USB connection"))
+                Text(L("USB 연결 없이도 보려면", "To see it without a USB connection", "不插 USB 也能看到"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(NotchPalette.ink.opacity(0.85))
                 Text(L("Finder에서 이 \(model)을 고르고 'Wi-Fi에 연결되어 있을 때 이 \(model) 보기'를 켜세요",
-                       "Select this \(model) in Finder and turn on 'Show this \(model) when on Wi-Fi'"))
+                       "Select this \(model) in Finder and turn on 'Show this \(model) when on Wi-Fi'", "在访达里选中这台 \(model)，打开「连接 Wi-Fi 时显示这台 \(model)」"))
                     .font(.system(size: 11))
                     .foregroundColor(NotchPalette.ink.opacity(0.65))
                     .fixedSize(horizontal: false, vertical: true)
@@ -126,14 +126,14 @@ struct BatteryView: View {
             Image(systemName: "iphone")
                 .font(.system(size: 11))
                 .foregroundColor(NotchPalette.ink.opacity(0.6))
-            Text(L("아이폰·아이패드 배터리를 보려면 도구 설치가 필요합니다", "Install a tool to see iPhone and iPad batteries"))
+            Text(L("아이폰·아이패드 배터리를 보려면 도구 설치가 필요합니다", "Install a tool to see iPhone and iPad batteries", "安装一个工具来查看 iPhone 和 iPad 的电量"))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(NotchPalette.ink.opacity(0.8))
                 .lineLimit(1)
             Spacer(minLength: 0)
-            Button(L("설치", "Install")) { BatteryManager.installIOSTools() }
+            Button(L("설치", "Install", "安装")) { BatteryManager.installIOSTools() }
                 .controlSize(.small)
-                .help(L("터미널에서 Homebrew와 libimobiledevice를 설치합니다", "Installs Homebrew and libimobiledevice in Terminal"))
+                .help(L("터미널에서 Homebrew와 libimobiledevice를 설치합니다", "Installs Homebrew and libimobiledevice in Terminal", "在终端里安装 Homebrew 和 libimobiledevice"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -173,7 +173,7 @@ struct BatteryView: View {
             Image(systemName: "battery.0")
                 .font(.system(size: 30, weight: .light))
                 .foregroundColor(NotchPalette.ink.opacity(0.25))
-            Text(L("기기를 찾지 못했습니다", "No devices found"))
+            Text(L("기기를 찾지 못했습니다", "No devices found", "没找到设备"))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(NotchPalette.ink.opacity(0.5))
         }
@@ -211,10 +211,10 @@ private struct BatteryRow: View {
     private var staleLabel: String {
         let seconds = Int(Date().timeIntervalSince(device.seenAt))
         switch seconds {
-        case ..<60:    return L("방금", "now")
-        case ..<3600:  return L("\(seconds / 60)분 전", "\(seconds / 60)m ago")
-        case ..<86400: return L("\(seconds / 3600)시간 전", "\(seconds / 3600)h ago")
-        default:       return L("\(seconds / 86400)일 전", "\(seconds / 86400)d ago")
+        case ..<60:    return L("방금", "now", "现在")
+        case ..<3600:  return L("\(seconds / 60)분 전", "\(seconds / 60)m ago", "\(seconds / 60) 分钟前")
+        case ..<86400: return L("\(seconds / 3600)시간 전", "\(seconds / 3600)h ago", "\(seconds / 3600) 小时前")
+        default:       return L("\(seconds / 86400)일 전", "\(seconds / 86400)d ago", "\(seconds / 86400) 天前")
         }
     }
 
@@ -222,9 +222,9 @@ private struct BatteryRow: View {
     private var detail: String? {
         var items: [String] = []
         if let minutes = device.minutesLeft {
-            let time = minutes >= 60 ? L("\(minutes / 60)시간 \(minutes % 60)분", "\(minutes / 60)h \(minutes % 60)m")
-                                     : L("\(minutes)분", "\(minutes)m")
-            items.append(device.charging ? L("완충까지 \(time)", "\(time) to full") : L("약 \(time) 남음", "About \(time) left"))
+            let time = minutes >= 60 ? L("\(minutes / 60)시간 \(minutes % 60)분", "\(minutes / 60)h \(minutes % 60)m", "\(minutes / 60)小时\(minutes % 60)分")
+                                     : L("\(minutes)분", "\(minutes)m", "\(minutes)分")
+            items.append(device.charging ? L("완충까지 \(time)", "\(time) to full", "\(time) 后充满") : L("약 \(time) 남음", "About \(time) left", "大约还能用 \(time)"))
         }
         if !device.parts.isEmpty {
             items.append(device.parts.map { "\($0.displayLabel) \($0.percent)%" }.joined(separator: "  "))
@@ -301,7 +301,7 @@ private struct BatteryRow: View {
                     .foregroundColor(dimColor)
             }
             if let closedRank {
-                Text(L("\(closedRank + 1)순위", "#\(closedRank + 1)"))
+                Text(L("\(closedRank + 1)순위", "#\(closedRank + 1)", "#\(closedRank + 1)"))
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(dimColor)
             }
@@ -411,13 +411,13 @@ private struct MacEnergyPanel: View {
             // of what the adapter can give (as macOS's own power readout); on battery what the Mac uses.
             let onCharger = manager.macPower?.onCharger ?? (manager.macAdapterWatts != nil)
             HStack {
-                Text(onCharger ? L("입력 전력", "Power in") : L("소비 전력", "Power use"))
+                Text(onCharger ? L("입력 전력", "Power in", "输入功率") : L("소비 전력", "Power use", "耗电功率"))
                 Spacer()
                 Text(manager.macPower.map { String(format: "%.1fW", $0.watts) } ?? "-")
                     .monospacedDigit()
                     .contentTransition(.numericText())
                 if onCharger, let adapter = manager.macAdapterWatts {
-                    Text(L("의 \(adapter)W", "of \(adapter)W"))
+                    Text(L("의 \(adapter)W", "of \(adapter)W", "/ \(adapter)W"))
                         .foregroundColor(NotchPalette.ink.opacity(0.4))
                 }
             }
@@ -451,8 +451,8 @@ private struct MacEnergyPanel: View {
                     // Changing the mode needs root: the optional helper, installed from here.
                     Button { manager.installEnergyHelper() } label: {
                         Text(manager.energyHelper == .needsApproval
-                             ? L("시스템 설정 -> 로그인 항목에서 ClangNotch 허용", "Allow ClangNotch in System Settings -> Login Items")
-                             : L("에너지 모드를 바꾸려면 헬퍼 설치", "Install the helper to change the energy mode"))
+                             ? L("시스템 설정 -> 로그인 항목에서 ClangNotch 허용", "Allow ClangNotch in System Settings -> Login Items", "请在「系统设置 -> 登录项」中允许 ClangNotch")
+                             : L("에너지 모드를 바꾸려면 헬퍼 설치", "Install the helper to change the energy mode", "安装辅助程序才能切换能耗模式"))
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(NotchPalette.ink.opacity(0.85))
                             .frame(maxWidth: .infinity, minHeight: 22)

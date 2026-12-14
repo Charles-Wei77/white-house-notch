@@ -65,26 +65,26 @@ enum SSHHost {
         if text.contains("host key verification failed") {
             if text.contains("identification has changed") {
                 return Failure(message: L("호스트 키가 전과 다릅니다 — ~/.ssh/known_hosts에서 이 호스트 줄을 확인하세요",
-                                          "The host's key has changed — check its line in ~/.ssh/known_hosts"), needsUser: true)
+                                          "The host's key has changed — check its line in ~/.ssh/known_hosts", "主机密钥变了 — 请检查 ~/.ssh/known_hosts 里它那一行"), needsUser: true)
             }
-            return Failure(message: L("처음 연결하는 호스트 — 다시 연결을 눌러 확인", "New host — press Reconnect to confirm it"), needsUser: true)
+            return Failure(message: L("처음 연결하는 호스트 — 다시 연결을 눌러 확인", "New host — press Reconnect to confirm it", "新主机 — 按「重新连接」确认"), needsUser: true)
         }
         if text.contains("permission denied") || text.contains("too many authentication failures") {
             // A saved password that no longer works would fail every time without ever asking.
             SSHAskpass.forgetPassword(for: host)
-            return Failure(message: L("로그인 실패 — 다시 연결을 눌러 비밀번호 입력", "Login failed — press Reconnect to enter the password"), needsUser: true)
+            return Failure(message: L("로그인 실패 — 다시 연결을 눌러 비밀번호 입력", "Login failed — press Reconnect to enter the password", "登录失败 — 按「重新连接」输入密码"), needsUser: true)
         }
         if text.contains("could not resolve hostname") {
-            return Failure(message: L("호스트 이름을 찾을 수 없습니다", "Can't find a host by that name"), needsUser: true)
+            return Failure(message: L("호스트 이름을 찾을 수 없습니다", "Can't find a host by that name", "找不到这个名字的主机"), needsUser: true)
         }
         if text.contains("connection refused") {
-            return Failure(message: L("연결 거부됨 — 그 컴퓨터에서 SSH 서버가 켜져 있는지 확인", "Connection refused — is the SSH server on there?"), needsUser: false)
+            return Failure(message: L("연결 거부됨 — 그 컴퓨터에서 SSH 서버가 켜져 있는지 확인", "Connection refused — is the SSH server on there?", "连接被拒绝 — 对方开了 SSH 服务吗？"), needsUser: false)
         }
         if text.contains("timed out") || text.contains("no route to host") || text.contains("network is unreachable") {
-            return Failure(message: L("응답 없음 — 꺼져 있거나 네트워크가 닿지 않음", "No answer — it is off or out of reach"), needsUser: false)
+            return Failure(message: L("응답 없음 — 꺼져 있거나 네트워크가 닿지 않음", "No answer — it is off or out of reach", "没有回应 — 对方关机了或连不到"), needsUser: false)
         }
         let last = stderr.split(whereSeparator: \.isNewline).last.map { String($0).trimmingCharacters(in: .whitespaces) }
-        return Failure(message: last ?? L("연결 끊김", "Disconnected"), needsUser: false)
+        return Failure(message: last ?? L("연결 끊김", "Disconnected", "已断开"), needsUser: false)
     }
 
     /// `Host` names in `~/.ssh/config` (no patterns), for the 추가 menu.
@@ -183,7 +183,7 @@ enum SSHAskpass {
 
     @MainActor private static func confirm(_ question: String, host: String) -> Bool {
         let alert = NSAlert()
-        alert.messageText = L("처음 연결하는 호스트입니다: \(host)", "New host: \(host)")
+        alert.messageText = L("처음 연결하는 호스트입니다: \(host)", "New host: \(host)", "新主机：\(host)")
         // ssh's own words carry the key's fingerprint; said plainly when it can be picked out.
         let lines = question.split(whereSeparator: \.isNewline).map(String.init)
         let fingerprint = lines.first { $0.contains("key fingerprint is") }
@@ -192,17 +192,17 @@ enum SSHAskpass {
         if let fingerprint {
             alert.informativeText = [
                 L("이 Mac이 아직 본 적 없는 컴퓨터입니다. 맞는 컴퓨터인지는 아래 지문으로 확인할 수 있습니다.",
-                  "This Mac hasn't seen that computer before. The fingerprint below is how to tell it is the right one."),
-                L("지문: \(fingerprint)", "Fingerprint: \(fingerprint)"),
-                known ? L("같은 지문의 컴퓨터를 다른 이름으로 이미 신뢰하고 있습니다.", "A computer with this fingerprint is already trusted under another name.") : nil,
+                  "This Mac hasn't seen that computer before. The fingerprint below is how to tell it is the right one.", "这台 Mac 没连过这台电脑。用下面的指纹确认它是不是你要连的那台。"),
+                L("지문: \(fingerprint)", "Fingerprint: \(fingerprint)", "指纹：\(fingerprint)"),
+                known ? L("같은 지문의 컴퓨터를 다른 이름으로 이미 신뢰하고 있습니다.", "A computer with this fingerprint is already trusted under another name.", "这个指纹的电脑已经以另一个名字被信任了。") : nil,
                 L("신뢰하면 이 Mac의 ~/.ssh/known_hosts에 기억되어 다시 묻지 않습니다.",
-                  "Trusting it is remembered in this Mac's ~/.ssh/known_hosts and not asked again."),
+                  "Trusting it is remembered in this Mac's ~/.ssh/known_hosts and not asked again.", "信任后会记在这台 Mac 的 ~/.ssh/known_hosts 里，以后不再询问。"),
             ].compactMap { $0 }.joined(separator: "\n\n")
         } else {
             alert.informativeText = lines.filter { !$0.lowercased().contains("(yes/no") }.joined(separator: "\n")
         }
-        let trust = alert.addButton(withTitle: L("신뢰하고 연결", "Trust and Connect"))
-        let cancel = alert.addButton(withTitle: L("취소", "Cancel"))
+        let trust = alert.addButton(withTitle: L("신뢰하고 연결", "Trust and Connect", "信任并连接"))
+        let cancel = alert.addButton(withTitle: L("취소", "Cancel", "取消"))
         // The window takes the keyboard from whatever the user was typing in: Return must not
         // trust a host by accident (it did once in testing, 2026-11-12). Trusting takes a click.
         trust.keyEquivalent = ""
@@ -212,15 +212,15 @@ enum SSHAskpass {
 
     @MainActor private static func ask(_ question: String, host: String, canSave: Bool) -> (String, Bool)? {
         let alert = NSAlert()
-        alert.messageText = L("SSH 로그인: \(host)", "SSH login: \(host)")
+        alert.messageText = L("SSH 로그인: \(host)", "SSH login: \(host)", "SSH 登录：\(host)")
         let asked = question.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowered = asked.lowercased()
         // ssh's "user@host's password:" and "Enter passphrase for key '…':" in plain words.
         if lowered.hasSuffix("'s password:") {
             alert.informativeText = L("이 컴퓨터는 키로 로그인되지 않습니다. \(asked.dropLast(12))의 비밀번호를 입력하세요.",
-                                      "Key login didn't work there. Enter the password of \(asked.dropLast(12)).")
+                                      "Key login didn't work there. Enter the password of \(asked.dropLast(12)).", "密钥登录不成功。请输入 \(asked.dropLast(12)) 的密码。")
         } else if lowered.hasPrefix("enter passphrase for key") {
-            alert.informativeText = L("SSH 키의 암호를 입력하세요.", "Enter the passphrase of the SSH key.") + "\n" + asked
+            alert.informativeText = L("SSH 키의 암호를 입력하세요.", "Enter the passphrase of the SSH key.", "请输入 SSH 密钥的密码短语。") + "\n" + asked
         } else {
             alert.informativeText = asked
         }
@@ -228,11 +228,11 @@ enum SSHAskpass {
         alert.accessoryView = field
         if canSave {
             alert.showsSuppressionButton = true
-            alert.suppressionButton?.title = L("키체인에 저장", "Save in Keychain")
+            alert.suppressionButton?.title = L("키체인에 저장", "Save in Keychain", "保存到钥匙串")
             alert.suppressionButton?.state = .on
         }
-        alert.addButton(withTitle: L("연결", "Connect"))
-        alert.addButton(withTitle: L("취소", "Cancel"))
+        alert.addButton(withTitle: L("연결", "Connect", "连接"))
+        alert.addButton(withTitle: L("취소", "Cancel", "取消"))
         alert.window.initialFirstResponder = field
         guard show(alert) == .alertFirstButtonReturn, !field.stringValue.isEmpty else { return nil }
         return (field.stringValue, canSave && alert.suppressionButton?.state == .on)

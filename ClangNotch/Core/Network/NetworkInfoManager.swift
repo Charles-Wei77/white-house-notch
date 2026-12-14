@@ -14,7 +14,7 @@ final class NetworkInfoManager: NSObject, ObservableObject {
 
     /// The Wi-Fi SSID when Location Services allow it, otherwise the network
     /// service's name ("Wi-Fi", "Ethernet", "iPhone USB"…).
-    @Published private(set) var name: String = L("알 수 없음", "Unknown")
+    @Published private(set) var name: String = L("알 수 없음", "Unknown", "未知")
     /// Exact SSID only; never substitute a service name when identifying a hotspot.
     @Published private(set) var ssid: String?
     /// True while the SSID is hidden behind a permission the user hasn't granted.
@@ -114,7 +114,7 @@ final class NetworkInfoManager: NSObject, ObservableObject {
 
         let blocked = wanted && !authorized && interface?.powerOn() == true
         if ssidBlocked != blocked { ssidBlocked = blocked }
-        let newName = newSSID ?? serviceName() ?? L("알 수 없음", "Unknown")
+        let newName = newSSID ?? serviceName() ?? L("알 수 없음", "Unknown", "未知")
         if name != newName { name = newName }
     }
 

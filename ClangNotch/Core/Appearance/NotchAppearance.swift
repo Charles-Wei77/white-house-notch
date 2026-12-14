@@ -6,16 +6,6 @@ enum NotchAppearanceMode: String, CaseIterable {
     case wallpaper, auto, light, dark
 }
 
-/// What the notch is painted with, closed wings included. `surface == nil` is the original
-/// dark look (black notch, black-to-slate open notch).
-struct NotchTheme: Equatable {
-    var surface: Color?
-    var scheme: ColorScheme
-
-    static let dark = NotchTheme(surface: nil, scheme: .dark)
-    static let light = NotchTheme(surface: Color(white: 0.96), scheme: .light)
-}
-
 /// Resolves the 노치 색 setting. "배경 따라" uses the wallpaper's colour just under the notch,
 /// or a colour picked with the eyedropper; "자동" follows the system's light/dark appearance.
 @MainActor

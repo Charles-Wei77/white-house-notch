@@ -187,11 +187,11 @@ struct OrbNotice: Equatable {
     /// Drawn grey instead of blue: something was turned off.
     var dimmed = false
 
-    static let copied = OrbNotice(symbol: nil, label: L("복사됨", "Copied"))
+    static let copied = OrbNotice(symbol: nil, label: L("복사됨", "Copied", "已复制"))
 
     static func typingSounds(on: Bool) -> OrbNotice {
         OrbNotice(symbol: on ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                  label: on ? L("입력 효과음 켜짐", "Typing sounds on") : L("입력 효과음 꺼짐", "Typing sounds off"),
+                  label: on ? L("입력 효과음 켜짐", "Typing sounds on", "打字音效已开") : L("입력 효과음 꺼짐", "Typing sounds off", "打字音效已关"),
                   dimmed: !on)
     }
 }

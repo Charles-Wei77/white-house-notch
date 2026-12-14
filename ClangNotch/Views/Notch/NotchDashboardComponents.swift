@@ -1,13 +1,18 @@
 import SwiftUI
 
 enum NotchPalette {
-    static let accent = Color(red: 0.57, green: 0.88, blue: 0.77)
-    static let background = Color(red: 0.045, green: 0.055, blue: 0.065)
+    // White House: light gold accents on a navy panel.
+    static let accent = WhiteHouse.lightGold
+    static let background = WhiteHouse.navy
     /// Text and line colour inside the notch: white on a dark notch, black on a light one.
     /// It follows the `colorScheme` the notch sets from 설정 › 노치 › 노치 색.
     static let ink = dynamic(dark: .white, light: .black)
     /// The opposite of `ink`, for text on an ink-filled shape.
     static let inkInverse = dynamic(dark: .black, light: .white)
+
+    /// Antigravity's green, beside Claude's orange and Codex's blue.
+    static let antigravity = Color(red: 0.0, green: 0.73, blue: 0.36)
+    static let antigravityBright = Color(red: 0.35, green: 0.9, blue: 0.58)
 
     private static func dynamic(dark: NSColor, light: NSColor) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -51,25 +56,25 @@ extension NotchMode {
 
     var title: String {
         switch self {
-        case .ai: return "Agent overview"
-        case .clipboard: return "Clipboard"
-        case .volume: return "Audio mixer"
-        case .sidecar: return "Extend your screen"
-        case .keyboardLock: return "Keyboard lock"
-        case .battery: return "Device batteries"
-        case .speed: return "Network speed"
+        case .ai: return L("Agent overview", "Agent overview", "Agent 总览")
+        case .clipboard: return L("Clipboard", "Clipboard", "剪贴板")
+        case .volume: return L("Audio mixer", "Audio mixer", "音量混合器")
+        case .sidecar: return L("Extend your screen", "Extend your screen", "扩展屏幕")
+        case .keyboardLock: return L("Keyboard lock", "Keyboard lock", "键盘锁")
+        case .battery: return L("Device batteries", "Device batteries", "设备电量")
+        case .speed: return L("Network speed", "Network speed", "网速")
         }
     }
 
     var subtitle: String {
         switch self {
-        case .ai: return L("실시간 활동, 열린 세션, 응답을 기다리는 결정.", "Live activity, open sessions, and decisions waiting for you.")
-        case .clipboard: return L("최근 복사한 글. 누르면 다시 복사합니다.", "Your recent text. Click an item to copy it again.")
-        case .volume: return L("앱마다 볼륨을 맞춥니다.", "Find the right balance for each app.")
-        case .sidecar: return L("iPad를 보조 화면으로 연결합니다.", "Connect your iPad as a second display.")
-        case .keyboardLock: return L("키보드를 닦는 동안 입력을 막습니다.", "A moment to clean your keyboard.")
-        case .battery: return L("주변 기기의 배터리를 확인합니다.", "A quick check on the devices around you.")
-        case .speed: return L("다운로드부터 지연 시간까지 연결 속도를 잽니다.", "Measure your connection, from download to latency.")
+        case .ai: return L("실시간 활동, 열린 세션, 응답을 기다리는 결정.", "Live activity, open sessions, and decisions waiting for you.", "实时动态、打开的会话，以及等你决定的事。")
+        case .clipboard: return L("최근 복사한 글. 누르면 다시 복사합니다.", "Your recent text. Click an item to copy it again.", "最近复制的文字。点一项可再次复制。")
+        case .volume: return L("앱마다 볼륨을 맞춥니다.", "Find the right balance for each app.", "给每个 App 调到合适的音量。")
+        case .sidecar: return L("iPad를 보조 화면으로 연결합니다.", "Connect your iPad as a second display.", "把 iPad 连成第二块屏幕。")
+        case .keyboardLock: return L("키보드를 닦는 동안 입력을 막습니다.", "A moment to clean your keyboard.", "留一点时间清洁键盘。")
+        case .battery: return L("주변 기기의 배터리를 확인합니다.", "A quick check on the devices around you.", "看看身边设备的状态。")
+        case .speed: return L("다운로드부터 지연 시간까지 연결 속도를 잽니다.", "Measure your connection, from download to latency.", "测一测网速，从下载到延迟。")
         }
     }
 }
@@ -160,7 +165,7 @@ struct NotchNavigationButton: View {
         .animation(reduceMotion ? .easeOut(duration: 0.12) : .interactiveSpring(response: 0.3, dampingFraction: 0.86),
                    value: selected)
         .accessibilityLabel(mode.title)
-        .accessibilityValue(selected ? L("선택됨", "Selected") : "")
+        .accessibilityValue(selected ? L("선택됨", "Selected", "已选中") : "")
         .help(mode.subtitle)
     }
 }

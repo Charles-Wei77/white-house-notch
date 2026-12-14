@@ -20,7 +20,7 @@ final class MenuBarController: NSObject {
     // Working-state palettes; each flows left to right while that agent runs.
     private static let claudeColors = [NSColor(srgbRed: 1.0, green: 0.62, blue: 0.18, alpha: 1), NSColor(srgbRed: 1.0, green: 0.31, blue: 0.48, alpha: 1)]
     private static let codexColors = [NSColor(srgbRed: 0.18, green: 0.49, blue: 1.0, alpha: 1), NSColor(srgbRed: 0.15, green: 0.83, blue: 0.90, alpha: 1)]
-    private static let bothColors: [NSColor] = [.systemOrange, .systemBlue]
+    private static let geminiColors = [NSColor(NotchPalette.antigravity), NSColor(NotchPalette.antigravityBright)]
     // Idle is the same notch in a mid grey: a thin outline vanished next to the white
     // template icons around it. Colour alone separates idle from the flowing states.
     private static let idleGray = NSColor(white: 0.75, alpha: 1)
@@ -56,7 +56,8 @@ final class MenuBarController: NSObject {
         // objectWillChange fires before the mutation, so settle briefly before reading.
         Publishers.MergeMany(
             ClaudeCodeManager.shared.objectWillChange.eraseToAnyPublisher(),
-            CodexManager.shared.objectWillChange.eraseToAnyPublisher()
+            CodexManager.shared.objectWillChange.eraseToAnyPublisher(),
+            GeminiManager.shared.objectWillChange.eraseToAnyPublisher()
         )
         .debounce(for: .milliseconds(100), scheduler: DispatchQueue.main)
         .sink { [weak self] _ in
@@ -144,8 +145,8 @@ final class MenuBarController: NSObject {
         }
 
         // A grey notch means idle. While an agent works it takes on a gradient
-        // that flows across it — orange→pink for Claude, blue→cyan for Codex, orange↔blue
-        // when both run — and it turns solid red when one is waiting on you. Colours are
+        // that flows across it — orange→pink for Claude, blue→cyan for Codex, greens for
+        // Antigravity, one colour each when several run — and it turns solid red when one is waiting on you. Colours are
         // baked in: this status button ignores template masking and contentTintColor.
         switch activity {
         case .idle:
@@ -154,14 +155,17 @@ final class MenuBarController: NSObject {
                 button.image = Self.notchGlyph(colors: [Self.idleGray])
                 staticIconKey = "idle"
             }
-        case .working(let claude, let codex, _):
-            let key: String
-            let colors: [NSColor]
-            if claude && codex { key = "both"; colors = Self.bothColors }
-            else if claude { key = "claude"; colors = Self.claudeColors }
-            else { key = "codex"; colors = Self.codexColors }
+        case .working(let agents, _):
+            let palettes: [(key: String, several: NSColor, alone: [NSColor])] = agents.map { agent in
+                switch agent {
+                case .claude: ("claude", .systemOrange, Self.claudeColors)
+                case .codex: ("codex", .systemBlue, Self.codexColors)
+                case .gemini: ("gemini", Self.geminiColors[0], Self.geminiColors)
+                }
+            }
             staticIconKey = nil
-            startAnimation(key: key, colors: colors)
+            startAnimation(key: palettes.map(\.key).joined(separator: "+"),
+                           colors: palettes.count == 1 ? palettes[0].alone : palettes.map(\.several))
         case .needsPermission, .awaitingAnswer:
             stopAnimation()
             if staticIconKey != "red" {

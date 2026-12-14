@@ -9,7 +9,7 @@ enum CodexDaemonIPC {
     /// Answers a terminal thread's pending `request_user_input`. `labels` are the picked option
     /// labels in question order. Blocks; call off the main thread.
     static func answerQuestion(threadId: String, callId: String, labels: [String],
-                               socketPath: String = NSHomeDirectory() + "/.codex/app-server-control/app-server-control.sock") -> CodexAppIPC.Outcome {
+                               socketPath: String = CodexAnswerRoute.daemonSocket) -> CodexAppIPC.Outcome {
         let fd = CodexAppIPC.connect(to: socketPath, timeout: 5)
         guard fd >= 0 else { return .refused }
         defer { close(fd) }

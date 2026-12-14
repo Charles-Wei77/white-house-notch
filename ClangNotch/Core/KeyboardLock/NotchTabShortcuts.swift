@@ -4,27 +4,98 @@ import Carbon.HIToolbox
 extension Notification.Name {
     /// userInfo["index"]: Int — position in the visible tab strip.
     static let notchSelectTab = Notification.Name("notchSelectTab")
+    /// Esc, taken while the notch shows something to close (`NotchTabShortcuts.setEscapeActive`).
+    static let notchEscape = Notification.Name("notchEscape")
 }
 
-/// ⌘1–⌘7 switch tabs while the notch is open. The panel can never become key, so the
-/// keystrokes are taken from a CGEvent tap instead — one that exists only while the notch
-/// is open. Closed, peeking, or any other app in front: no tap, nothing intercepted.
+/// ⌘1–⌘7 switch tabs while the notch is open, and Esc closes what the notch shows while it is
+/// open, a dropdown is under the cursor, or a notch field has the keyboard. The panel doesn't
+/// become key, so the keystrokes are taken from a CGEvent tap instead — one that exists only
+/// while one of those holds. Otherwise: no tap, nothing intercepted, Esc reaches the app in front.
+///
+/// A tap is handed no key at all while a password field has the keyboard (secure input), and an
+/// app can keep that for hours from a background window: Chrome did, on a sign-in page left open,
+/// and Esc did nothing on a dropdown (2026-12-13). For as long as that lasts, and only while the
+/// tap would be there, the same keys are read from the keyboard's state instead. Read, not
+/// taken: the key reaches the app in front as well, as it did before with the tap blind. Nothing
+/// else worked: a hot key for plain Esc registers and never fires, and a panel made key for it
+/// lost the keyboard by itself and did not give it back to the app in front.
 @MainActor
 final class NotchTabShortcuts {
     static let shared = NotchTabShortcuts()
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
+    private var tabsActive = false
+    private var escapeActive = false
 
     private init() {}
 
-    /// Called by the notch view as its state changes.
+    /// ⌘1–⌘7: called by the notch view as its state changes (open only).
     func setActive(_ active: Bool) {
-        if active {
+        tabsActive = active
+        refreshTap()
+    }
+
+    /// Esc: called by the notch view as it starts or stops showing something Esc closes.
+    func setEscapeActive(_ active: Bool) {
+        escapeActive = active
+        refreshTap()
+    }
+
+    private func refreshTap() {
+        if tabsActive || escapeActive {
+            startStateWatch()
             guard eventTap == nil, AXIsProcessTrusted() else { return }
             _ = startTap()
         } else {
             stopTap()
+            stateWatch?.invalidate()
+            stateWatch = nil
+        }
+    }
+
+    // MARK: - While the tap is blind
+
+    private var stateWatch: Timer?
+    /// The keys found down at the last look, so one press counts once.
+    private var keysDown: Set<Int64> = []
+
+    /// A look every 15 ms while the tap would be there (a quick press of Esc is down for 40 ms or
+    /// so); each one ends at once unless secure input is on.
+    private func startStateWatch() {
+        guard stateWatch == nil else { return }
+        // A key held from before is not a press.
+        keysDown = IsSecureEventInputEnabled() ? Self.watchedKeys.filter(Self.isDown) : []
+        let timer = Timer(timeInterval: 0.015, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lookAtKeys() }
+        }
+        timer.tolerance = 0.005
+        RunLoop.main.add(timer, forMode: .common)
+        stateWatch = timer
+    }
+
+    private static let watchedKeys = Set(digitKeyCodes.keys).union([Int64(kVK_Escape)])
+    private static func isDown(_ key: Int64) -> Bool {
+        CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(key))
+    }
+
+    private func lookAtKeys() {
+        guard IsSecureEventInputEnabled() else {
+            keysDown = []
+            return
+        }
+        let down = Self.watchedKeys.filter(Self.isDown)
+        let pressed = down.subtracting(keysDown)
+        keysDown = down
+        guard !pressed.isEmpty else { return }
+        let modifiers = CGEventSource.flagsState(.combinedSessionState)
+            .intersection([.maskCommand, .maskShift, .maskControl, .maskAlternate])
+        if escapeActive, modifiers.isEmpty, pressed.contains(Int64(kVK_Escape)) {
+            NotificationCenter.default.post(name: .notchEscape, object: nil)
+        } else if tabsActive, modifiers == .maskCommand,
+                  let index = pressed.compactMap({ Self.digitKeyCodes[$0] }).min() {
+            NotificationCenter.default.post(name: .notchSelectTab, object: nil, userInfo: ["index": index])
         }
     }
 
@@ -43,17 +114,25 @@ final class NotchTabShortcuts {
             eventsOfInterest: mask,
             callback: { _, type, event, refcon in
                 // Synchronous and allocation-free, like KeyboardLockManager's tap.
+                guard let refcon else { return Unmanaged.passUnretained(event) }
+                let shortcuts = Unmanaged<NotchTabShortcuts>.fromOpaque(refcon).takeUnretainedValue()
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    if let refcon {
-                        let shortcuts = Unmanaged<NotchTabShortcuts>.fromOpaque(refcon).takeUnretainedValue()
-                        if let tap = shortcuts.eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
-                    }
+                    if let tap = shortcuts.eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
                     return Unmanaged.passUnretained(event)
                 }
                 guard type == .keyDown else { return Unmanaged.passUnretained(event) }
-                // Exactly ⌘ (caps lock / fn / keypad bits ignored); ⌘⇧1, ⌃⌘1 etc. pass through.
+                // Caps lock / fn / keypad bits ignored.
                 let modifiers = event.flags.intersection([.maskCommand, .maskShift, .maskControl, .maskAlternate])
-                guard modifiers == .maskCommand,
+                // Plain Esc only; ⌘Esc, ⌥Esc etc. pass through.
+                if shortcuts.escapeActive, modifiers.isEmpty,
+                   event.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_Escape) {
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: .notchEscape, object: nil)
+                    }
+                    return nil
+                }
+                // Exactly ⌘; ⌘⇧1, ⌃⌘1 etc. pass through.
+                guard shortcuts.tabsActive, modifiers == .maskCommand,
                       let index = NotchTabShortcuts.digitKeyCodes[event.getIntegerValueField(.keyboardEventKeycode)]
                 else { return Unmanaged.passUnretained(event) }
                 DispatchQueue.main.async {

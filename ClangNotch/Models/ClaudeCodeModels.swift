@@ -51,7 +51,7 @@ struct ClaudeSession: Identifiable, Codable, Equatable {
 
     /// Display name for UI (last folder component)
     var displayName: String {
-        guard let workspacePath else { return L("알 수 없음", "Unknown") }
+        guard let workspacePath else { return L("알 수 없음", "Unknown", "未知") }
         return URL(fileURLWithPath: workspacePath).lastPathComponent
     }
 
@@ -103,24 +103,7 @@ struct ClaudeToolExecution: Identifiable, Equatable {
     }
 
     var formattedDuration: String {
-        guard let ms = durationMs else {
-            let elapsed = Int(Date().timeIntervalSince(startTime) * 1000)
-            return formatMs(elapsed)
-        }
-        return formatMs(ms)
-    }
-
-    private func formatMs(_ ms: Int) -> String {
-        if ms < 1000 {
-            return "\(ms)ms"
-        } else if ms < 60000 {
-            return String(format: "%.1fs", Double(ms) / 1000.0)
-        } else {
-            let seconds = ms / 1000
-            let minutes = seconds / 60
-            let remainingSeconds = seconds % 60
-            return "\(minutes)m \(remainingSeconds)s"
-        }
+        ToolDuration.text(milliseconds: durationMs ?? Int(Date().timeIntervalSince(startTime) * 1000))
     }
 
     /// The one input worth showing next to a tool's name.
@@ -220,11 +203,21 @@ struct ClaudeMessage: Identifiable, Equatable {
 struct ClaudeInputRequest: Identifiable, Equatable {
     let id: String
     let questions: [AgentInputQuestion]
+
+    /// A tool-less prompt has no transcript id. Distinguish simultaneous and later prompts.
+    static var notificationID: String { "notification:" + UUID().uuidString }
+    static func isNotification(_ id: String) -> Bool {
+        id == "notification" || id.hasPrefix("notification:")
+    }
+
     /// The Claude desktop app's next-step box (`mcp__ccd_turn__wrap_up` with an `ask`). Its
     /// tool result comes back at once, so only the user's next message ends it.
     var isWrapUp = false
     /// The box's explanation above its question.
     var recap: String?
+    /// Taken off the desk by the user (`BillWithdrawals`): kept, so 恢复 can bring it back,
+    /// but out of everything that shows or counts what waits.
+    var withdrawn = false
 
     /// A box asking the user something, or nil for a plain recap. Its buttons only send a
     /// prepared message in the app, so the notch shows them without answering.
@@ -237,7 +230,7 @@ struct ClaudeInputRequest: Identifiable, Equatable {
             return AgentInputOption(label: label, description: action["message"] as? String ?? "")
         }
         var request = ClaudeInputRequest(id: id, questions: [
-            AgentInputQuestion(header: "Next step", question: ask, options: options)
+            AgentInputQuestion(header: L("Next step", "Next step", "下一步"), question: ask, options: options)
         ])
         request.isWrapUp = true
         request.recap = raw["recap"] as? String
@@ -258,7 +251,7 @@ struct ClaudeInputRequest: Identifiable, Equatable {
                 guard let label = option["label"] as? String else { return nil }
                 return AgentInputOption(label: label, description: option["description"] as? String ?? "")
             }
-            return AgentInputQuestion(header: question["header"] as? String ?? "Question",
+            return AgentInputQuestion(header: question["header"] as? String ?? L("Question", "Question", "问题"),
                                       question: text, options: options,
                                       multiSelect: question["multiSelect"] as? Bool ?? false)
         }
@@ -290,19 +283,46 @@ struct ClaudeCodeState: Equatable {
 
     var lastUpdateTime: Date?
 
+    /// Unanswered questions as the transcript has them, withdrawn ones too.
+    var inputRequests: [ClaudeInputRequest] = []
     /// Questions waiting for answers, separate from tool execution approval.
-    var pendingInputRequests: [ClaudeInputRequest] = []
+    var pendingInputRequests: [ClaudeInputRequest] { inputRequests.filter { !$0.withdrawn } }
     var isAwaitingInput: Bool { !pendingInputRequests.isEmpty }
+    /// A question asked in the middle of a turn (not the next-step box a finished turn leaves).
+    var asksMidTurn: Bool { pendingInputRequests.contains { !$0.isWrapUp } }
+    var standing: SessionStanding {
+        if needsPermission || asksMidTurn { return .blocked }
+        if isActive { return .working }
+        if !pendingInputRequests.isEmpty { return .asked }
+        // 没收尾：等你…, or a closing question: its turn is over, the matter waits on the user.
+        if case .open = ending { return .asked }
+        return .done
+    }
+    private var lastReply: String? { recentMessages.last.flatMap { $0.role == .assistant ? $0.text : nil } }
+    var ending: SessionStanding.Ending { SessionStanding.ending(of: lastReply) }
+    /// Done for sure, by its own word: 收尾了, or a closing box that asks nothing. Only such a
+    /// row leaves once looked at (`SeenSessions`); one that just stopped stays its keep time.
+    var isSettled: Bool { standing == .done && (recap?.isEmpty == false || ending == .finished) }
+    /// What a row at rest says of the last turn: the next step it asks about, else what its
+    /// reply says is left open, else its closing box's recap, else the first line of its last reply.
+    var result: String? {
+        if let ask = pendingInputRequests.first(where: \.isWrapUp)?.questions.first?.question { return ask }
+        if case .open(let line) = ending { return line }
+        if let recap, !recap.isEmpty { return recap }
+        return lastReply.flatMap(SessionStanding.headline)
+    }
 
     /// The next-step box of a turn that is still being written. Claude makes the box before
     /// its closing message, but the app draws it once the turn has ended, so it joins
-    /// `pendingInputRequests` only then.
+    /// `inputRequests` only then.
     var stagedWrapUp: ClaudeInputRequest?
+    /// The closing box's recap of the last turn, until the user's next message.
+    var recap: String?
 
     mutating func showStagedWrapUp() {
         guard let box = stagedWrapUp else { return }
         stagedWrapUp = nil
-        if !pendingInputRequests.contains(where: { $0.id == box.id }) { pendingInputRequests.append(box) }
+        if !inputRequests.contains(where: { $0.id == box.id }) { inputRequests.append(box) }
     }
 
     /// True when Claude is waiting for user permission to execute a tool

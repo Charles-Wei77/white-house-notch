@@ -1,28 +1,41 @@
 """Compile the production sizing/state machine without launching app managers."""
-from pathlib import Path
+import re
 import subprocess
 import tempfile
+from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-view = (root / "ClangNotch/Views/Notch/ClangNotchContentView.swift").read_text()
+notch = root / "ClangNotch/Views/Notch"
+main = (notch / "ClangNotchContentView.swift").read_text()
+# The notch's view is one type over several files (ClangNotchContentView+….swift): a member is
+# looked up in all of them.
+view = main + "".join(path.read_text() for path in sorted(notch.glob("ClangNotchContentView+*.swift")))
 # Compile the exact production enum, not a test reimplementation of its policy.
-mode = view[view.index("enum NotchMode:"):view.index("struct ClangNotchContentView:")]
+mode = main[main.index("enum NotchMode:"):main.index("struct ClangNotchContentView:")]
 
-def block(signature):
-    start = view.index("    " + signature)
-    end = view.index("\n    }", start) + len("\n    }")
-    return view[start:end]
+def declaration(signature, source, indent):
+    """Where the one declaration with this signature starts. The view's members are named here
+    without `private`: one that another file of the type reads has none."""
+    pattern = "^" + re.escape(indent) + "(?:private )?" + re.escape(signature)
+    found = [match.start() for match in re.finditer(pattern, source, re.MULTILINE)]
+    assert len(found) == 1, f"{signature!r} is declared {len(found)} times"
+    return found[0]
+
+def block(signature, source=view, indent="    "):
+    start = declaration(signature, source, indent)
+    closing = "\n" + indent + "}"
+    return source[start:source.index(closing, start) + len(closing)] + "\n"
+
+def line(signature, source=view):
+    start = declaration(signature, source, "    ")
+    return source[start:source.index("\n", start) + 1]
 
 # Keep the actual views, sizing and timers; agent state and navigation are stubbed.
-questions = '''
-// The 닫기 알약 lives with the other dropdown views; the header only needs its shape here.
-struct DismissPill: View {
-    @Binding var expanded: Bool
-    var scale: CGFloat = 1
-    let onCollapse: () -> Void
-    let onClear: () -> Void
-    var body: some View { EmptyView() }
-}
+dropdowns = (root / "ClangNotch/Views/Notch/AgentDropdownViews.swift").read_text()
+questions = "".join(block(signature, source=dropdowns, indent="") for signature in [
+    "struct DropdownButton:", "struct DismissPill:", "private struct DismissPillOption:",
+])
+questions += '''
 @MainActor final class CodexQuestionLayoutFixture {
     let notchVM: NotchViewModel
     var codexInputRequest: CodexInputRequest?
@@ -32,12 +45,11 @@ struct DismissPill: View {
     var questionDismissOpen = false
     var askingSessionOrigin: (label: String, host: String?)? { nil }
     func clearQuestionNotice() {}
-    var questionScale: CGFloat { questionExpanded ? 1.4 : 1 }
     var showPermissionNotice = false
+    var showBillNotice = false
     var claudeQuestionAnswer: (([String: Any]) -> Void)? = nil
     var codexQuestionAnswer: (([String: Any]) -> Void)? = nil
     var askingSessionOpenTitle = "Go"
-    let codexGlowColor = Color.blue
     init(notchVM: NotchViewModel) { self.notchVM = notchVM }
     func goToAskingSession() {}
     // The 다음 단계 드롭다운 has its own view; this fixture checks the plain question.
@@ -47,24 +59,20 @@ struct DismissPill: View {
     // Nothing else holds the dropdown here, so restoring it means closing it.
     func restorePeek() { notchVM.close() }
 '''
-# The go button the 질문 드롭다운 shares with the 완료 드롭다운: the real one, for its height.
-dropdowns = (root / "ClangNotch/Views/Notch/AgentDropdownViews.swift").read_text()
-button_start = dropdowns.index("struct DropdownButton: View {")
-questions = dropdowns[button_start:dropdowns.index("\n}\n", button_start) + 3] + "\n" + questions
-for signature in ["private var questionNoticeColor:",
-                  "private var questionContent:", "private var plainQuestionContent:",
-                  "private struct QuestionOptionsView:"]:
-    questions += block(signature).replace("{ goToAskingSession() }", "{ self.goToAskingSession() }") + "\n"
-if "private var questionHeader:" in view:
-    header = block("private var questionHeader:")
-    questions += (header.replace("goToAskingSession()", "self.goToAskingSession()")
-                  .replace("dismissQuestionNotice()", "self.dismissQuestionNotice()")
-                  .replace("clearQuestionNotice()", "self.clearQuestionNotice()")
-                  .replace("$questionDismissOpen", ".constant(self.questionDismissOpen)")) + "\n"
-for signature in ["private func triggerCodexInputNotice(", "private func triggerClaudeInputNotice(",
-                  "private func showInputNotice(",
-                  "private func dismissQuestionNotice("]:
-    questions += block(signature).replace("private func", "func", 1) + "\n"
+for signature in ["var showDecisionNotice:", "var questionScale:", "let codexGlowColor"]:
+    questions += line(signature)
+for signature in ["var questionNoticeColor:",
+                  "var questionContent:", "var plainQuestionContent:",
+                  "struct QuestionOptionsView:"]:
+    questions += block(signature).replace("{ goToAskingSession() }", "{ self.goToAskingSession() }")
+questions += (block("var questionHeader:")
+              .replace("dismissQuestionNotice()", "self.dismissQuestionNotice()")
+              .replace("clearQuestionNotice()", "self.clearQuestionNotice()")
+              .replace("$questionDismissOpen", "Binding(get: { self.questionDismissOpen }, set: { self.questionDismissOpen = $0 })"))
+for signature in ["func triggerCodexInputNotice(", "func triggerClaudeInputNotice(",
+                  "func showInputNotice(",
+                  "func dismissQuestionNotice("]:
+    questions += block(signature).replace("private func", "func", 1)
 questions += "}\n"
 questions += '''
 @MainActor final class NotchChromeFixture {
@@ -89,15 +97,19 @@ questions += '''
     struct NowPlaying { var isShowing = false }
     var nowPlayingMonitor = NowPlaying()
 '''
-questions += block("private var baseNotchActive:").replace("private var", "var", 1) + "\n}\n"
+questions += block("var baseNotchActive:").replace("private var", "var", 1) + "}\n"
+
+# Only the battery badge and waveform sizing are used by the closed-header calculation.
+battery = (root / "ClangNotch/Views/Battery/BatteryView.swift").read_text()
+badge = block("struct ClosedLowBatteryBadge:", source=battery, indent="")
+questions += "enum ClosedLowBatteryBadge {\n"
+for signature in ["static let wingIconWidth", "private static let iconWidth", "private static let nub"]:
+    questions += line(signature, source=badge)
+questions += block("static func width(", source=badge) + "}\n"
+media = (root / "ClangNotch/Views/Media/NowPlayingViews.swift").read_text()
+questions += "enum MediaWaveform {\n" + block("struct Style:", source=media) + "}\n"
+
 questions += '''
-enum ClosedLowBatteryBadge {
-    static let wingIconWidth: CGFloat = 20
-    static func width(showsIcon: Bool) -> CGFloat { showsIcon ? 40.5 : 29.5 }
-}
-enum MediaWaveform {
-    struct Style { let width: CGFloat; static let wing = Style(width: 16.3); static let mini = Style(width: 6.0) }
-}
 struct FixtureSession { let id: String }
 @MainActor final class ClosedWingFixture {
     struct Claude {
@@ -106,18 +118,25 @@ struct FixtureSession { let id: String }
         var pendingInputRequests: [ClaudeInputRequest] = []
         var sessionsNeedingPermission: [Int] = []
         var availableSessions: [FixtureSession] = []
-        var hasAnySessionActivity: Bool { state.isActive }
+        var hasAnySessionActivity: Bool { state.isActive || sessionStates.values.contains { $0.isActive } }
     }
     struct Codex {
         var state = CodexState()
         var sessionStates: [String: CodexState] = [:]
         var pendingInputRequests: [CodexInputRequest] = []
         var availableSessions: [FixtureSession] = []
-        var hasAnySessionActivity: Bool { state.isActive }
+        var hasAnySessionActivity: Bool { state.isActive || sessionStates.values.contains { $0.isActive } }
+    }
+    struct Gemini {
+        var hasAnySessionActivity = false
+        var workingCount = 0
+        var wingState: GeminiState?
     }
     struct Settings {
         var showSourceCodex = true
         var showSourceClaudeCode = true
+        var showSourceGemini = true
+        var compactWings = true
         var showPermissionIndicator = true
         var nowPlayingMiniWhileWorking = true
     }
@@ -127,6 +146,7 @@ struct FixtureSession { let id: String }
     }
     var claudeCodeManager = Claude()
     var codexManager = Codex()
+    var geminiManager = Gemini()
     var settings = Settings()
     var keyboardLockManager = NotchChromeFixture.State()
     var batteryManager = NotchChromeFixture.State()
@@ -134,31 +154,31 @@ struct FixtureSession { let id: String }
     var nowPlayingMonitor = NotchChromeFixture.NowPlaying()
     let notchVM = NotchViewModel()
     var closedDisplayedLabel = ""
-    struct DoneFlash { enum Source { case claude, codex }; let id = UUID(); let source: Source }
+    struct DoneFlash { let source: AgentKind }
     var doneFlash: DoneFlash?
-    var claudeHasRealActivity: Bool { claudeCodeManager.state.isActive }
-    var codexHasRealActivity: Bool { settings.showSourceCodex && codexManager.state.isActive }
+'''
+for signature in ["static let wingLabelCap", "static let besideIconSize",
+                  "let claudeGlowColor", "let claudeBrightColor", "let codexGlowColor",
+                  "let codexBrightColor", "let codexIndicatorColor"]:
+    questions += line(signature)
+for signature in ["struct WingTool {", "static func wingCountWidth(",
+                  "var claudeHasRealActivity:", "var codexHasRealActivity:",
+                  "var geminiHasRealActivity:", "func glow("]:
+    questions += block(signature)
+questions += '''
     func layout() -> (leftVisible: Bool, claudeOnRight: Bool, leftWidth: CGFloat, rightWidth: CGFloat, batteryWings: Bool) {
 '''
-# The wing caps, as the view has them.
-questions = questions.replace("    func layout() -> (leftVisible", "".join(
-    line.replace("private static", "static") + "\n" for line in view.splitlines()
-    if "static let wingLabelCap" in line) + "    func layout() -> (leftVisible", 1)
 # Run the exact closed-header decisions and width calculations, without its view rendering.
-questions += block("private var closedHeader:").split("{", 1)[1].split("        if !hasAnyContent {")[0]
+questions += block("var closedHeader:").split("{", 1)[1].split("        if !hasAnyContent {", 1)[0]
 questions += '''
-        return (hasLeftWing, showsSimultaneousClaudeWing, leftWingWidth, baseRightWingWidth, showsBatteryWings)
+        return (hasLeftWing, showsTrailWing && trailAgent == .claude, leftWingWidth, baseRightWingWidth, showsBatteryWings)
     }
 }
 '''
 with tempfile.TemporaryDirectory(prefix="clangnotch-layout-checks-") as folder:
     temp = Path(folder)
     enum_file = temp / "NotchMode.swift"
-    # NotchMotion uses NotchPalette.ink; take just the enum, not the rest of that view file.
-    components = (root / "ClangNotch/Views/Notch/NotchDashboardComponents.swift").read_text()
-    start = components.index("enum NotchPalette {")
-    palette = components[start:components.index("\n}\n", start) + 3]
-    enum_file.write_text("import SwiftUI\nimport AppKit\nfunc L(_ korean: String, _ english: String) -> String { korean }\n" + palette + mode + questions)
+    enum_file.write_text("import SwiftUI\nimport AppKit\nfunc L(_ korean: String, _ english: String, _ chinese: String? = nil) -> String { korean }\n" + mode + questions)
     binary = temp / "checks"
     subprocess.run([
         "xcrun", "swiftc", "-swift-version", "5", "-parse-as-library",
@@ -167,13 +187,19 @@ with tempfile.TemporaryDirectory(prefix="clangnotch-layout-checks-") as folder:
         str(root / "ClangNotch/Models/CodexModels.swift"),
         str(root / "ClangNotch/Models/AgentInputModels.swift"),
         str(root / "ClangNotch/Models/ClaudeCodeModels.swift"),
+        str(root / "ClangNotch/Models/GeminiModels.swift"),
         str(root / "ClangNotch/Views/Notch/NotchShape.swift"),
         str(root / "ClangNotch/Views/Notch/DoneCheckmarkView.swift"),
         str(root / "ClangNotch/Views/Notch/NotchMotion.swift"),
+        str(root / "ClangNotch/Views/Notch/NotchDashboardComponents.swift"),
+        str(root / "ClangNotch/Views/Notch/WhiteHouseTheme.swift"),
         str(root / "ClangNotch/Views/Notch/ThinScrollers.swift"),
         str(root / "ClangNotch/Views/Notch/ClosedAgentIconStack.swift"),
         str(root / "ClangNotch/Views/Notch/ClaudeIconHat.swift"),
         str(root / "ClangNotch/Window/NotchDetector.swift"),
+        str(root / "ClangNotch/Window/NotchShell.swift"),
+        str(root / "ClangNotch/Core/Appearance/NotchTheme.swift"),
+        str(root / "ClangNotch/Views/Notch/IdleLandingFade.swift"),
         str(enum_file), str(root / "tests/NotchLayoutChecks.swift"),
         "-o", str(binary),
     ], check=True)

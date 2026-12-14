@@ -52,10 +52,10 @@ struct SidecarView: View {
             Image(systemName: "ipad.and.arrow.forward")
                 .font(.system(size: 30, weight: .light))
                 .foregroundColor(NotchPalette.ink.opacity(0.25))
-            Text(L("연결할 수 있는 iPad 없음", "No available iPad"))
+            Text(L("연결할 수 있는 iPad 없음", "No available iPad", "没有可用的 iPad"))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(NotchPalette.ink.opacity(0.5))
-            Text(L("같은 Apple 계정과 Wi-Fi가 필요합니다", "Same Apple Account & Wi-Fi required"))
+            Text(L("같은 Apple 계정과 Wi-Fi가 필요합니다", "Same Apple Account & Wi-Fi required", "需要同一个 Apple 账号和 Wi-Fi"))
                 .font(.system(size: 10))
                 .foregroundColor(NotchPalette.ink.opacity(0.5))
         }
@@ -85,15 +85,15 @@ private struct SidecarCard: View {
     private var tone: Color { busy ? pending : (connected ? accent : NotchPalette.ink.opacity(0.25)) }
 
     private var statusText: String {
-        if connecting { return L("연결 중…", "Connecting…") }
-        if disconnecting { return L("연결 해제 중…", "Disconnecting…") }
-        return connected ? L("연결됨", "Connected") : L("연결 안 됨", "Not connected")
+        if connecting { return L("연결 중…", "Connecting…", "正在连接…") }
+        if disconnecting { return L("연결 해제 중…", "Disconnecting…", "正在断开…") }
+        return connected ? L("연결됨", "Connected", "已连接") : L("연결 안 됨", "Not connected", "未连接")
     }
 
     private var buttonText: String {
-        if connecting { return L("연결 중…", "Connecting…") }
-        if disconnecting { return L("연결 해제 중…", "Disconnecting…") }
-        return connected ? L("연결 해제", "Disconnect") : L("연결", "Connect")
+        if connecting { return L("연결 중…", "Connecting…", "正在连接…") }
+        if disconnecting { return L("연결 해제 중…", "Disconnecting…", "正在断开…") }
+        return connected ? L("연결 해제", "Disconnect", "断开") : L("연결", "Connect", "连接")
     }
 
     var body: some View {

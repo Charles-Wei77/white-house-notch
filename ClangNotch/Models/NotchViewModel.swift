@@ -27,6 +27,13 @@ final class NotchViewModel: ObservableObject {
             : notchOpenSpring
     }
     private var peekTask: Task<Void, Never>?
+    /// True while the outline moves in Core Animation (`NotchShell`): the open panel opening or
+    /// closing, or a dropdown that came while it folded. SwiftUI's own trim and glow stay out of
+    /// the way meanwhile; the shell draws the trim.
+    @Published private(set) var shellActive = false
+    /// Whether the closed notch shows anything once a collapse lands (wings, a glow); without,
+    /// the surface melts away as it lands (`IdleLandingFade`). Kept up to date by the view.
+    var closedNotchShows = true
     private var closedPresentationWidth: CGFloat
     private var hasMeasuredClosedPresentation = false
 
@@ -58,6 +65,12 @@ final class NotchViewModel: ObservableObject {
         closedNotchSize = size
         if notchState == .closed {
             notchSize = CGSize(width: max(size.width, closedPresentationWidth), height: size.height)
+            if shellActive {
+                // A collapse still folding lands on the new notch.
+                NotchShell.shared.reland(on: closedOutline, fadeAtLanding: !closedNotchShows) { [weak self] in
+                    self?.shellLanded()
+                }
+            }
         }
     }
 
@@ -69,7 +82,14 @@ final class NotchViewModel: ObservableObject {
         guard abs(measuredWidth - closedPresentationWidth) > 0.5 else { return }
         closedPresentationWidth = measuredWidth
 
-        if hasMeasuredClosedPresentation {
+        if shellActive {
+            // The outline is still folding onto the closed notch: it lands on the new width.
+            NotchShell.shared.reland(on: closedOutline, fadeAtLanding: !closedNotchShows) { [weak self] in
+                self?.shellLanded()
+            }
+            hasMeasuredClosedPresentation = true
+            withoutAnimation { notchSize = CGSize(width: measuredWidth, height: closedNotchSize.height) }
+        } else if hasMeasuredClosedPresentation {
             withAnimation(closedWingResizeAnimation) {
                 notchSize = CGSize(width: measuredWidth, height: closedNotchSize.height)
             }
@@ -95,22 +115,50 @@ final class NotchViewModel: ObservableObject {
     func open(size: CGSize = openNotchSize) {
         peekTask?.cancel()
         endSettling()
-        // State change inside the animated transaction so header/content swaps
-        // crossfade with the resize instead of popping.
-        withAnimation(animationSpring) {
+        guard notchState != .open else {
+            resizeOpen(to: size)
+            return
+        }
+        let shell = NotchShell.shared
+        // A collapse still folding (a click on it) turns round where it is; the picture of the
+        // panel it was fading out goes, and SwiftUI builds the panel again.
+        shell.hideSnapshot()
+        // The outline goes out to the render server first (`move` flushes), so it is moving
+        // while SwiftUI builds the open panel, once, at its final size.
+        shell.move(from: swiftUIOutline, to: openOutline(size), motion: NotchShell.openMotion) { [weak self] in
+            self?.shellOpened()
+        }
+        withoutAnimation {
             notchState = .open
             notchSize = size
+            shellActive = true
         }
     }
 
     func resizeOpen(to size: CGSize) {
         guard notchState == .open else { return }
+        if shellActive {
+            // The outline is still opening: aim it at the new size, lay the panel out once for it.
+            guard size != notchSize else { return }
+            NotchShell.shared.move(from: openOutline(notchSize), to: openOutline(size),
+                                   motion: NotchShell.openMotion) { [weak self] in self?.shellOpened() }
+            withoutAnimation { notchSize = size }
+            return
+        }
         withAnimation(animationSpring) { notchSize = size }
     }
 
     /// Resizes a dropdown in place; unlike `peek` it may pass `maximumPeekHeight`.
     func resizePeek(to size: CGSize) {
         guard notchState == .peeking else { return }
+        if shellActive {
+            // The outline is still springing out to the dropdown: aim it at the new size.
+            guard size != notchSize else { return }
+            NotchShell.shared.move(from: openOutline(notchSize), to: openOutline(size), motion: NotchShell.openMotion,
+                                   dropdown: true) { [weak self] in self?.shellOpened() }
+            withoutAnimation { notchSize = size }
+            return
+        }
         withAnimation(animationSpring) { notchSize = size }
     }
 
@@ -121,7 +169,75 @@ final class NotchViewModel: ObservableObject {
 
     func close() {
         peekTask?.cancel()
-        collapseToClosed()
+        guard notchState == .open else {
+            collapseToClosed()
+            return
+        }
+        foldShell()
+    }
+
+    /// The open panel, or a dropdown still springing out on the render server, folds there: the
+    /// outline starts shrinking, a picture of the panel goes over it and fades out, and SwiftUI
+    /// switches to the closed notch at once, as it did when it drew the collapse.
+    private func foldShell() {
+        let shell = NotchShell.shared
+        let from = swiftUIOutline
+        shell.move(from: from, to: closedOutline, motion: NotchShell.closeMotion,
+                   fadeAtLanding: !closedNotchShows, dropdown: notchState == .peeking) { [weak self] in
+            self?.shellLanded()
+        }
+        // Taking the picture keeps the main thread a while; the outline is already moving.
+        shell.freezeContent(from)
+        closeAnimation = notchCloseAnimation
+        closeDuration = NotchShell.closeDuration
+        settleTask?.cancel()
+        withoutAnimation {
+            notchSize = CGSize(width: closedPresentationWidth, height: closedNotchSize.height)
+            notchState = .closed
+            isSettlingClosed = true
+            shellActive = true
+        }
+    }
+
+    // MARK: - The outline in Core Animation (`NotchShell`)
+
+    private func withoutAnimation(_ change: () -> Void) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction, change)
+    }
+
+    /// The outline SwiftUI draws now, at rest.
+    private var swiftUIOutline: NotchShell.Outline {
+        notchState == .closed ? closedOutline : openOutline(notchSize)
+    }
+
+    private func openOutline(_ size: CGSize) -> NotchShell.Outline {
+        NotchShell.Outline(width: size.width, height: size.height,
+                           top: cornerRadiusInsets.opened.top, bottom: cornerRadiusInsets.opened.bottom)
+    }
+
+    private var closedOutline: NotchShell.Outline {
+        NotchShell.Outline(width: closedPresentationWidth, height: closedNotchSize.height,
+                           top: cornerRadiusInsets.closed.top, bottom: cornerRadiusInsets.closed.bottom)
+    }
+
+    private func shellOpened() {
+        // SwiftUI's trim first: the change opens the transaction that `finish` then joins, so
+        // both go to the screen in one frame. The other way round the trim is gone for a frame.
+        withoutAnimation { shellActive = false }
+        NotchShell.shared.finish()
+    }
+
+    /// The outline is on the camera: the closed notch SwiftUI has drawn since the collapse began
+    /// is all there is now.
+    private func shellLanded() {
+        settleTask?.cancel()
+        withoutAnimation {
+            shellActive = false
+            isSettlingClosed = false
+        }
+        NotchShell.shared.finish()
     }
 
     /// Folds a dropdown away (`dropdownFoldAnimation`); the open notch still closes with `close()`.
@@ -131,6 +247,11 @@ final class NotchViewModel: ObservableObject {
     }
 
     private func collapseToClosed(animation: Animation = notchCloseAnimation, duration: TimeInterval = notchCloseDuration) {
+        if notchState == .peeking, shellActive {
+            // A dropdown the outline is still drawing folds back the same way.
+            foldShell()
+            return
+        }
         let wasExpanded = notchState != .closed
         closeAnimation = animation
         closeDuration = duration
@@ -166,9 +287,24 @@ final class NotchViewModel: ObservableObject {
             height: min(maximumPeekHeight, closedNotchSize.height + additionalHeight)
         )
 
-        withAnimation(animationSpring) {
-            notchState = .peeking
-            notchSize = peekSize
+        if shellActive {
+            // A collapse still folding turns round where it is, on the render server, as a click
+            // on it does; SwiftUI builds the dropdown once, at its size.
+            let shell = NotchShell.shared
+            shell.hideSnapshot()
+            shell.move(from: swiftUIOutline, to: openOutline(peekSize), motion: NotchShell.openMotion,
+                       dropdown: true) { [weak self] in
+                self?.shellOpened()
+            }
+            withoutAnimation {
+                notchState = .peeking
+                notchSize = peekSize
+            }
+        } else {
+            withAnimation(animationSpring) {
+                notchState = .peeking
+                notchSize = peekSize
+            }
         }
 
         if let duration {

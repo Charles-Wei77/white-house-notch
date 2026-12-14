@@ -42,7 +42,18 @@ struct TWorldChecks {
         catch { precondition((error as? TWorldError)?.localizedDescription == expected.localizedDescription) }
     }
 
-    static func main() async throws {
+    @MainActor static func main() async throws {
+        // DemoMode here uses only synthetic samples, including during the first ping.
+        let speed = SpeedTestManager.shared
+        speed.start()
+        speed.cancel()
+        try await Task.sleep(for: .milliseconds(50))
+        precondition(!speed.isRunning && speed.latencyMs == nil, "An immediate cancel must stay cancelled")
+        speed.start()
+        try await Task.sleep(for: .milliseconds(50))
+        speed.cancel()
+        try await Task.sleep(for: .milliseconds(50))
+        precondition(!speed.isRunning && speed.latencyMs == nil, "Cancelling a ping must not start the download")
         let now = Date()
         let balance = try TWorldBalance.decode(fixture, status: 200, now: now)
         precondition(balance.totalGB == 40, "Use prorated total, never parse 120GB from the plan name")

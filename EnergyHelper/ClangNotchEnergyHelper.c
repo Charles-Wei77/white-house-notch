@@ -27,9 +27,9 @@
 #endif
 
 #ifndef LABEL  // overridden only to run an attack test as a user agent
-#define LABEL "com.clangerror.ClangNotch.EnergyHelper"
+#define LABEL "com.charles.whitehousenotch.EnergyHelper"
 #endif
-#define DEVELOPER_REQUIREMENT "anchor apple generic and identifier \"com.clangerror.ClangNotch\" and certificate leaf[subject.OU] = \"" TEAM_ID "\""
+#define DEVELOPER_REQUIREMENT "anchor apple generic and identifier \"com.charles.whitehousenotch\" and certificate leaf[subject.OU] = \"" TEAM_ID "\""
 #ifdef RELEASE_PEER
 #define REQUIREMENT DEVELOPER_REQUIREMENT " and !(entitlement[\"com.apple.security.get-task-allow\"] exists)"
 #else

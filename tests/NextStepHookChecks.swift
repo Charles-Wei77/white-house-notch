@@ -40,5 +40,26 @@ struct NextStepHookChecks {
         try NextStepHooks.sync(in: none, port: 4318, maxTime: 600, enabled: false)
         precondition(!FileManager.default.fileExists(atPath: none.path))
         print("PASS: next-step hook installs once, keeps other hooks, and comes out cleanly")
+
+        // Claude reads a hook's output as a system reminder, never as the user's answer, so
+        // the hook must not be able to carry one: it drops what comes back and exits 0. An
+        // answer goes in as a message typed in the app (ComposerSender) instead.
+        let command = NextStepHooks.command(port: 4318, maxTime: 600)
+        precondition(command.contains(">/dev/null 2>&1; exit 0 "), "the next-step hook must discard its output and exit 0: \(command)")
+        precondition(!command.contains("exit 2") && !command.contains(">&2") && !command.contains("$out"),
+                     "the next-step hook must not wake the session with text; type the answer in the app instead: \(command)")
+        let script = dir.appendingPathComponent("hook.sh")
+        try command.replacingOccurrences(of: "http://127.0.0.1:4318", with: "http://127.0.0.1:9").write(to: script, atomically: true, encoding: .utf8)
+        let run = Process()
+        run.executableURL = URL(fileURLWithPath: "/bin/sh")
+        run.arguments = [script.path]
+        let input = Pipe(), output = Pipe(), errors = Pipe()
+        run.standardInput = input; run.standardOutput = output; run.standardError = errors
+        try run.run()
+        input.fileHandleForWriting.write(Data("{}".utf8)); try input.fileHandleForWriting.close()
+        run.waitUntilExit()
+        precondition(run.terminationStatus == 0 && output.fileHandleForReading.readDataToEndOfFile().isEmpty
+                     && errors.fileHandleForReading.readDataToEndOfFile().isEmpty, "with nothing listening the hook ends quietly")
+        print("PASS: the next-step hook can't carry an answer back; it ends quietly")
     }
 }

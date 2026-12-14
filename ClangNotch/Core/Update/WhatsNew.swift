@@ -64,7 +64,7 @@ final class WhatsNew {
         let view = WhatsNewView(version: version, notes: notes) { [weak self] in self?.window?.close() }
         let hosting = NSHostingController(rootView: view)
         let window = NSWindow(contentViewController: hosting)
-        window.title = L("새로운 점", "What's New")
+        window.title = L("새로운 점", "What's New", "新功能")
         window.styleMask = [.titled, .closable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -98,7 +98,7 @@ private struct WhatsNewView: View {
                     .resizable()
                     .frame(width: 64, height: 64)
                     .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                Text(L("ClangNotch \(version)의 새로운 점", "What's new in ClangNotch \(version)"))
+                Text(L("ClangNotch \(version)의 새로운 점", "What's new in ClangNotch \(version)", "ClangNotch \(version) 的新功能"))
                     .font(.title3.weight(.semibold))
             }
             .padding(.top, 28)
@@ -111,7 +111,7 @@ private struct WhatsNewView: View {
             Divider()
             HStack {
                 Spacer()
-                Button(L("확인", "OK"), action: close)
+                Button(L("확인", "OK", "好"), action: close)
                     .keyboardShortcut(.defaultAction)
                     .controlSize(.large)
             }

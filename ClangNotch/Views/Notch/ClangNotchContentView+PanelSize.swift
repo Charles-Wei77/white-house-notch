@@ -1,0 +1,83 @@
+import SwiftUI
+import AppKit
+
+/// How large the open panel is: as wide as the widest of its header, its tab chips and the
+/// Agents tab's rows ask for, and for the Agents tab as tall as its sections, each within the
+/// limits in `NotchSizing.swift`.
+extension ClangNotchContentView {
+    /// The open panel for the current tab, sized to what it shows.
+    var openPanelSize: CGSize { openPanelSize(for: activeMode) }
+
+    /// The open panel's size for `mode`: as wide as its widest piece asks for — the header,
+    /// the tab chips, the Agents tab's 세션 줄 — clamped to `openNotchMinWidth` …
+    /// `openNotchMaxWidth`. The other tabs lay out for the full width and get it.
+    func openPanelSize(for mode: NotchMode) -> CGSize {
+        let maxWidth = openNotchMaxWidth
+        let minWidth = min(maxWidth, openNotchMinWidth(closedNotchWidth: notchVM.closedNotchSize.width))
+        let content = mode == .ai ? aiContentIdealWidth : .infinity
+        let inner = max(openHeaderIdealWidth, modeSwitcherIdealWidth(selected: mode), content)
+        let width = min(maxWidth, max(minWidth, ceil(inner + expandedNotchInset * 2)))
+        return CGSize(width: width, height: openPanelHeight(for: mode))
+    }
+
+    /// The Agents tab is as tall as its sections — the header, the tab chips, the content,
+    /// the usual 12 under it — between `openNotchMinHeight` and `openNotchSize.height`, past
+    /// which it scrolls (user, 2026-11-18: two sessions left most of the panel empty). The
+    /// other tabs fill whatever they get and keep the full height.
+    private func openPanelHeight(for mode: NotchMode) -> CGFloat {
+        let maxHeight = openNotchSize.height
+        guard mode == .ai, let content = aiContentHeight else { return maxHeight }
+        let header = notchVM.closedNotchSize.height + openHeaderHeight
+        let chips = visibleModes.count > 1 ? modeSwitcherHeight + 12 : 0
+        // `expandedContent`'s 8 on top, the 12 `notchBody` leaves under it.
+        let natural = header + 8 + chips + content + 12
+        return min(maxHeight, max(openNotchMinHeight(closedNotchHeight: notchVM.closedNotchSize.height),
+                                  ceil(natural)))
+    }
+
+    /// 요약 줄, a little for the battery chips (they shrink further on their own), and the three
+    /// header buttons with their gaps.
+    private var openHeaderIdealWidth: CGFloat {
+        let chips: CGFloat = settings.headerBatteryDeviceIDs.isEmpty && tetherMonitor.activePlaceName == nil ? 0 : 70
+        return overviewWidth + 10 + chips + 3 * (24 + 10)
+    }
+
+    /// The tab chips side by side: icon chips, the selected one with its name.
+    private func modeSwitcherIdealWidth(selected: NotchMode) -> CGFloat {
+        let modes = visibleModes
+        guard modes.count > 1 else { return 0 }
+        let label = ceil((selected.label as NSString).size(withAttributes: [
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold)
+        ]).width)
+        let dot: CGFloat = attentionCount > 0 && modes.contains(.ai) ? 15 : 0
+        return CGFloat(modes.count) * 38 + CGFloat(modes.count - 1) * 4 + 10 + label + dot
+    }
+
+    /// The Agents tab: its widest 세션 줄 inside its card. A question, a permission, bills or
+    /// todos wrap text and carry buttons, so with any of them up it takes the full width.
+    private var aiContentIdealWidth: CGFloat {
+        let claude = settings.showSourceClaudeCode
+        let codex = settings.showSourceCodex
+        let gemini = settings.showSourceGemini
+        if (codex && !codexManager.pendingInputRequests.isEmpty)
+            || (claude && settings.showPermissionIndicator && !claudeCodeManager.sessionsNeedingPermission.isEmpty)
+            || (claude && !claudeCodeManager.pendingInputRequests.isEmpty)
+            || (autoloop.isAvailable && !autoloop.cards.isEmpty)
+            || (claude && settings.showTodoList && !claudeCodeManager.state.todos.isEmpty)
+            || (gemini && settings.showTodoList && geminiManager.planSession != nil) {
+            return .infinity
+        }
+        // The card's 14pt padding each side and the scroll view's 1pt.
+        let card: CGFloat = 14 * 2 + 2
+        var widest = ClaudeSessionListView.idealRowWidth(manager: claudeCodeManager, codexManager: codexManager,
+                                                         claude: claude, codex: codex, gemini: gemini)
+        if autoloop.isAvailable {
+            // Seal, the tally line and its count.
+            let line = ceil((autoloop.summary.line as NSString).size(withAttributes: [
+                .font: NSFont.systemFont(ofSize: 11, weight: .medium)
+            ]).width)
+            widest = max(widest, 14 + 7 + line + 40)
+        }
+        return widest + card
+    }
+}

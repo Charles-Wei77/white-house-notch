@@ -1,13 +1,13 @@
 import AppKit
 
-/// `open ClangNotch.app --args --demo [--demo-scene claude|codex|both|ssh|tools|many|airpods|airpodslid|airpodslow|media|osd|lowbattery|tether|macbattery|idle] [--demo-levels FILE] [--demo-art <file>]`:
-/// the notch runs on made-up Claude Code and Codex sessions (or, for `tools`, made-up clipboard,
+/// `open ClangNotch.app --args --demo [--demo-scene claude|codex|both|trio|brief|ssh|tools|many|airpods|airpodslid|airpodslow|media|osd|lowbattery|tether|macbattery|idle] [--demo-levels FILE] [--demo-art <file>]`:
+/// the notch runs on made-up Claude Code, Codex and Antigravity sessions (or, for `tools`, made-up clipboard,
 /// volume, battery, Sidecar and display data) for screen recordings. Nothing real is read, so no
 /// project name, path, device, copied text or account balance from this Mac can end up in a video.
 enum DemoMode {
     static let isActive = CommandLine.arguments.contains("--demo")
 
-    enum Scene: String { case claude, codex, both, ssh, tools, many, airpods, airpodslid, airpodslow, media, osd, lowbattery, tether, macbattery, idle }
+    enum Scene: String { case claude, codex, both, trio, brief, ssh, tools, many, airpods, airpodslid, airpodslow, media, osd, lowbattery, tether, macbattery, idle }
 
     /// Every scene's clock starts this long after launch, once the startup glow (3 s and a 0.3 s
     /// fade) is gone: started at launch, the first dropdown came down inside the glow and the two
@@ -50,6 +50,11 @@ enum DemoMode {
 /// both: one Claude session from 2s, one Codex session from 9s; the Claude question is up
 /// from 17s, the Codex one from 24s; they finish at 31s and 36s. A Claude question can be
 /// answered by picking an option in the notch. The last seconds are quiet, for a final look.
+/// trio: Antigravity from 2s, Claude from 10s, Codex from 18s; Claude finishes at 30s,
+/// Antigravity at 38s, Codex at 46s, so every pair of wings and all three show.
+/// brief: the President's Daily Brief of a made-up studio (`DemoBrief`; `--white-house` opens the
+/// window on it). Claude, Codex and Antigravity work the whole round, a plan and a notice wait
+/// on the desk, and a question arrives at 10s: the notch's 待签法案 comes down for it.
 /// many: Claude sessions join one every 3s from 2s (up to 5), then Codex ones from 17s
 /// (up to 3), so the wing's 아이콘 지그재그 grows; all finish around 40–45s.
 @MainActor
@@ -63,6 +68,8 @@ final class DemoDriver {
     private var answered: Set<String> = []
     /// Next-step boxes answered from the 다음 단계 드롭다운 this loop.
     private var answeredNextSteps: Set<String> = []
+    /// brief: its question has arrived. Once a launch: signed, it doesn't come back.
+    private var askDelivered = false
     private init() {}
 
     /// A pick in the 질문 드롭다운 (`PermissionRequestCenter.answerQuestion`) ends the question.
@@ -77,6 +84,19 @@ final class DemoDriver {
 
     func start() {
         guard task == nil else { return }
+        // The brief's desk and night are there from the launch, whenever its window opens.
+        if DemoMode.scene == .brief {
+            DemoBrief.open()
+            // Its sessions read before the window opens, as at a real launch.
+            PresidentsBriefModel.preloadLedger()
+            // `--white-house`: the window, a second into the scene.
+            if CommandLine.arguments.contains("--white-house") {
+                Task {
+                    try? await Task.sleep(for: .seconds(DemoMode.startDelay + 1))
+                    PresidentsBriefWindowController.shared.show()
+                }
+            }
+        }
         task = Task { [weak self] in
             try? await Task.sleep(for: .seconds(DemoMode.startDelay))
             guard !Task.isCancelled else { return }
@@ -114,7 +134,7 @@ final class DemoDriver {
             TWorldSession.shared.demoApply(TWorldBalance(totalKB: 40 * 1_048_576,
                                                          usedKB: 13.62 * 1_048_576, remainingKB: 26.38 * 1_048_576,
                                                          fetchedAt: now.addingTimeInterval(-4 * 60)))
-            TetherPlaceMonitor.shared.demoTether(place: L("집", "Home"))
+            TetherPlaceMonitor.shared.demoTether(place: L("집", "Home", "主页"))
             return
         }
         // macbattery: an idle notch; this Mac's card drops every 12 s, at 20% then 10%.
@@ -261,7 +281,12 @@ final class DemoDriver {
             answered = []
             answeredNextSteps = []
             while Date().timeIntervalSince(began) < Self.loopLength, !Task.isCancelled {
-                render(scripts, at: Date().timeIntervalSince(began), loop: loop, began: began, completed: &completed)
+                let t = Date().timeIntervalSince(began)
+                if DemoMode.scene == .brief, !askDelivered, t >= DemoBrief.askArrives {
+                    askDelivered = true
+                    DemoBrief.deliverAsk()
+                }
+                render(scripts, at: t, loop: loop, began: began, completed: &completed)
                 try? await Task.sleep(for: .milliseconds(250))
             }
             loop += 1
@@ -273,6 +298,7 @@ final class DemoDriver {
     private enum Agent {
         case claude(ClaudeEntrypoint)
         case codex
+        case gemini
     }
 
     private struct Step {
@@ -318,8 +344,10 @@ final class DemoDriver {
         /// When the box is up, unless a button is picked in the notch first.
         var offers: ClosedRange<TimeInterval> = 30.5...46
         var id: String {
-            if case .codex = agent { return "demo-\(name)" }
-            return "Claude:/Users/demo/Projects/\(name)"
+            switch agent {
+            case .claude: return "Claude:/Users/demo/Projects/\(name)"
+            case .codex, .gemini: return "demo-\(name)"
+            }
         }
         var path: String { "/Users/demo/Projects/\(name)" }
     }
@@ -437,6 +465,37 @@ final class DemoDriver {
             ])
             codex.asks = 24...30
             return [claude, codex]
+        case .brief:
+            // At work from the first second to past the round's end, so the cabinet's 在办 hold
+            // still under a recording and no 완료 드롭다운 comes down over the brief.
+            var claude = orbit
+            var codex = atlas
+            let gemini = Script(name: "quill-docs", agent: .gemini, prompt: "起草 2.4.0 的发布说明", answer: "", start: 0, end: 60, steps: [
+                Step(after: 2, tool: "view_file", argument: "notes/2.4.0.md"),
+                Step(after: 12, tool: "run_command", argument: "make outline"),
+                Step(after: 26, tool: "grep_search", argument: "breaking"),
+                Step(after: 40, tool: "view_file", argument: "CHANGELOG.md"),
+            ])
+            claude = Script(name: claude.name, agent: claude.agent, prompt: "给订单接口加上分地区税费", answer: "",
+                            start: 0, end: 60, steps: claude.steps + [Step(after: 34, tool: "Read", argument: "src/billing/regions.ts"),
+                                                                      Step(after: 46, tool: "Bash", argument: "pnpm test billing")])
+            codex = Script(name: codex.name, agent: .codex, prompt: "给 MCP 服务加上传失败重试", answer: "",
+                           start: 0, end: 60, steps: codex.steps + [Step(after: 31, tool: "apply_patch", argument: "src/backoff.rs"),
+                                                                    Step(after: 44, tool: "exec", argument: "cargo clippy")])
+            return [claude, codex, gemini]
+        case .trio:
+            let gemini = Script(name: "quill-docs", agent: .gemini, prompt: "Outline the launch notes",
+                                answer: "The launch notes outline is ready.", start: 2, end: 38, steps: [
+                                    Step(after: 2, tool: "view_file", argument: "notes/launch.md"),
+                                    Step(after: 10, tool: "run_command", argument: "make outline"),
+                                    Step(after: 30, tool: "grep_search", argument: "launch"),
+                                ])
+            var claude = orbit
+            (claude.start, claude.end) = (10, 30)
+            var codex = atlas
+            (codex.start, codex.end) = (18, 46)
+            codex.question = nil
+            return [gemini, claude, codex]
         }
     }
 
@@ -450,6 +509,8 @@ final class DemoDriver {
         var claudeStates: [String: ClaudeCodeState] = [:]
         var codexSessions: [CodexSession] = []
         var codexStates: [String: CodexState] = [:]
+        var geminiSessions: [GeminiSession] = []
+        var geminiStates: [String: GeminiState] = [:]
         var codexProgress: TimeInterval = 0
 
         for script in scripts {
@@ -494,7 +555,7 @@ final class DemoDriver {
                     state.isThinking = state.activeTools.isEmpty && !asking
                 }
                 if asking, let question = script.question {
-                    state.pendingInputRequests = [ClaudeInputRequest(id: "demo-\(loop)-\(script.name)-question", input: [
+                    state.inputRequests = [ClaudeInputRequest(id: "demo-\(loop)-\(script.name)-question", input: [
                         "questions": [[
                             "header": question.header,
                             "question": question.text,
@@ -507,7 +568,7 @@ final class DemoDriver {
                        "recap": next.recap, "ask": next.ask,
                        "actions": next.actions.map { ["label": $0.0, "message": $0.1] },
                    ]) {
-                    state.pendingInputRequests.append(box)
+                    state.inputRequests.append(box)
                 }
                 claudeSessions.append(session)
                 claudeStates[session.id] = state
@@ -544,7 +605,7 @@ final class DemoDriver {
                 }
                 if asking, let question = script.question {
                     // An app question (async), the kind the notch can answer with 실험 기능 on.
-                    state.pendingInputRequest = CodexInputRequest(id: "demo-\(loop)-\(script.name)-question", questions: [
+                    state.inputRequest = CodexInputRequest(id: "demo-\(loop)-\(script.name)-question", questions: [
                         AgentInputQuestion(header: question.header, question: question.text,
                                            options: question.options.map { AgentInputOption(label: $0.0, description: $0.1) }),
                     ], isAsync: true)
@@ -556,9 +617,35 @@ final class DemoDriver {
                     CodexManager.shared.demoComplete(CompletedTurn(sessionId: session.id, answer: script.answer,
                                                                    elapsed: script.end - script.start))
                 }
+
+            case .gemini:
+                let session = GeminiSession(id: script.id, host: .app, cwd: script.path,
+                                            transcript: URL(fileURLWithPath: "/dev/null"), timestamp: time(0),
+                                            title: script.prompt)
+                var state = GeminiState()
+                state.model = "gemini-4-neon-high"
+                state.lastUpdateTime = now
+                state.lastUserPrompt = script.prompt
+                func tool(_ index: Int, _ step: Step, _ begin: TimeInterval) -> GeminiToolExecution {
+                    GeminiToolExecution(id: "demo-\(loop)-\(script.name)-\(index)", name: step.tool,
+                                        argument: step.argument, startTime: time(begin))
+                }
+                state.recentTools = finished.map { var done = tool($0.0, $0.1, $0.2); done.endTime = time($0.3); return done }
+                if working {
+                    state.activeTool = active.map { tool($0.0, $0.1, $0.2) }
+                    state.isTurnInProgress = true
+                    state.turnStartTime = time(script.start)
+                }
+                geminiSessions.append(session)
+                geminiStates[session.id] = state
+                if t >= script.end, completed.insert(script.id).inserted {
+                    GeminiManager.shared.demoComplete(CompletedTurn(sessionId: session.id, answer: script.answer,
+                                                                    elapsed: script.end - script.start))
+                }
             }
         }
 
+        GeminiManager.shared.demoApply(sessions: geminiSessions, states: geminiStates)
         ClaudeCodeManager.shared.demoApply(sessions: claudeSessions, states: claudeStates)
         // Questions and next-step boxes alike can be answered in the notch, as with 실험 기능 on.
         PermissionRequestCenter.shared.demoSetAnswerable(
@@ -613,7 +700,7 @@ final class DemoDriver {
             ClipboardItem(text: "npm run build && npm run preview", copiedAt: now.addingTimeInterval(-3 * 3600), isPinned: true),
             ClipboardItem(text: "git checkout -b feat/billing-tax", copiedAt: now.addingTimeInterval(-40)),
             // An image and a file, under the two rows the recordings click (their place is fixed).
-            ClipboardItem(text: L("이미지 1200×800", "Image 1200×800"), copiedAt: now.addingTimeInterval(-3 * 60),
+            ClipboardItem(text: L("이미지 1200×800", "Image 1200×800", "图片 1200×800"), copiedAt: now.addingTimeInterval(-3 * 60),
                           kind: .image(file: URL(fileURLWithPath: "/dev/null"), type: .png, thumbnail: Self.demoArtwork(hue: 0.57))),
             ClipboardItem(text: "invoice-2026-11.pdf", copiedAt: now.addingTimeInterval(-5 * 60),
                           kind: .files([URL(fileURLWithPath: "/Users/demo/Documents/invoice-2026-11.pdf")])),

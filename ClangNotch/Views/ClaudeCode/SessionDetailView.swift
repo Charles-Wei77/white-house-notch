@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The session a 세션 줄 opened in the 세션 화면.
 struct SessionDetailTarget: Equatable {
-    let agent: PermissionRequestItem.Agent
+    let agent: AgentKind
     let sessionId: String
 }
 
@@ -22,19 +22,25 @@ struct SessionDetailView: View {
     let target: SessionDetailTarget
     @ObservedObject var manager: ClaudeCodeManager
     @ObservedObject var codexManager: CodexManager
+    @ObservedObject private var geminiManager = GeminiManager.shared
     let onBack: () -> Void
-    var openTitle = L("터미널 열기", "Open terminal")
+    var openTitle = L("터미널 열기", "Open terminal", "打开终端")
     let onOpenTerminal: () -> Void
     @State private var pickedStepID: String?
 
     private var accent: Color {
-        target.agent == .codex ? Color(red: 0.2, green: 0.5, blue: 1.0) : Color(red: 0.9, green: 0.4, blue: 0.1)
+        switch target.agent {
+        case .claude: Color(red: 0.9, green: 0.4, blue: 0.1)
+        case .codex: Color(red: 0.2, green: 0.5, blue: 1.0)
+        case .gemini: NotchPalette.antigravity
+        }
     }
 
     private var cwd: String {
         switch target.agent {
         case .claude: manager.sessionStates[target.sessionId]?.cwd ?? ""
         case .codex: codexManager.availableSessions.first { $0.id == target.sessionId }?.cwd ?? ""
+        case .gemini: geminiManager.availableSessions.first { $0.id == target.sessionId }?.cwd ?? ""
         }
     }
 
@@ -42,6 +48,7 @@ struct SessionDetailView: View {
         switch target.agent {
         case .claude: manager.sessionStates[target.sessionId]?.isActive == true
         case .codex: codexManager.sessionStates[target.sessionId]?.isActive == true
+        case .gemini: geminiManager.sessionStates[target.sessionId]?.isActive == true
         }
     }
 
@@ -60,7 +67,53 @@ struct SessionDetailView: View {
                 SessionStep(id: $0.id, name: $0.change != nil ? "apply_patch" : $0.toolName, argument: $0.argument,
                             isRunning: $0.isRunning, failed: ($0.exitCode ?? 0) != 0, change: $0.change)
             }
+        case .gemini:
+            guard let state = geminiManager.sessionStates[target.sessionId] else { return [] }
+            let tools = (state.recentTools.reversed() + state.activeTools).map {
+                SessionStep(id: $0.id, name: $0.displayName, argument: $0.argument,
+                            isRunning: $0.isRunning, failed: $0.failed, change: nil)
+            }
+            // Its background tasks go last: they are what still runs.
+            return tools + state.backgroundShells.map {
+                SessionStep(id: $0.id, name: L("백그라운드 작업", "Background task", "后台任务"), argument: $0.title,
+                            isRunning: true, failed: false, change: nil)
+            }
         }
+    }
+
+    /// The 完成 row's id in the step list, and its pick.
+    private static let doneID = "done"
+
+    /// The session's name as its app shows it; the folder then moves to the line under it.
+    private var sessionTitle: String? {
+        let title: String? = switch target.agent {
+        case .claude: manager.sessionStates[target.sessionId]?.title
+        case .codex: codexManager.threadNames[target.sessionId]
+        case .gemini: geminiManager.availableSessions.first { $0.id == target.sessionId }?.title
+        }
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return nil }
+        return title
+    }
+
+    /// The finished turn's final answer, for the 完成 row: Codex's `task_complete` message, or
+    /// Claude's closing text (the last message, when it is the assistant's).
+    private var finalAnswer: String? {
+        guard !isActive else { return nil }
+        let answer: String? = switch target.agent {
+        case .claude: manager.sessionStates[target.sessionId]?.recentMessages.last
+            .flatMap { $0.role == .assistant ? $0.text : nil }
+        case .codex: codexManager.sessionStates[target.sessionId]?.lastAgentMessage
+        case .gemini: geminiManager.sessionStates[target.sessionId]?.lastAnswer
+        }
+        guard let answer = answer?.trimmingCharacters(in: .whitespacesAndNewlines), !answer.isEmpty else { return nil }
+        return answer
+    }
+
+    /// Whether the right pane shows the final answer: picked, or by default once the turn is done.
+    private var showsFinalAnswer: Bool {
+        guard finalAnswer != nil else { return false }
+        if let pickedStepID, pickedStepID != Self.doneID, steps.contains(where: { $0.id == pickedStepID }) { return false }
+        return true
     }
 
     /// The picked step, or the newest one that changed a file, or simply the newest.
@@ -88,7 +141,7 @@ struct SessionDetailView: View {
                     .frame(width: 190)
                 detailPane
             }
-            if let lastAnswer {
+            if !showsFinalAnswer, let lastAnswer {
                 Text(lastAnswer.split(whereSeparator: \.isNewline).first.map(String.init) ?? lastAnswer)
                     .font(.system(size: 11))
                     .foregroundColor(NotchPalette.ink.opacity(0.6))
@@ -108,28 +161,33 @@ struct SessionDetailView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help(L("세션 목록으로", "Back to sessions"))
+            .help(L("세션 목록으로", "Back to sessions", "返回会话列表"))
 
             Group {
-                if target.agent == .claude {
-                    Image("ClaudeIcon").resizable()
-                } else {
-                    Image("ChatGPTIcon").resizable().foregroundColor(NotchPalette.ink)
+                switch target.agent {
+                case .claude: Image("ClaudeIcon").resizable()
+                case .codex: Image("ChatGPTIcon").resizable().foregroundColor(NotchPalette.ink)
+                case .gemini: Image("GeminiIcon").resizable()
                 }
             }
             .frame(width: 14, height: 14)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(cwd.isEmpty ? L("알 수 없음", "Unknown") : URL(fileURLWithPath: cwd).lastPathComponent)
+                let folder = cwd.isEmpty ? L("알 수 없음", "Unknown", "未知") : URL(fileURLWithPath: cwd).lastPathComponent
+                let agentName = target.agent.name
+                Text(sessionTitle ?? folder)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(NotchPalette.ink)
                     .lineLimit(1)
-                Text(target.agent == .claude ? "Claude Code" : "Codex")
+                    .truncationMode(.tail)
+                Text(sessionTitle == nil ? agentName : "\(agentName) · \(folder)")
                     .font(.system(size: 10))
                     .foregroundColor(NotchPalette.ink.opacity(0.5))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
             if isActive {
-                Text(L("작업 중", "Working"))
+                Text(L("작업 중", "Working", "工作中"))
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(accent)
                     .padding(.horizontal, 7)
@@ -161,6 +219,9 @@ struct SessionDetailView: View {
             guard let usage = codexManager.sessionStates[target.sessionId]?.tokenUsage,
                   usage.contextTokens > 0 else { return nil }
             return (usage.contextTokens, usage.modelContextWindow)
+        case .gemini:
+            // Its transcript names no context window size.
+            return nil
         }
     }
 
@@ -169,7 +230,7 @@ struct SessionDetailView: View {
         let progress = limit > 0 ? min(1, Double(used) / Double(limit)) : 0
         let color: Color = progress > 0.9 ? .red : progress > 0.7 ? .orange : progress > 0.5 ? .yellow : .green
         return HStack(spacing: 8) {
-            Text("Context")
+            Text(L("Context", "Context", "上下文"))
                 .font(.system(size: 10, weight: .medium))
                 .foregroundColor(NotchPalette.ink.opacity(0.5))
             Capsule()
@@ -187,7 +248,7 @@ struct SessionDetailView: View {
                 HStack(spacing: 3) {
                     Image(systemName: "arrow.down.right.and.arrow.up.left")
                         .accessibilityHidden(true)
-                    Text(L("곧 압축될 수 있음", "May compact soon"))
+                    Text(L("곧 압축될 수 있음", "May compact soon", "可能很快压缩"))
                 }
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundColor(.orange)
@@ -210,37 +271,65 @@ struct SessionDetailView: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 2) {
                     let all = steps
-                    if all.isEmpty {
-                        Text(L("아직 기록된 도구가 없습니다.", "No tool calls yet."))
+                    let showsFinal = showsFinalAnswer
+                    if all.isEmpty, finalAnswer == nil {
+                        Text(L("아직 기록된 도구가 없습니다.", "No tool calls yet.", "还没有工具调用。"))
                             .font(.system(size: 11))
                             .foregroundColor(NotchPalette.ink.opacity(0.5))
                             .padding(8)
                     }
                     ForEach(Array(all.enumerated()), id: \.element.id) { index, step in
-                        stepRow(step, picked: step.id == shownStep?.id)
+                        stepRow(step, picked: !showsFinal && step.id == shownStep?.id)
                             .id(step.id)
                             .popIn(.rise, delay: Double(min(index, 8)) * 0.035)
                     }
-                    if !all.isEmpty, !isActive {
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 13))
-                                .foregroundColor(NotchPalette.ink.opacity(0.35))
-                            Text("Done")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(NotchPalette.ink.opacity(0.4))
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .id("done")
+                    if !isActive, !all.isEmpty || finalAnswer != nil {
+                        doneRow(picked: showsFinal)
+                            .id(Self.doneID)
                     }
                 }
             }
             .scrollIndicators(.never)
-            .onAppear { proxy.scrollTo(isActive ? steps.last?.id : "done", anchor: .bottom) }
+            .onAppear { proxy.scrollTo(isActive ? steps.last?.id : Self.doneID, anchor: .bottom) }
         }
         .padding(6)
         .background(NotchPalette.ink.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    /// The turn's end. With a final answer it is a step like the others: picking it shows the
+    /// answer on the right, and it is picked until another step is.
+    @ViewBuilder
+    private func doneRow(picked: Bool) -> some View {
+        let hasAnswer = finalAnswer != nil
+        let label = HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 13))
+                .foregroundColor(hasAnswer ? accent.opacity(0.85) : NotchPalette.ink.opacity(0.35))
+                .frame(width: 15, height: 15)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(L("Done", "Done", "完成"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(NotchPalette.ink.opacity(hasAnswer ? 0.85 : 0.4))
+                if hasAnswer {
+                    Text(L("최종 답변", "Final reply", "最终回复"))
+                        .font(.system(size: 10))
+                        .foregroundColor(NotchPalette.ink.opacity(0.45))
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(picked ? accent.opacity(0.14) : Color.clear))
+        .contentShape(Rectangle())
+        if hasAnswer {
+            Button { pickedStepID = Self.doneID } label: { label }
+                .buttonStyle(.plain)
+        } else {
+            label
+        }
     }
 
     private func stepRow(_ step: SessionStep, picked: Bool) -> some View {
@@ -286,7 +375,27 @@ struct SessionDetailView: View {
     @ViewBuilder
     private var detailPane: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let step = shownStep, let change = step.change {
+            if showsFinalAnswer, let answer = finalAnswer {
+                HStack(spacing: 6) {
+                    Image(systemName: "text.bubble")
+                        .font(.system(size: 10))
+                        .foregroundColor(accent)
+                    Text(L("최종 답변", "Final reply", "最终回复"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(NotchPalette.ink)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                ScrollView(.vertical) {
+                    ReleaseNotesText(notes: answer)
+                        .font(.system(size: 12))
+                        .foregroundStyle(NotchPalette.ink.opacity(0.9))
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 8)
+                }
+                .scrollIndicators(.visible)
+            } else if let step = shownStep, let change = step.change {
                 HStack(spacing: 6) {
                     Image(systemName: "doc.text")
                         .font(.system(size: 10))
@@ -328,7 +437,7 @@ struct SessionDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(NotchPalette.ink.opacity(0.06)))
-        .id(shownStep?.id)
+        .id(showsFinalAnswer ? Self.doneID : shownStep?.id)
         .popIn(delay: 0.07)
     }
 

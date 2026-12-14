@@ -1,6 +1,7 @@
 #!/bin/bash
 # Mechanical checks for mistakes that kept coming back. Each message says what to write instead.
-#   tools/check.sh           lines added in the staged diff (the pre-commit hook runs this)
+#   tools/check.sh           lines added in the staged diff (the commit hook runs this, through
+#                            .pre-commit-config.yaml), and whether the staged code was verified
 #   tools/check.sh --all     the whole tree
 # Errors stop the commit; warnings only print.
 set -uo pipefail
@@ -59,5 +60,29 @@ report warning 'notchVM.fold(): a dropdown that ends goes through restorePeek() 
 # A line marked allow-print is one that must print: debugLog itself, or a script embedded in a string.
 report warning 'print(: app logging goes through debugLog() so release builds stay quiet. A print that must stay (debugLog itself, a script in a string) gets an allow-print comment on its line.' \
     "$(lines "ClangNotch" '^[[:space:]]*print\(' | grep -v 'allow-print')"
+
+# Code that goes in without tools/verify.sh having passed on it: each passing run leaves the
+# whole tree it ran on in ~/.local/state/verify/<id>/tree.txt (mode, content hash and path of
+# every file but the documents), and what is staged has to be one of those trees, whole: files
+# that each passed are not a tree that passed when some of what they were verified with stays
+# behind. Only said, not stopped, until the warning has shown it is not wrong about this.
+if [ "${1:-}" != "--all" ] && [ -z "${VERIFY_RUN:-}" ] && ! git diff --cached --quiet -- . ':(exclude)*.md'; then
+    staged=$(git -c core.quotepath=false ls-files -s -- . ':(exclude)*.md')
+    latest=""
+    verified=no
+    for run in $(ls -d "$HOME"/.local/state/verify/*/ 2>/dev/null | sort -r); do
+        [ "$(cat "$run/result" 2>/dev/null)" = passed ] && [ "$(cat "$run/repo" 2>/dev/null)" = "$PWD" ] && [ -f "$run/tree.txt" ] || continue
+        [ -n "$latest" ] || latest=$run
+        if [ "$staged" = "$(cat "$run/tree.txt")" ]; then verified=yes; break; fi
+    done
+    if [ "$verified" = no ]; then
+        if [ -n "$latest" ]; then
+            differs=$(diff <(printf '%s\n' "$staged") "$latest/tree.txt" | sed -n 's/^[<>] [^\t]*\t//p' | sort -u || true)
+        else
+            differs=$(git -c core.quotepath=false diff --cached --name-only -- . ':(exclude)*.md')
+        fi
+        report warning 'Not verified: the code as staged is not a tree tools/verify.sh has passed on. It verifies the working tree as a whole, so stage all of what it ran on, or run it again (about two minutes, in the background) and look at its screenshots. These differ from the last tree that passed:' "$differs"
+    fi
+fi
 
 exit $((errors > 0))

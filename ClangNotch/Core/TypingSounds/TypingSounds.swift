@@ -308,7 +308,7 @@ final class TypingSoundOutput {
     private static let idle: UInt64 = 120_000_000_000
 
     private let mixer: TypingSoundMixer
-    private let queue = DispatchQueue(label: "com.clangerror.ClangNotch.typing-sounds")
+    private let queue = DispatchQueue(label: "com.charles.whitehousenotch.typing-sounds")
     /// When a sound was last started, and whether the unit is up or on its way up.
     private let touched = OSAllocatedUnfairLock(initialState: (last: UInt64(0), up: false))
     // Both on `queue`.

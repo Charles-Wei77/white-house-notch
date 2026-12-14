@@ -21,7 +21,7 @@ struct NotchTabOrderView: View {
                         .foregroundStyle(on ? .primary : .secondary)
                     Spacer()
                     if !on {
-                        Text(L("기능 꺼짐", "Feature off"))
+                        Text(L("기능 꺼짐", "Feature off", "功能已关闭"))
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
                     }

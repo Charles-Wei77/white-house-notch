@@ -9,16 +9,16 @@ enum PermissionRisk: CaseIterable, Equatable {
     /// What the dropdown says, in words a non-programmer follows.
     var reason: String {
         switch self {
-        case .runsDownload: L("인터넷에서 받은 스크립트를 바로 실행합니다", "Runs a script straight from the internet")
-        case .runsEncoded: L("알아볼 수 없게 감춘 명령을 디코드하여 실행합니다", "Decodes a hidden command and runs it")
-        case .admin: L("관리자 권한으로 실행합니다", "Runs with administrator rights")
-        case .secrets: L("SSH 키나 비밀번호 같은 비밀 정보에 접근합니다", "Touches secrets such as SSH keys or passwords")
-        case .wipes: L("홈 폴더나 디스크 전체를 지웁니다", "Deletes the home folder or the whole disk")
-        case .loginConfig: L("로그인할 때마다 실행되는 설정을 바꿉니다", "Changes what runs every time you log in")
+        case .runsDownload: L("인터넷에서 받은 스크립트를 바로 실행합니다", "Runs a script straight from the internet", "直接运行网上下载的脚本")
+        case .runsEncoded: L("알아볼 수 없게 감춘 명령을 디코드하여 실행합니다", "Decodes a hidden command and runs it", "解码隐藏的命令并运行")
+        case .admin: L("관리자 권한으로 실행합니다", "Runs with administrator rights", "以管理员权限运行")
+        case .secrets: L("SSH 키나 비밀번호 같은 비밀 정보에 접근합니다", "Touches secrets such as SSH keys or passwords", "会碰到 SSH 密钥、密码等机密")
+        case .wipes: L("홈 폴더나 디스크 전체를 지웁니다", "Deletes the home folder or the whole disk", "删除用户目录或整块磁盘")
+        case .loginConfig: L("로그인할 때마다 실행되는 설정을 바꿉니다", "Changes what runs every time you log in", "修改每次登录时自动运行的内容")
         }
     }
 
-    private static let shell = #"(sudo\s+)?(ba|z|da|k|fi)?sh\b|python3?\b|perl\b|ruby\b|node\b"#
+    private static let shell = #"(sudo\s+)?((ba|z|da|k|fi)?sh|python3?|perl|ruby|node)\b"#
     private static let loginFiles = #"\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|bash_login|profile)\b|Library/LaunchAgents|Library/LaunchDaemons"#
 
     private var patterns: [String] {

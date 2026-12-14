@@ -23,15 +23,15 @@ enum SidecarError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unavailable: return L("이 macOS에서 Sidecar 상태를 읽을 수 없습니다.", "Can't read Sidecar status on this macOS.")
-        case .deviceDisappeared: return L("iPad를 더 이상 찾을 수 없습니다. 전원과 Wi-Fi를 확인해 주세요.", "The iPad can no longer be found. Check its power and Wi-Fi.")
+        case .unavailable: return L("이 macOS에서 Sidecar 상태를 읽을 수 없습니다.", "Can't read Sidecar status on this macOS.", "这个 macOS 版本读不到 Sidecar 状态。")
+        case .deviceDisappeared: return L("iPad를 더 이상 찾을 수 없습니다. 전원과 Wi-Fi를 확인해 주세요.", "The iPad can no longer be found. Check its power and Wi-Fi.", "找不到这台 iPad 了。请检查电源和 Wi-Fi。")
         }
     }
 }
 
 /// Serial worker owns discovery, requests and raw objects. Never dispatch_sync from the UI.
 final class SidecarClient: SidecarClientProtocol, @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.clangerror.ClangNotch.sidecar", qos: .utility)
+    private let queue = DispatchQueue(label: "com.charles.whitehousenotch.sidecar", qos: .utility)
     private var frameworkLoaded = false
 
     func fetchDevices(completion: @escaping (Result<[SidecarDeviceInfo], Error>) -> Void) {

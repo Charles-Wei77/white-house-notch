@@ -7,6 +7,7 @@ final class HookHTTPServer {
         case claudeHook
         case permissionHook
         case nextStepHook
+        case geminiHook
         case other
     }
 
@@ -66,6 +67,9 @@ final class HookHTTPServer {
         if path.hasSuffix("/next-step-hook") {
             return .nextStepHook
         }
+        if path.hasSuffix("/gemini-hook") {
+            return .geminiHook
+        }
         return .other
     }
 
@@ -73,7 +77,7 @@ final class HookHTTPServer {
     var onError: ((String) -> Void)?
 
     private var listener: NWListener?
-    private let queue = DispatchQueue(label: "com.clangerror.ClangNotch.hook.server", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.charles.whitehousenotch.hook.server", qos: .userInitiated)
     private var activeHandlers: [ObjectIdentifier: HTTPConnectionHandler] = [:]
 
     func start(port: UInt16) throws {
@@ -246,14 +250,22 @@ final class HookReply: @unchecked Sendable {
         self.deliver = deliver
     }
 
-    func send(_ body: Data?) {
+    var isOpen: Bool {
         lock.lock()
-        guard !isDone else { lock.unlock(); return }
+        defer { lock.unlock() }
+        return !isDone
+    }
+
+    @discardableResult
+    func send(_ body: Data?) -> Bool {
+        lock.lock()
+        guard !isDone else { lock.unlock(); return false }
         isDone = true
         // The handler captures this reply; dropping it breaks the cycle once answered.
         onClose = nil
         lock.unlock()
         deliver(body)
+        return true
     }
 
     /// Runs `handler` once if the hook disconnects before an answer, even if it already has.

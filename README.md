@@ -1,155 +1,111 @@
 <p align="center">
-  <img src="icon.png" width="128" alt="ClangNotch icon">
+  <img src="icon.png" width="128" alt="白宫刘海图标">
 </p>
 
-<h1 align="center">ClangNotch</h1>
+<h1 align="center">白宫刘海</h1>
 
 <p align="center">
-  English · <a href="README.ko.md">한국어</a>
-</p>
-
-<p align="center">
-  Watch Claude Code and Codex work, right in your Mac's notch.
+  中文 · <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
-  <img src="assets/demo-both.webp" width="100%" alt="Claude Code and Codex working together: answering a question from the notch, then done">
+  Claude Code、Codex 和 Antigravity 在刘海里办事，要你拿主意的时候，递上来一张待签的法案。
 </p>
 
 <p align="center">
-  <img src="assets/demo-claude.webp" width="49%" alt="Claude Code working → question → done">
-  <img src="assets/demo-codex.webp" width="49%" alt="Codex working → question → done">
+  <img src="assets/whitehouse-bill.png" width="100%" alt="一张待签法案从刘海落下，上面有「签署」按钮">
 </p>
 
 ---
 
-ClangNotch sits in the notch and shows what your coding agents are doing: which tool is running, whether a reply has finished, and whether one is waiting on you. It reads the session files Claude Code and Codex already write, so there's nothing to set up.
+白宫刘海是 [ClangNotch](https://github.com/Clang-error/clangnotch) 的一个分支，从它的 1.5.0 beta 1 分出来。ClangNotch 让你在 Mac 的刘海里看到编程智能体正在做什么；这个分支在它上面加了一层「白宫」：你是总统，各个会话按部门归进内阁，等你决定的事都叫法案，早上起来有一份《总统每日简报》。
 
+ClangNotch 那个版本的功能都在：剪贴板、分应用音量、电量、测速、媒体和耳机下拉条、音量亮度条。它们的说明见[上游当时的 README](https://github.com/Clang-error/clangnotch/blob/e6c0f33468e1c124f404eded3c9dffabe1851d74/README.md#features)。上游之后新增的功能，这个分支还没有合进来。
 
-## Install
+## 刘海里多了什么
 
-Download `ClangNotch.dmg` from [Releases](../../releases) and drag it into your Applications folder.
+- **三家智能体。** 除了 Claude Code 和 Codex，也跟 Antigravity 的会话。
+- **待签法案。** 会话问了问题、要一个权限、做完后给出「下一步」，都会从刘海落下来，在刘海里就能答。
+- **签署、批示、撤案、暂缓。** 点选项是签署，写一句话是批示；不想理会就撤案（6 秒内可以撤销），暂时不看就暂缓。
+- **以后都这样。** 签完一张法案可以记下这次的决定，下次同一件事不再来问。这一条和下面的计划都要配合 [agent-autoloop](https://github.com/KKKKhazix/agent-autoloop) 使用，没装它时其余功能照常。
+- **计划先过目。** agent-autoloop 的任务可以先交一份计划，批准后才动手。
 
-The app is notarized by Apple, so it opens without a warning. From then on it downloads new versions itself and installs one when you click **Restart to Update** (Settings -> About). Settings -> About also offers the newest beta (**Get Beta**), and a copy that is a beta gets newer betas the same way.
+## 总统每日简报
 
-Requires macOS 14.2 or later. On a Mac without a notch, it appears in the same shape at the top of the screen.
-
-## Features
-
-**Agents**
-
-- Live status for Claude Code (CLI, desktop app, VS Code) and Codex (CLI, desktop app), read from `~/.claude/projects` and `~/.codex/sessions`
-- The closed notch shows the tool that's running, then Done with a checkmark when a turn ends
-- When a turn ends, the first line of the reply and how long it took drop down, with Open terminal / Open app to jump to the terminal tab or app the session runs in
-- Answer permission requests and `AskUserQuestion` questions from the notch. Codex questions show in the notch and are answered in Codex
-- A session waiting on you is announced again every 3, 5 or 10 minutes. The done and waiting sounds stay quiet while the screen is locked
-- Sessions grouped by folder. Click one for its session view with each step and the file changes, and jump from there to its terminal or app
-- Quiet sessions stay listed for a time you set (five minutes by default). Pin a session from its right-click menu and it stays
-- Subagents Claude starts show under their session. Codex sessions go by their thread names from the Codex app
-- A context bar at the top of the session view, with a note when the session is about to compact
-- 5-hour and weekly usage for Claude and Codex
-- Claude Code sessions running on an SSH host: hooks over a reverse tunnel on Linux and macOS, the transcripts read on Windows
-- Codex sessions running on an SSH host: Linux, macOS or Windows (reads the host's session logs, installs nothing there)
+展开刘海，点顶上那枚写着「白宫」的金色徽章，或者从菜单栏图标打开。
 
 <p align="center">
-  <img src="assets/demo-ssh.webp" width="80%" alt="A Claude Code session on an SSH host next to a local one: its question answered from the notch, then done">
+  <img src="assets/whitehouse-brief.png" width="100%" alt="总统每日简报的报头和「夜里处理的事项」">
 </p>
 
-**Tools**
-
-Each one is a tab in the open notch, and each can be turned off in Settings.
+- **夜里处理的事项。** 你离开电脑的那一夜里，每个会话、每张卡片、每个定时任务做了什么，一条一条列出来，看过的点「已阅」。出错的和等你签字的标红。
+- **待签法案。** 所有等你决定的事，按新旧排好，在这一页就能签。
+- **战情室。** 定时任务没按时跑、跑完没留下东西、自动任务失败，都在这里报警。
+- **内阁。** 最近三天的会话按部门归档：财政部、劳工部、教育部、商务部、国家情报总监、科技政策办公室、新闻秘书、国家档案馆，归不进去的在白宫办公厅。每个部门有几件在办、几件待签一眼看得到。
+- **例行公事。** Claude 桌面应用里的定时任务和 agent-autoloop 的规则，各自上次什么时候办结、下次什么时候跑。任务写出来的笔记可以直接在阅读室里读。
 
 <p align="center">
-  <img src="assets/demo-tools.webp" width="80%" alt="A copy drops Copied out of the notch, then the Clipboard, per-app volume, batteries, speed test, Sidecar and display arrangement, and key test tabs">
+  <img src="assets/whitehouse-cabinet.png" width="100%" alt="内阁：会话按部门归档">
 </p>
 
-- Clipboard history: text, images and files (a file is kept by its location, images until the app quits). Items you reuse can be pinned. A copy in another app drops a small "Copied" out of the notch
-- Per-app volume
-- iPad Sidecar controls
-- Quick access to multi-display arrangement
-- Battery for your Mac, Bluetooth devices (third-party headsets and keyboards too), iPhone and iPad. Right-click a device to show it in the header or rank it for the closed notch
-- A ranked device below 20% (and not charging) shows in the closed notch's wings: the device on the left, its battery on the right. Each one can be turned off
-- Speed test (Cloudflare's servers) and network info
-- Tethering: while the Mac is on your iPhone's Personal Hotspot at a saved place (home, office), the notch suggests switching to Wi-Fi. Any carrier
-- SKT (Korea) subscribers only, off by default: how much of the data your plan lets you share (통합공유 데이터) is left, read from your T world account and shown while you tether
-- Keyboard lock and key test
+## 告诉简报你的工作
 
-<p align="center">
-  <img src="assets/demo-lowbattery.webp" width="49%" alt="An iPhone at 12% in the closed notch's wings, then the Battery tab">
-  <img src="assets/demo-tether.webp" width="49%" alt="Tethering at home: the notch says so, then SKT shared data in the Speed tab">
-</p>
+会话归到哪个部门，看它的文件夹名和标题里有没有那个部门的关键词。默认的关键词是通用的（「财务」「招聘」「课程」「客户」「调研」「插件」「网站」「笔记」这一类）。想按自己的项目来分，在 `~/Library/Application Support/com.charles.whitehousenotch/brief.json` 里写：
 
-In the open notch, ⌘1–⌘7 switch tabs.
-
-Once enabled, the volume and brightness keys show ClangNotch's own slider instead of the system one.
-
-- The volume keys also turn down outputs macOS can't, such as HDMI and DisplayPort monitor speakers. Apps whose screen share would pick up the sound can be left out
-- If MonitorControl, Lunar or BetterDisplay sets your external display's brightness, the brightness keys can be passed through to it
-
-<p align="center">
-  <img src="assets/demo-osd.webp" width="60%" alt="Volume and brightness sliders under the notch">
-</p>
-
-When music or a video plays, the closed notch shows its artwork on the left and bars that move with the sound on the right. A player dropdown comes down when a track starts, with a scrubber, previous, play and next, and the output picker. Pin it and it stays, wherever you drag it.
-
-<p align="center">
-  <img src="assets/demo-media.webp" width="80%" alt="The media dropdown coming down from the notch, artwork and sound bars in the closed notch, then the dropdown pinned and dragged">
-</p>
-
-Connect AirPods or a Bluetooth headset and a dropdown comes down from the notch with its battery. AirPods show the moment the case opens, and it folds when the lid shuts. With one bud out of the case each bud gets its own battery, and with one bud in, only the bud you're wearing shows. AirPods Max show when you put them on and fold when you take them off.
-
-<p align="center">
-  <img src="assets/demo-airpods.webp" width="60%" alt="AirPods Pro: the case opens, one bud comes out, the lid shuts and the dropdown folds; then the AirPods Max dropdown">
-</p>
-
-When your Mac runs low, the same dropdown comes down at 20% and again at 10%, drawn as your Mac's model.
-
-<p align="center">
-  <img src="assets/demo-macbattery.webp" width="60%" alt="A MacBook Pro low battery dropdown coming down from the notch at 20%, then at 10%">
-</p>
-
-**Notch and settings**
-
-- The closed notch's wings step aside when you point at one: it fades into the menu bar and the click goes to the menu bar under it. A small tab under the notch says where to point to open it
-- Pick the display the notch shows on: the main display or another connected one
-- Notch colour: follow the wallpaper, auto, light or dark, a colour taken from a wallpaper photo, or an eyedropper
-- Reorder or hide tabs
-- How long to wait before opening, haptics on open and on finish, show over full-screen apps
-- Battery saver mode with less glow on battery
-- Menu bar icon (session count, keyboard lock, settings)
-- Settings search, and Check Now in Settings -> About
-- Light: about 2% of one CPU core while an agent works, under 1% when nothing runs (measured on an M5 Pro)
-
-<p align="center">
-  <img src="assets/demo-wings.webp" width="60%" alt="Pointing at a closed wing: it fades to show the menu bar icons under it, and a tab under the notch says where to point to open">
-</p>
-
-The app's interface follows your system language: Korean on a Korean system, English on any other. To pick one yourself, use **Settings -> General -> Display language**.
-
-## Permissions
-
-| Permission | Used for |
-|---|---|
-| Accessibility | Volume and brightness keys, keyboard lock, moving the system overlay |
-| Notifications | Low battery alerts |
-| Location | Reading the Wi-Fi name (macOS won't share it without location access) |
-| Audio capture | Per-app volume |
-| Automation (Terminal) | Going to a session's tab, only if the session runs in Terminal |
-
-Approving from the notch adds hooks to `~/.claude/settings.json` and `~/.codex/hooks.json`, and backs up the original files first. Codex only runs a new hook after you trust it once in `/hooks`.
-
-iPhone and iPad battery needs [libimobiledevice](https://libimobiledevice.org). The install button in the Battery tab runs `brew install libimobiledevice` in Terminal.
-
-## Build
-
-```bash
-git clone https://github.com/Clang-error/clangnotch.git
-cd clangnotch
-xcodebuild -project ClangNotch.xcodeproj -scheme ClangNotch -configuration Release build
+```json
+{
+  "departments": {
+    "treasury": ["ledger-reports", "对账"],
+    "press": ["quill-docs", "官网"]
+  },
+  "closedWorkspaces": ["old-client-site"],
+  "routineTitles": { "每周一 9 点 · 财务周报": "weekly-finance-report" },
+  "shelves": [
+    { "taskId": "weekly-finance-report", "folder": "~/Notes/Reports", "vault": "~/Notes" }
+  ]
+}
 ```
 
-Before building, set the project's Signing team to your own.
+| 键 | 作用 |
+|---|---|
+| `departments` | 部门的关键词。写了的部门只用你写的，没写的用默认的。部门代号依次是 `treasury`、`labor`、`education`、`commerce`、`dni`、`ostp`、`press`、`archives` |
+| `closedWorkspaces` | 文件夹路径里带这些字的会话不再显示，给已经结束的项目用 |
+| `routineTitles` | 定时任务跑出来的会话标题和任务代号对不上时，在这里对应起来 |
+| `shelves` | 定时任务把笔记写在哪个文件夹，简报的阅读室从这里读。`vault` 是它所在的 Obsidian 库，纯 Markdown 文件夹可以不写 |
 
-## License
+四个键都可以不写，文件也可以没有。改完重启应用生效。
 
-[MIT](LICENSE)
+## 编译
+
+```bash
+git clone https://github.com/Charles-Wei77/white-house-notch.git
+cd white-house-notch
+xcodebuild -project ClangNotch.xcodeproj -scheme ClangNotch -configuration Release \
+  -derivedDataPath build DEVELOPMENT_TEAM=<你的团队编号> build
+open build/Build/Products/Release/ClangNotch.app
+```
+
+需要 macOS 14.2 或更新的系统。没有刘海的 Mac 上，它以同样的形状出现在屏幕顶部。权限说明和上游一样，见[上游 README 的 Permissions 一节](https://github.com/Clang-error/clangnotch/blob/e6c0f33468e1c124f404eded3c9dffabe1851d74/README.md#permissions)。
+
+这个分支不走上游的自动更新，新版本要自己拉代码重新编译。
+
+## 演示模式
+
+想录屏又不想露出自己的项目，可以让它跑在一套虚构的数据上：
+
+```bash
+open -n build/Build/Products/Release/ClangNotch.app --args --demo --demo-scene brief --white-house
+```
+
+`--demo` 下应用不读本机的任何会话，也不往外发任何东西。`--demo-scene` 可以是 `brief`（简报和一张会落下来的法案）、`both`、`trio`、`many`、`claude`、`codex`、`media`、`airpods`、`osd` 等，完整的单子在 [`DemoDriver.swift`](ClangNotch/Core/Demo/DemoDriver.swift) 开头。本页的截图都是这样拍的。
+
+## 开发
+
+```bash
+tools/check.sh --all                              # 项目自己的检查
+for s in tests/run_*.py; do python3 "$s"; done    # 不依赖界面的测试
+```
+
+## 致谢和许可
+
+白宫刘海建立在 [ClangNotch](https://github.com/Clang-error/clangnotch)（AppGram、Clang_error）之上，刘海本身和所有工具页都是他们的作品。两者都以 [MIT 许可](LICENSE)发布。

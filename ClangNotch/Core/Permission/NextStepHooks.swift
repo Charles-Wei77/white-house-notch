@@ -1,18 +1,20 @@
 import Foundation
 
 /// The `Stop` hook that lets the 다음 단계 드롭다운 answer the Claude app's next-step box
-/// (설정 › 실험 기능). Its buttons send a user message in the app, which nothing outside
-/// the app can do, so the answer goes in another way: the hook runs in the background after
-/// the turn has ended (`asyncRewake`) and waits on the notch. A pick comes back as its
-/// output, and its exit code 2 wakes the idle session with that text (measured 2026-11-11,
-/// Claude Code 2.1.322, in a terminal session and in a stream-json one with stdin left open).
+/// (설정 › 실험 기능). It runs in the background after the turn has ended (`asyncRewake`)
+/// and waits on the notch, which is how the notch knows the box can be answered now.
+///
+/// The answer itself never goes back through the hook: Claude Code shows a hook's output to
+/// Claude as a system reminder, not as the user's message, so Claude can't take it as the
+/// user's answer or approval. The answer is typed into the session's composer in the app
+/// (`ComposerSender`). The command throws away whatever comes back and always exits 0, so the
+/// hook can't wake a session with text.
 enum NextStepHooks {
     static let marker = "# ClangNotch next step"
 
-    /// With nothing to answer, or ClangNotch not running, curl prints nothing and the hook
-    /// ends quietly.
+    /// Ends quietly when the notch lets it go, when it times out, or when ClangNotch isn't running.
     static func command(port: UInt16, maxTime: Int) -> String {
-        "out=$(curl -s --connect-timeout 0.2 --max-time \(maxTime) -X POST http://127.0.0.1:\(port)/next-step-hook -H 'Content-Type: application/json' --data-binary @- 2>/dev/null); if [ -n \"$out\" ]; then printf '%s\\n' \"$out\" >&2; exit 2; fi \(marker)"
+        "curl -s --connect-timeout 0.2 --max-time \(maxTime) -X POST http://127.0.0.1:\(port)/next-step-hook -H 'Content-Type: application/json' --data-binary @- >/dev/null 2>&1; exit 0 \(marker)"
     }
 
     /// Adds the hook, or with `enabled` false takes it out. Everything else in the file

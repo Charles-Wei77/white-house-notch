@@ -3,27 +3,32 @@ import SwiftUI
 /// What the menu bar icon and the popover header summarise. Both read this so they agree.
 enum MenuBarActivity: Equatable {
     case idle
-    case working(claude: Bool, codex: Bool, count: Int)
+    /// The agents at work, in `AgentKind`'s order, and how many sessions.
+    case working([AgentKind], count: Int)
     case needsPermission(Int)
     case awaitingAnswer(Int)
 
     @MainActor static var current: MenuBarActivity {
-        let questions = ClaudeCodeManager.shared.sessionsAwaitingInput.count + CodexManager.shared.pendingInputRequests.count
+        let permitting = Set(ClaudeCodeManager.shared.sessionsNeedingPermission.map(\.id))
+        let questions = ClaudeCodeManager.shared.sessionsWaitingOnYou.filter { !permitting.contains($0.id) }.count
+            + CodexManager.shared.sessionsWaitingOnYou.count
         if questions > 0 { return .awaitingAnswer(questions) }
         let permissions = ClaudeCodeManager.shared.sessionsNeedingPermission.count
         if permissions > 0 { return .needsPermission(permissions) }
         let claude = ClaudeCodeManager.shared.sessionStates.values.filter(\.isActive).count
         let codex = CodexManager.shared.sessionStates.values.filter(\.isActive).count
-        let count = claude + codex
-        return count > 0 ? .working(claude: claude > 0, codex: codex > 0, count: count) : .idle
+        let gemini = GeminiManager.shared.workingCount
+        let count = claude + codex + gemini
+        let agents = [(AgentKind.claude, claude), (.codex, codex), (.gemini, gemini)].filter { $0.1 > 0 }.map(\.0)
+        return count > 0 ? .working(agents, count: count) : .idle
     }
 
     var label: String {
         switch self {
-        case .idle: return L("대기 중", "Idle")
-        case .working(_, _, let count): return L("작업 중 · \(count)", "Working · \(count)")
-        case .needsPermission(let count): return L("권한 승인 대기 · \(count)", "Waiting for permission · \(count)")
-        case .awaitingAnswer(let count): return L("답변 대기 · \(count)", "Waiting for your answer · \(count)")
+        case .idle: return L("대기 중", "Idle", "空闲")
+        case .working(_, let count): return L("작업 중 · \(count)", "Working · \(count)", "工作中 · \(count)")
+        case .needsPermission(let count): return L("권한 승인 대기 · \(count)", "Waiting for permission · \(count)", "等待授权 · \(count)")
+        case .awaitingAnswer(let count): return L("답변 대기 · \(count)", "Waiting for your answer · \(count)", "等你回答 · \(count)")
         }
     }
 
@@ -33,13 +38,19 @@ enum MenuBarActivity: Equatable {
         return "wand.and.stars"
     }
 
-    /// Claude is orange, Codex blue, both at once a blend of the two; waiting is red.
+    /// Claude is orange, Codex blue, Antigravity green, several at once a blend; waiting is red.
     var tints: [Color] {
         switch self {
         case .idle: return [.secondary]
-        case .working(let claude, let codex, _):
-            if claude && codex { return [.orange, .blue] }
-            return claude ? [.orange, .pink] : [.blue, .cyan]
+        case .working(let agents, _):
+            let pairs: [[Color]] = agents.map { agent in
+                switch agent {
+                case .claude: [.orange, .pink]
+                case .codex: [.blue, .cyan]
+                case .gemini: [NotchPalette.antigravity, NotchPalette.antigravityBright]
+                }
+            }
+            return pairs.count == 1 ? pairs[0] : pairs.map { $0[0] }
         case .needsPermission, .awaitingAnswer: return [.red]
         }
     }
@@ -54,6 +65,7 @@ enum MenuBarActivity: Equatable {
 struct AgentMenuBarContentView: View {
     @ObservedObject private var claudeCodeManager = ClaudeCodeManager.shared
     @ObservedObject private var codexManager = CodexManager.shared
+    @ObservedObject private var geminiManager = GeminiManager.shared
     @ObservedObject private var tworld = TWorldSession.shared
     @ObservedObject private var network = NetworkInfoManager.shared
     @StateObject private var settings = AppSettings.shared
@@ -84,7 +96,7 @@ struct AgentMenuBarContentView: View {
 
                     Spacer()
 
-                    Text("Claude \(claudeCodeManager.availableSessions.count) · Codex \(codexManager.availableSessions.count)")
+                    Text("Claude \(claudeCodeManager.availableSessions.count) · Codex \(codexManager.availableSessions.count) · Antigravity \(geminiManager.availableSessions.count)")
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
                 }
@@ -103,9 +115,9 @@ struct AgentMenuBarContentView: View {
                         .frame(width: 28, height: 28)
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L("키보드 잠금", "Keyboard Lock"))
+                            Text(L("키보드 잠금", "Keyboard Lock", "键盘锁"))
                                 .font(.system(size: 13, weight: .semibold))
-                            Text(keyboardLockManager.isLocked ? L("모든 입력 차단 중", "Blocking all input") : L("차단 안 함", "Not blocking"))
+                            Text(keyboardLockManager.isLocked ? L("모든 입력 차단 중", "Blocking all input", "正在屏蔽所有输入") : L("차단 안 함", "Not blocking", "未屏蔽"))
                                 .font(.system(size: 10))
                                 .foregroundColor(.secondary)
                         }
@@ -122,11 +134,10 @@ struct AgentMenuBarContentView: View {
                 }
             }
 
-            MenuSection {
-                if settings.enableClaudeUsage {
+            // 白宫刘海：额度功能关掉时整块不显示，不再提示"去设置里打开"
+            if settings.enableClaudeUsage {
+                MenuSection {
                     ClaudeUsageNotchSection()
-                } else {
-                    hint("Claude", L("설정에서 사용량 조회를 켜면 5시간·7일 한도가 표시됩니다.", "Turn on usage tracking in Settings to see the 5-hour and 7-day limits."))
                 }
             }
 
@@ -135,7 +146,7 @@ struct AgentMenuBarContentView: View {
                     if codexManager.rateLimits.hasData {
                         ClangNotchContentView.CodexUsageNotchSection(rateLimits: codexManager.rateLimits)
                     } else {
-                        hint("Codex", L("Codex 세션에서 한도 정보가 수신되면 표시됩니다.", "Appears once a Codex session reports its limits."))
+                        hint("Codex", L("Codex 세션에서 한도 정보가 수신되면 표시됩니다.", "Appears once a Codex session reports its limits.", "Codex 会话报告额度后就会显示。"))
                     }
                 }
             }
@@ -147,11 +158,30 @@ struct AgentMenuBarContentView: View {
             }
 
             MenuSection {
+                Button {
+                    PresidentsBriefWindowController.shared.show()
+                } label: {
+                    HStack(spacing: 8) {
+                        WhiteHouseSeal(size: 16)
+                        Text("白宫 · 总统每日简报")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(WhiteHouse.lightGold)
+                        Spacer()
+                        Image(systemName: "macwindow")
+                            .font(.system(size: 11))
+                            .foregroundColor(.white.opacity(0.45))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            MenuSection {
                 HStack {
                     Button {
                         openSettings()
                     } label: {
-                        Label(L("설정…", "Settings…"), systemImage: "gearshape")
+                        Label(L("설정…", "Settings…", "设置…"), systemImage: "gearshape")
                             .font(.system(size: 12))
                     }
                     .buttonStyle(.plain)
@@ -161,7 +191,7 @@ struct AgentMenuBarContentView: View {
                     Button {
                         NSApp.terminate(nil)
                     } label: {
-                        Label(L("종료", "Quit"), systemImage: "power")
+                        Label(L("종료", "Quit", "退出"), systemImage: "power")
                             .font(.system(size: 12))
                     }
                     .buttonStyle(.plain)

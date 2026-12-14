@@ -40,23 +40,56 @@ final class CodexManager: ObservableObject {
     private var secondaryRateLimitUpdatedAt = Date.distantPast
 
     /// Per-session state tracking
-    @Published private(set) var sessionStates: [String: CodexState] = [:]
+    @Published private(set) var sessionStates: [String: CodexState] = [:] {
+        didSet {
+            // A question that just came in: see whether its answer has a way in before offering one.
+            let asking = Set(sessionStates.values.compactMap { $0.pendingInputRequest?.id })
+            guard asking != askingRequestIDs else { return }
+            let isNew = !asking.subtracting(askingRequestIDs).isEmpty
+            askingRequestIDs = asking
+            if isNew { refreshAnswerRoutes() }
+        }
+    }
 
     /// The last turn any session finished normally (task_complete); drives the closed-notch Done and the 완료 드롭다운.
     @Published private(set) var lastCompletedTurn: CompletedTurn?
 
     var pendingInputRequests: [CodexInputRequest] {
-        sessionStates.values.compactMap(\.pendingInputRequest)
+        // In the sessions' order, the newest first: the notch shows the first one, and a
+        // dictionary's own order changes from one launch to the next.
+        let rank = Dictionary(availableSessions.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return sessionStates.filter { $0.value.pendingInputRequest != nil }
+            .sorted { (rank[$0.key] ?? .max, $0.key) < (rank[$1.key] ?? .max, $1.key) }
+            .compactMap(\.value.pendingInputRequest)
     }
 
-    /// Remembered so a history reload can't bring a dismissed question back.
+    /// Requests `dismissInputRequest` dropped, so a history reload can't bring them back.
     private var dismissedInputRequestIDs: Set<String> = []
 
-    /// The NEEDS YOU 카드's X, for a question whose answer never reached the transcript.
+    /// As `ClaudeCodeManager.withdrawInputRequest`.
+    func withdrawInputRequest(id: String) {
+        guard let session = availableSessions.first(where: { sessionStates[$0.id]?.inputRequest?.id == id }) else {
+            dismissInputRequest(id: id)
+            return
+        }
+        BillWithdrawals.shared.withdraw(requestId: id, billId: "codex:\(session.id)",
+                                        title: threadNames[session.id] ?? session.displayName, undoable: false)
+    }
+
+    /// `BillWithdrawals` marks a request withdrawn, or brings it back.
+    func setInputRequest(id: String, withdrawn: Bool) {
+        for (sessionId, var sessionState) in sessionStates
+        where sessionState.inputRequest?.id == id && sessionState.inputRequest?.withdrawn != withdrawn {
+            sessionState.inputRequest?.withdrawn = withdrawn
+            sessionStates[sessionId] = sessionState
+        }
+    }
+
+    /// Drops a question that has been answered or only acknowledged (nothing is saved).
     func dismissInputRequest(id: String) {
         dismissedInputRequestIDs.insert(id)
-        for (sessionId, var sessionState) in sessionStates where sessionState.pendingInputRequest?.id == id {
-            sessionState.pendingInputRequest = nil
+        for (sessionId, var sessionState) in sessionStates where sessionState.inputRequest?.id == id {
+            sessionState.inputRequest = nil
             sessionStates[sessionId] = sessionState
         }
     }
@@ -70,53 +103,121 @@ final class CodexManager: ObservableObject {
     /// session's `request_user_input` (Plan mode) goes through the shared daemon. The app's own
     /// Plan mode questions have neither.
     func canAnswerFromNotch(_ request: CodexInputRequest, sessionId: String) -> Bool {
-        guard request.questions.allSatisfy({ !$0.options.isEmpty }) else { return false }
-        // A session on an SSH host: Codex's sockets there are out of reach.
-        guard !isRemote(sessionId) else { return false }
-        // The TUI leaves this file for each of its threads; app and phone threads have none.
-        return request.isAsync || FileManager.default.fileExists(
-            atPath: NSHomeDirectory() + "/.codex/tui-thread-reference-capabilities/" + sessionId)
+        CodexAnswerRoute.canAnswer(
+            hasOptions: request.questions.allSatisfy { !$0.options.isEmpty },
+            // A session on an SSH host: Codex's sockets there are out of reach.
+            isRemote: isRemote(sessionId),
+            isAsync: request.isAsync,
+            // The TUI leaves this file for each of its threads; app and phone threads have none.
+            hasTerminalThread: FileManager.default.fileExists(
+                atPath: NSHomeDirectory() + "/.codex/tui-thread-reference-capabilities/" + sessionId),
+            // The demo's questions have no Codex behind them; its script takes the pick.
+            appListening: answerRoutes.app || DemoMode.isActive,
+            daemonListening: answerRoutes.daemon || DemoMode.isActive)
+    }
+
+    /// Which of Codex's two sockets has someone behind it, as of the last look.
+    struct AnswerRoutes: Equatable {
+        var app = false
+        var daemon = false
+    }
+    @Published private(set) var answerRoutes = AnswerRoutes()
+    private var answerRoutesLogged = false
+    private var askingRequestIDs: Set<String> = []
+
+    /// Looks again at both sockets, off the main thread. Run when a question comes in and on
+    /// the scan timer while one waits; with nothing asked there is nothing to offer.
+    func refreshAnswerRoutes() {
+        guard !DemoMode.isActive, AppSettings.shared.experimentalCodexAppAnswers else { return }
+        Task.detached(priority: .utility) {
+            let routes = AnswerRoutes(app: CodexAnswerRoute.isListening(CodexAnswerRoute.appSocket),
+                                      daemon: CodexAnswerRoute.isListening(CodexAnswerRoute.daemonSocket))
+            await MainActor.run {
+                let manager = CodexManager.shared
+                guard manager.answerRoutes != routes || !manager.answerRoutesLogged else { return }
+                manager.answerRoutesLogged = true
+                manager.answerRoutes = routes
+                AttentionLog.write("codex answers: app socket \(routes.app ? "served" : "not served"), daemon socket \(routes.daemon ? "served" : "not served")")
+            }
+        }
+    }
+
+    /// What Codex's desktop app is called on this Mac ("ChatGPT" since it moved in there).
+    static var appName: String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex") else { return "Codex" }
+        return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+    }
+
+    /// The answer didn't go in: say so where the user is looking, leave it on the clipboard and
+    /// bring the session forward, so it is one paste away instead of silently lost.
+    private func answerNotDelivered(_ labels: [String], sessionId: String, refused: Bool) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(labels.joined(separator: "；"), forType: .string)
+        let app = availableSessions.first(where: { $0.id == sessionId }).flatMap { sessionAppDestinations[$0.id] } == .terminal
+            ? "Codex" : Self.appName
+        PermissionRequestCenter.shared.note(refused
+            ? "没送到：\(app) 没接收刘海发的回答。回答已复制，到那场对话里按 ⌘V 发送"
+            : "可能没送到：\(app) 没有回音。回答已复制，到那场对话里看一眼")
+        if let session = availableSessions.first(where: { $0.id == sessionId }) { focusApp(for: session) }
     }
 
     /// The 질문 드롭다운's answer to a Codex question. `answers` maps each question's text to
     /// the picked label. If Codex can't take it, go to the session instead.
-    func answerInputRequest(_ request: CodexInputRequest, sessionId: String, answers: [String: Any]) {
+    @discardableResult
+    func answerInputRequest(_ request: CodexInputRequest, sessionId: String, answers: [String: Any]) -> Bool {
         // `--demo`: the script takes the pick and drops its question, like a Claude one.
         if DemoMode.isActive {
             DemoDriver.shared.answer(sessionId: sessionId)
-            return
+            return true
         }
+        // Brief cards can lag the session. Never submit a stale or withdrawn question.
+        guard sessionStates[sessionId]?.pendingInputRequest == request else { return false }
         let picked = request.questions.enumerated().compactMap { index, question in
             (answers[question.question] as? String).map { (index: index, question: question.question, answer: $0) }
         }
-        guard picked.count == request.questions.count, !answeringInputRequestIDs.contains(request.id) else { return }
+        guard picked.count == request.questions.count, !answeringInputRequestIDs.contains(request.id) else { return false }
         // The app takes the answer as the user's next message; the daemon as the tool's result.
         let send: @Sendable () -> CodexAppIPC.Outcome
         if request.isAsync {
-            guard let text = CodexAppIPC.questionReply(callId: request.id, answers: picked) else { return }
+            guard let text = CodexAppIPC.questionReply(callId: request.id, answers: picked) else { return false }
             send = { CodexAppIPC.sendMessage(threadId: sessionId, text: text) }
         } else {
             let labels = picked.map(\.answer)
             send = { CodexDaemonIPC.answerQuestion(threadId: sessionId, callId: request.id, labels: labels) }
         }
         answeringInputRequestIDs.insert(request.id)
+        let labels = picked.map(\.answer)
         Task.detached(priority: .userInitiated) {
             let outcome = send()
             debugLog("[Codex] Question \(request.id.prefix(13)) answered from the notch: \(outcome)")
-            guard case .refused = outcome else { return }
             await MainActor.run {
                 let manager = CodexManager.shared
-                manager.answeringInputRequestIDs.remove(request.id)
-                if let session = manager.availableSessions.first(where: { $0.id == sessionId }) {
-                    manager.focusApp(for: session)
+                switch outcome {
+                case .accepted:
+                    break
+                case .refused:
+                    // Nothing was started: the question can be picked again once there is a way in.
+                    manager.answeringInputRequestIDs.remove(request.id)
+                    manager.refreshAnswerRoutes()
+                    manager.answerNotDelivered(labels, sessionId: sessionId, refused: true)
+                case .unknown:
+                    // It may have started a turn; a second send could answer twice.
+                    manager.answerNotDelivered(labels, sessionId: sessionId, refused: false)
                 }
             }
         }
+        return true
     }
 
     /// Track when we last had activity (for grace period)
     private var lastActivityTime: Date = Date.distantPast
     private let activityGracePeriod: TimeInterval = 1.0
+
+    /// 等你 (`SessionStanding.waitsOnYou`).
+    var sessionsWaitingOnYou: [CodexSession] {
+        availableSessions.filter { sessionStates[$0.id]?.standing.waitsOnYou == true }
+    }
 
     /// True if any session has activity
     var hasAnySessionActivity: Bool {
@@ -153,15 +254,20 @@ final class CodexManager: ObservableObject {
     /// Session files mirrored from SSH hosts (`RemoteCodexManager`), scanned like `sessionsDir`.
     private var remoteSessionsDir: URL { CodexSession.remoteMirrorRoot }
 
-    /// Thread names by session id: the app's thread list in `state_5.sqlite` for the sessions
-    /// on screen, over `session_index.jsonl` (renaming a thread appends a line there).
+    /// Thread names by session id, as the Codex app shows them (`loadThreadNames`).
     @Published private(set) var threadNames: [String: String] = [:]
     private var threadNamesReadAt: Date?
     private var indexThreadNames: [String: String] = [:]
     private var stateThreadNamesKey: String?
     private var stateThreadNames: [String: String] = [:]
+    private var stateThreadTitles: [String: String] = [:]
 
     private var sessionScanTimer: Timer?
+    private var sessionEvents: FolderEvents?
+    private var ticksSinceScan = 0
+    private var lastEventScan = Date.distantPast
+    private var eventScanPending = false
+    private static let eventScanGap: TimeInterval = 5
     private var rateLimitRefreshTimer: Timer?
     private var rateLimitProcess: Process?
     private var rateLimitOutputBuffer = Data()
@@ -204,7 +310,10 @@ final class CodexManager: ObservableObject {
         }
     }
 
-    /// The names Codex gives its threads (`session_index.jsonl`), read again when the file changes.
+    /// The names Codex gives its threads, best first: the name the app shows (`threads.name`
+    /// in `state_5.sqlite`, set when a thread is named or renamed), the name `session_index.jsonl`
+    /// keeps (renaming appends a line there), then one made from the thread's `title`. The
+    /// folder is the caller's last resort.
     private func loadThreadNames(for sessionIDs: [String]) {
         let file = codexDir.appendingPathComponent("session_index.jsonl")
         if let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
@@ -215,19 +324,35 @@ final class CodexManager: ObservableObject {
             for line in text.split(separator: "\n") {
                 guard let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                       let id = json["id"] as? String,
-                      let name = json["thread_name"] as? String, !name.isEmpty else { continue }
-                names[id] = name
+                      let name = json["thread_name"] as? String else { continue }
+                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { names[id] = trimmed }
             }
             indexThreadNames = names
         }
         loadStateThreadNames(for: sessionIDs)
-        let names = indexThreadNames.merging(stateThreadNames) { _, state in state }
+        let names = stateThreadTitles
+            .merging(indexThreadNames) { _, index in index }
+            .merging(stateThreadNames) { _, state in state }
         if names != threadNames { threadNames = names }
     }
 
-    /// The Codex app keeps most thread names only in its database, not in `session_index.jsonl`:
-    /// `name` once renamed, else the `title` it made up. Re-read only when the database or the
-    /// sessions on screen change.
+    /// A thread's name made from its `title`: an automation run's title is its prompt, opening
+    /// "Automation: <name>"; an untitled thread's is its whole first message, so its first line.
+    static func threadName(fromTitle title: String) -> String? {
+        var line = title.split(whereSeparator: \.isNewline).first
+            .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        if line.hasPrefix("Automation:") {
+            line = line.dropFirst("Automation:".count).trimmingCharacters(in: .whitespaces)
+        }
+        guard !line.isEmpty else { return nil }
+        let limit = 60
+        return line.count > limit ? String(line.prefix(limit)).trimmingCharacters(in: .whitespaces) + "…" : line
+    }
+
+    /// The Codex app keeps most thread names only in its database, not in `session_index.jsonl`.
+    /// Re-read only when the database or the sessions on screen change; a read that failed (the
+    /// app holding a lock) is tried again on the next scan instead of waiting for a new write.
     private func loadStateThreadNames(for sessionIDs: [String]) {
         let db = codexDir.appendingPathComponent("state_5.sqlite")
         let modified = [db, codexDir.appendingPathComponent("state_5.sqlite-wal")].map {
@@ -237,38 +362,47 @@ final class CodexManager: ObservableObject {
         let ids = sessionIDs.sorted()
         let key = "\(modified)|\(ids)"
         guard key != stateThreadNamesKey else { return }
-        stateThreadNamesKey = key
-        guard !ids.isEmpty else { stateThreadNames = [:]; return }
+        guard !ids.isEmpty else {
+            stateThreadNamesKey = key
+            stateThreadNames = [:]
+            stateThreadTitles = [:]
+            return
+        }
 
         var handle: OpaquePointer?
         defer { sqlite3_close(handle) }
-        guard sqlite3_open_v2(db.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
-            stateThreadNames = [:]
-            return
-        }
+        guard sqlite3_open_v2(db.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return }
         sqlite3_busy_timeout(handle, 100)
         let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
-        let sql = "SELECT id, coalesce(nullif(name, ''), title) FROM threads WHERE id IN (\(placeholders))"
+        let sql = "SELECT id, name, title FROM threads WHERE id IN (\(placeholders))"
         var statement: OpaquePointer?
         defer { sqlite3_finalize(statement) }
-        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else {
-            stateThreadNames = [:]
-            return
-        }
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else { return }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         for (index, id) in ids.enumerated() {
             sqlite3_bind_text(statement, Int32(index + 1), id, -1, transient)
         }
         var names: [String: String] = [:]
-        while sqlite3_step(statement) == SQLITE_ROW {
-            guard let idText = sqlite3_column_text(statement, 0),
-                  let nameText = sqlite3_column_text(statement, 1) else { continue }
-            // An untitled thread's title is its whole first message; keep its first line.
-            let name = String(cString: nameText).split(whereSeparator: \.isNewline).first
-                .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
-            if !name.isEmpty { names[String(cString: idText)] = name }
+        var titles: [String: String] = [:]
+        var result = sqlite3_step(statement)
+        while result == SQLITE_ROW {
+            if let idText = sqlite3_column_text(statement, 0) {
+                let id = String(cString: idText)
+                if let nameText = sqlite3_column_text(statement, 1) {
+                    let name = String(cString: nameText).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !name.isEmpty { names[id] = name }
+                }
+                if let titleText = sqlite3_column_text(statement, 2),
+                   let title = Self.threadName(fromTitle: String(cString: titleText)) {
+                    titles[id] = title
+                }
+            }
+            result = sqlite3_step(statement)
         }
+        guard result == SQLITE_DONE else { return }
+        stateThreadNamesKey = key
         stateThreadNames = names
+        stateThreadTitles = titles
     }
 
     // MARK: - Public Methods
@@ -296,9 +430,14 @@ final class CodexManager: ObservableObject {
         // Find recent session files (the keep time, five minutes unless set) and pinned ones.
         let recentThreshold = Date().addingTimeInterval(-SessionRetention.keepSeconds)
         let pinned = SessionRetention.pinned
+        let closed = SessionRetention.closed
         let retainedFiles = Set(availableSessions.compactMap { session -> URL? in
-            guard let state = sessionStates[session.id],
-                  state.isActive || state.pendingInputRequest != nil else { return nil }
+            guard sessionStates[session.id]?.standing.isUnderway == true else { return nil }
+            return session.jsonlFile
+        })
+        // Ended on 没收尾 or a question: stays past its keep time too, until answered or closed by hand.
+        let askedFiles = Set(availableSessions.compactMap { session -> URL? in
+            guard sessionStates[session.id]?.standing == .asked else { return nil }
             return session.jsonlFile
         })
 
@@ -328,10 +467,16 @@ final class CodexManager: ObservableObject {
                 // too. (Codex later packs old rollouts as .jsonl.zst, which are not read, so a
                 // pin holds only until then.)
                 let name = fileName.dropLast(6)
+                // Closed by hand: off the list until Codex works in it again.
+                func isClosed() -> Bool {
+                    guard let shut = closed.first(where: { name.hasSuffix($0.key) })?.value else { return false }
+                    return modDate <= shut || (latestCodexActivityDate(in: fileURL, modifiedAt: modDate) ?? .distantPast) <= shut
+                }
                 if retainedFiles.contains(fileURL)
-                    || pinned.contains(where: { name.hasSuffix($0) })
-                    || (modDate > recentThreshold
-                        && (latestCodexActivityDate(in: fileURL, modifiedAt: modDate) ?? .distantPast) > recentThreshold) {
+                    || ((askedFiles.contains(fileURL) || pinned.contains(where: { name.hasSuffix($0) })
+                         || (modDate > recentThreshold
+                             && (latestCodexActivityDate(in: fileURL, modifiedAt: modDate) ?? .distantPast) > recentThreshold))
+                        && !isClosed()) {
                     // The same thread here and on a host (a synced home folder): this Mac's wins.
                     if let session = parseSessionFromFile(fileURL), !sessions.contains(where: { $0.id == session.id }) {
                         debugLog("[Codex] Found session: \(session.displayName) (id: \(session.id.prefix(8))...)")
@@ -421,8 +566,8 @@ final class CodexManager: ObservableObject {
                 sessionState.isThinking = false
                 sessionState.isTurnInProgress = false
                 sessionState.turnStartTime = nil
-                if sessionState.pendingInputRequest?.isAsync != true {
-                    sessionState.pendingInputRequest = nil
+                if sessionState.inputRequest?.isAsync != true {
+                    sessionState.inputRequest = nil
                 }
                 sessionStates[session.id] = sessionState
                 if selectedSession?.id == session.id { state = sessionState }
@@ -539,10 +684,47 @@ final class CodexManager: ObservableObject {
             }
         }
         scanForSessions()
+        // A scan stats every rollout there is (2,026 files on 2026-11-16), on the main thread.
+        // With the folders' events it runs when a rollout that isn't listed is made or written
+        // (a new thread, an old one taken up again); the timer then only scans every sixth
+        // tick, for what time alone changes (a quiet row past its keep time).
+        sessionEvents = FolderEvents(folders: [sessionsDir.path, remoteSessionsDir.path], latency: 1) { [weak self] paths in
+            Task { @MainActor in self?.rolloutsChanged(paths) }
+        }
         sessionScanTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.scanForSessions()
+                guard let self else { return }
+                self.ticksSinceScan += 1
+                if self.sessionEvents == nil || self.ticksSinceScan >= 6 {
+                    self.ticksSinceScan = 0
+                    self.scanForSessions()
+                }
+                if !self.askingRequestIDs.isEmpty { self.refreshAnswerRoutes() }
             }
+        }
+    }
+
+    /// Listed sessions are followed by their own watchers; anything else that changed is for a
+    /// scan to look at. At most one every `eventScanGap`: a rollout a scan never lists (an
+    /// import, a settings-only thread) can be written to for minutes.
+    private func rolloutsChanged(_ paths: [String]) {
+        let listed = Set(availableSessions.map(\.jsonlFile.path))
+        guard paths.contains(where: { path in
+            path.hasSuffix(".jsonl") && (path as NSString).lastPathComponent.hasPrefix("rollout-") && !listed.contains(path)
+        }) else { return }
+        let wait = Self.eventScanGap - Date().timeIntervalSince(lastEventScan)
+        guard wait > 0 else {
+            lastEventScan = Date()
+            scanForSessions()
+            return
+        }
+        guard !eventScanPending else { return }
+        eventScanPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, self.sessionScanTimer != nil else { return }
+            self.eventScanPending = false
+            self.lastEventScan = Date()
+            self.scanForSessions()
         }
     }
 
@@ -752,14 +934,12 @@ final class CodexManager: ObservableObject {
         // A thread Codex starts for itself (`source: {"subagent": …}`), such as the "guardian"
         // that reviews each command before it runs: not the user's conversation, and its
         // verdict (`{"risk_level":…}`) came up as a Done (seen 2026-11-12, phone → a remote host).
+        if CodexSession.isAutomaticReview(payload) { return nil }
         if let source = payload["source"] as? [String: Any], source["subagent"] != nil { return nil }
 
-        var timestamp = Date()
-        if let timestampStr = json["timestamp"] as? String {
-            timestamp = Self.iso8601Formatter.date(from: timestampStr) ?? Date()
-        } else if let payloadTimestamp = payload["timestamp"] as? String {
-            timestamp = Self.iso8601Formatter.date(from: payloadTimestamp) ?? Date()
-        }
+        let timestamp = (json["timestamp"] as? String ?? payload["timestamp"] as? String).flatMap {
+            Self.iso8601Formatter.date(from: $0) ?? Self.plainISO8601Formatter.date(from: $0)
+        } ?? Date()
 
         return CodexSession(
             id: sessionId,
@@ -888,7 +1068,7 @@ final class CodexManager: ObservableObject {
                 sessionState.isTurnInProgress = false
                 sessionState.isThinking = false
                 sessionState.turnStartTime = nil
-                sessionState.pendingInputRequest = nil
+                sessionState.inputRequest = nil
             }
             sessionStates[sessionId] = sessionState
             if selectedSession?.id == sessionId { state = sessionState }
@@ -970,8 +1150,14 @@ final class CodexManager: ObservableObject {
 
         switch type {
         case "turn_context":
-            if let payload = json["payload"] as? [String: Any], let model = payload["model"] as? String {
-                sessionState.model = model
+            if let payload = json["payload"] as? [String: Any] {
+                if let model = payload["model"] as? String { sessionState.model = model }
+                if let turn = payload["turn_id"] as? String, turn == sessionState.permissionTurnID {
+                    let policy = payload["approval_policy"]
+                    let interactive = ["on-request", "untrusted", "on-failure"].contains(policy as? String ?? "")
+                        || (policy as? [String: Any])?["granular"] is [String: Any]
+                    sessionState.userReviewsPermissions = interactive && payload["approvals_reviewer"] as? String == "user"
+                }
             }
 
         case "event_msg":
@@ -1030,7 +1216,7 @@ final class CodexManager: ObservableObject {
                     sessionState.isTurnInProgress = false
                     sessionState.isThinking = false
                     sessionState.activeTools.removeAll()
-                    sessionState.pendingInputRequest = nil
+                    sessionState.inputRequest = nil
                 }
             }
             return
@@ -1042,16 +1228,27 @@ final class CodexManager: ObservableObject {
         switch eventType {
         case "task_started":
             externalImportSessions.remove(sessionId)
+            sessionState.permissionTurnID = payload["turn_id"] as? String
+            sessionState.userReviewsPermissions = false
             // Codex Desktop emits this at the beginning of a turn.
             sessionState.isThinking = true
             sessionState.isTurnInProgress = true
+            sessionState.lastAgentMessage = nil
 
         case "task_complete", "turn_aborted":
+            sessionState.permissionTurnID = nil
+            sessionState.userReviewsPermissions = false
             sessionState.isTurnInProgress = false
             sessionState.isThinking = false
             sessionState.activeTools.removeAll()
-            if eventType == "turn_aborted" || sessionState.pendingInputRequest?.isAsync != true {
-                sessionState.pendingInputRequest = nil
+            if eventType == "task_complete", let answer = payload["last_agent_message"] as? String,
+               !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                sessionState.lastAgentMessage = answer
+                // A final reply retires the notch prompt, including during history replay.
+                sessionState.inputRequest = nil
+            }
+            if eventType == "turn_aborted" || sessionState.inputRequest?.isAsync != true {
+                sessionState.inputRequest = nil
             }
             // A rejected turn reports usage_limit_exceeded here instead of
             // emitting a 100% token_count rate-limit snapshot.
@@ -1063,7 +1260,7 @@ final class CodexManager: ObservableObject {
             if eventType == "task_complete", payload["error"] == nil,
                isLoadingHistoryBySession[sessionId] != true {
                 let started = payload["started_at"] as? Double, completed = payload["completed_at"] as? Double
-                lastCompletedTurn = CompletedTurn(sessionId: sessionId, answer: payload["last_agent_message"] as? String ?? "",
+                lastCompletedTurn = CompletedTurn(sessionId: sessionId, answer: sessionState.lastAgentMessage ?? "",
                                                   elapsed: started.flatMap { start in completed.map { $0 - start } })
             }
 
@@ -1125,7 +1322,7 @@ final class CodexManager: ObservableObject {
             var prompt = (payload["content"] as? [[String: Any]] ?? [])
                 .compactMap { $0["text"] as? String }
                 .joined()
-            if var request = sessionState.pendingInputRequest, request.isAsync,
+            if var request = sessionState.inputRequest, request.isAsync,
                let start = prompt.range(of: "<send_user_message_question_reply>"),
                let end = prompt.range(of: "</send_user_message_question_reply>", range: start.upperBound..<prompt.endIndex),
                let data = String(prompt[start.upperBound..<end.lowerBound]).data(using: .utf8),
@@ -1139,7 +1336,7 @@ final class CodexManager: ObservableObject {
                           request.questions.indices.contains(index) else { continue }
                     request.answeredQuestionIndices.insert(index)
                 }
-                sessionState.pendingInputRequest = request.questions.indices.allSatisfy(request.answeredQuestionIndices.contains)
+                sessionState.inputRequest = request.questions.indices.allSatisfy(request.answeredQuestionIndices.contains)
                     ? nil : request
             }
             if let heading = prompt.range(of: "\n## My request") {
@@ -1149,8 +1346,8 @@ final class CodexManager: ObservableObject {
             if !prompt.isEmpty, !prompt.hasPrefix("<"), !prompt.hasPrefix("#") {
                 sessionState.lastUserPrompt = prompt
                 // A normal chat reply answers or supersedes the previous async question.
-                if sessionState.pendingInputRequest?.isAsync == true {
-                    sessionState.pendingInputRequest = nil
+                if sessionState.inputRequest?.isAsync == true {
+                    sessionState.inputRequest = nil
                 }
             }
         }
@@ -1205,18 +1402,19 @@ final class CodexManager: ObservableObject {
 
             if ["request_user_input", "request_user_input_async"].contains(name),
                !dismissedInputRequestIDs.contains(callId),
-               let request = parseInputRequest(argumentsJson, callId: callId, isAsync: name == "request_user_input_async") {
-                sessionState.pendingInputRequest = request
+               var request = parseInputRequest(argumentsJson, callId: callId, isAsync: name == "request_user_input_async") {
+                request.withdrawn = BillWithdrawals.shared.hidesRequest(callId)
+                sessionState.inputRequest = request
             }
 
         case "function_call_output", "custom_tool_call_output":
             guard let callId = payload["call_id"] as? String else { return }
 
-            if sessionState.pendingInputRequest?.id == callId {
+            if sessionState.inputRequest?.id == callId {
                 let output = (payload["output"] as? String)?.data(using: .utf8)
                 let result = output.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-                if sessionState.pendingInputRequest?.isAsync != true || result?["accepted"] as? Bool != true {
-                    sessionState.pendingInputRequest = nil
+                if sessionState.inputRequest?.isAsync != true || result?["accepted"] as? Bool != true {
+                    sessionState.inputRequest = nil
                 }
             }
 
@@ -1256,6 +1454,7 @@ final class CodexManager: ObservableObject {
                     // User message = start of turn
                     sessionState.isTurnInProgress = true
                     sessionState.isThinking = true
+                    sessionState.lastAgentMessage = nil
                 } else if role == "assistant" {
                     // Codex Desktop writes in-progress commentary as assistant
                     // output_text. It is not the final answer.
@@ -1267,6 +1466,16 @@ final class CodexManager: ObservableObject {
 
                     // Assistant message with content
                     if let content = payload["content"] as? [[String: Any]] {
+                        let text = content
+                            .filter { ["output_text", "text"].contains($0["type"] as? String ?? "") }
+                            .compactMap { $0["text"] as? String }
+                            .joined()
+                        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            sessionState.lastAgentMessage = text
+                            if payload["phase"] as? String == "final_answer" {
+                                sessionState.inputRequest = nil
+                            }
+                        }
                         for item in content {
                             if let type = item["type"] as? String {
                                 if type == "output_text" || type == "text" {
@@ -1274,8 +1483,8 @@ final class CodexManager: ObservableObject {
                                     sessionState.isThinking = false
                                     sessionState.isTurnInProgress = false
                                     sessionState.activeTools.removeAll()
-                                    if sessionState.pendingInputRequest?.isAsync != true {
-                                        sessionState.pendingInputRequest = nil
+                                    if sessionState.inputRequest?.isAsync != true {
+                                        sessionState.inputRequest = nil
                                     }
                                 }
                             }
@@ -1306,7 +1515,7 @@ final class CodexManager: ObservableObject {
                 )
             }
             return AgentInputQuestion(
-                header: rawQuestion["header"] as? String ?? "Question",
+                header: rawQuestion["header"] as? String ?? L("Question", "Question", "问题"),
                 question: question,
                 options: options
             )
@@ -1373,8 +1582,8 @@ final class CodexManager: ObservableObject {
 
         let fileSize = handle.seekToEndOfFile()
         handle.seek(toFileOffset: fileSize > maximumBytes ? fileSize - maximumBytes : 0)
-        guard let data = try? handle.readToEnd(),
-              let content = String(data: data, encoding: .utf8) else { return }
+        guard let data = try? handle.readToEnd() else { return }
+        let content = String(decoding: data, as: UTF8.self)
 
         for line in content.components(separatedBy: .newlines).reversed() {
             guard let lineData = line.data(using: .utf8),
@@ -1382,7 +1591,7 @@ final class CodexManager: ObservableObject {
                   json["type"] as? String == "event_msg",
                   let payload = json["payload"] as? [String: Any] else { continue }
             let timestamp = (json["timestamp"] as? String).flatMap {
-                Self.iso8601Formatter.date(from: $0)
+                Self.iso8601Formatter.date(from: $0) ?? Self.plainISO8601Formatter.date(from: $0)
             } ?? .distantPast
 
             if payload["type"] as? String == "task_complete",
@@ -1408,6 +1617,8 @@ final class CodexManager: ObservableObject {
     func stopWatching() {
         sessionScanTimer?.invalidate()
         sessionScanTimer = nil
+        sessionEvents?.stop()
+        sessionEvents = nil
         rateLimitRefreshTimer?.invalidate()
         rateLimitRefreshTimer = nil
         nextRateLimitRefreshAt = nil
@@ -1429,9 +1640,17 @@ extension CodexManager {
     /// `--demo`: every session comes from `DemoDriver` instead of a rollout file.
     func demoApply(sessions: [CodexSession], states: [String: CodexState], rateLimits: CodexRateLimits) {
         availableSessions = sessions
-        sessionStates = states
+        // Named as the Codex app names a thread: by what it was asked.
+        let names = states.compactMapValues(\.lastUserPrompt)
+        if names != threadNames { threadNames = names }
+        // Rebuilt on every step, so what was withdrawn is marked again.
+        sessionStates = states.mapValues { state in
+            var state = state
+            if let id = state.inputRequest?.id { state.inputRequest?.withdrawn = BillWithdrawals.shared.hidesRequest(id) }
+            return state
+        }
         selectedSession = sessions.first
-        state = sessions.first.flatMap { states[$0.id] } ?? CodexState()
+        state = sessions.first.flatMap { sessionStates[$0.id] } ?? CodexState()
         self.rateLimits = rateLimits
     }
 

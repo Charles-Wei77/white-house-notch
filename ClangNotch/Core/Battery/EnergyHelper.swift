@@ -10,7 +10,7 @@ import XPC
 /// Each side checks the other's signature: the helper only answers this app signed by its team, and
 /// the app only talks to a helper signed by the team it is signed by itself.
 enum EnergyHelper {
-    static let label = "com.clangerror.ClangNotch.EnergyHelper"
+    static let label = "com.charles.whitehousenotch.EnergyHelper"
 
     enum State: Equatable { case notInstalled, needsApproval, installed }
 

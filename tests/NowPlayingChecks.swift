@@ -7,6 +7,9 @@ struct NowPlayingChecks {
     }
 
     static func main() {
+        for rate: Double in [8000, 11025, 16000, 44100, 48000, 96000] {
+            precondition(LevelAnalyzer(sampleRate: rate).safeBands, "Out-of-range spectrum read at \(rate) Hz")
+        }
         let t0 = Date()
         var p = NowPlayingCardPolicy()
         // The first reading is what already played: no card.

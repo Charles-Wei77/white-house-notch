@@ -79,7 +79,7 @@ final class UpdateChecker: NSObject, ObservableObject, UNUserNotificationCenterD
     /// windows (settings, 새로운 점, a sign-in) up.
     private static var nothingGoingOn: Bool {
         let agents = ClaudeCodeManager.shared.isWorkingOrAsking || CodexManager.shared.hasAnySessionActivity
-            || !CodexManager.shared.pendingInputRequests.isEmpty
+            || !CodexManager.shared.pendingInputRequests.isEmpty || GeminiManager.shared.hasAnySessionActivity
         let notchClosed = AirPodsDropdown.shared.notchState == .closed
         let windowUp = NSApp.windows.contains { $0.isVisible && $0.styleMask.contains(.titled) }
         debugLog("[Update] automatic install look: agents busy \(agents), notch closed \(notchClosed), window up \(windowUp)")
@@ -99,7 +99,9 @@ final class UpdateChecker: NSObject, ObservableObject, UNUserNotificationCenterD
     func syncWithSettings() {
         timer?.invalidate()
         timer = nil
-        guard AppSettings.shared.checkForUpdates else {
+        // White House fork (com.charles.whitehousenotch): upstream releases are a different app,
+        // so this copy never looks for, downloads or installs them.
+        guard !Self.isFork, AppSettings.shared.checkForUpdates else {
             availableVersion = nil
             readyVersion = nil
             return
@@ -109,7 +111,7 @@ final class UpdateChecker: NSObject, ObservableObject, UNUserNotificationCenterD
         center.setNotificationCategories([UNNotificationCategory(
             identifier: Self.readyCategory,
             actions: [UNNotificationAction(identifier: Self.installAction,
-                                           title: L("재시작해서 업데이트", "Restart to Update"))],
+                                           title: L("재시작해서 업데이트", "Restart to Update", "重启以更新"))],
             intentIdentifiers: [])])
         timer = Timer.scheduledTimer(withTimeInterval: 24 * 60 * 60, repeats: true) { _ in
             Task { @MainActor in await UpdateChecker.shared.check() }
@@ -119,8 +121,11 @@ final class UpdateChecker: NSObject, ObservableObject, UNUserNotificationCenterD
 
     /// "지금 확인": asks GitHub now, with 자동으로 받기 off too. Off, a newer version is only shown
     /// with its 받기 button; on, it is fetched as in the daily check.
+    /// This fork never updates itself from upstream's GitHub releases.
+    static let isFork = true
+
     func checkNow() {
-        guard !isChecking else { return }
+        guard !Self.isFork, !isChecking else { return }
         Task { await check(manual: true) }
     }
 
@@ -369,11 +374,11 @@ final class UpdateChecker: NSObject, ObservableObject, UNUserNotificationCenterD
             case .success(false):
                 // In place, but nothing reopened it: it runs from the next launch.
                 offerInstall = .failed(L("설치했지만 다시 열지 못했습니다. ClangNotch를 다시 실행하세요.",
-                                         "Installed, but it couldn't reopen. Open ClangNotch again."))
+                                         "Installed, but it couldn't reopen. Open ClangNotch again.", "已安装，但没能重新打开。请再打开一次 ClangNotch。"))
             case .failure(let error):
                 debugLog("[Update] \(offer.version) not installed: \(error)")
                 offerInstall = .failed(L("설치하지 못했습니다. 릴리스 페이지에서 받으세요.",
-                                         "Couldn't install it. Get it from the release page."))
+                                         "Couldn't install it. Get it from the release page.", "安装失败。请到发布页下载。"))
             }
         }
     }
@@ -390,14 +395,14 @@ final class UpdateChecker: NSObject, ObservableObject, UNUserNotificationCenterD
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
             guard granted else { return }
             let content = UNMutableNotificationContent()
-            content.title = L("ClangNotch \(version)이 나왔습니다", "ClangNotch \(version) is out")
+            content.title = L("ClangNotch \(version)이 나왔습니다", "ClangNotch \(version) is out", "ClangNotch \(version) 发布了")
             if ready {
                 content.body = AppSettings.shared.autoInstallUpdates
-                    ? L("받아 두었습니다. 에이전트가 쉴 때 자동으로 설치합니다", "Downloaded. It installs by itself once your agents are idle")
-                    : L("받아 두었습니다. 재시작하면 바뀝니다", "Downloaded. Restart to put it in place")
+                    ? L("받아 두었습니다. 에이전트가 쉴 때 자동으로 설치합니다", "Downloaded. It installs by itself once your agents are idle", "已下载。等 Agent 都空闲时会自动安装")
+                    : L("받아 두었습니다. 재시작하면 바뀝니다", "Downloaded. Restart to put it in place", "已下载。重启后生效")
                 content.categoryIdentifier = Self.readyCategory
             } else {
-                content.body = L("눌러서 받기", "Click to download")
+                content.body = L("눌러서 받기", "Click to download", "点击下载")
             }
             center.add(UNNotificationRequest(identifier: Self.notificationID, content: content, trigger: nil))
         }

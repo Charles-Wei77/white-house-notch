@@ -46,6 +46,9 @@ struct FuzzChecks {
     }
 
     static func main() {
+        precondition(tapHit([1], nth: -1) == nil && tapHit([1], nth: 0) == 1 && tapHit([], nth: 0) == nil)
+        precondition(!tapReturn(["tap", "1", "type", "--return"]))
+        precondition(tapReturn(["tap", "1", "type", "中文", "--return"]))
         headerVerdict()
         permissionText()
         permissionRisk()

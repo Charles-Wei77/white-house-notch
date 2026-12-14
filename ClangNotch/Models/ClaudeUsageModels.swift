@@ -124,11 +124,11 @@ struct ClaudeUsageData: Equatable {
             if hours >= 24 {
                 let days = hours / 24
                 let remainingHours = hours % 24
-                return L("\(days)일 \(remainingHours)시간", "\(days)d \(remainingHours)h")
+                return L("\(days)일 \(remainingHours)시간", "\(days)d \(remainingHours)h", "\(days)天\(remainingHours)小时")
             } else if hours > 0 {
-                return L("\(hours)시간 \(minutes)분", "\(hours)h \(minutes)m")
+                return L("\(hours)시간 \(minutes)분", "\(hours)h \(minutes)m", "\(hours)小时\(minutes)分")
             } else {
-                return L("\(minutes)분", "\(minutes)m")
+                return L("\(minutes)분", "\(minutes)m", "\(minutes)分")
             }
         }
 
@@ -191,22 +191,22 @@ enum ClaudeUsageError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noData:
-            return L("사용량 응답이 비어 있습니다", "No usage data received")
+            return L("사용량 응답이 비어 있습니다", "No usage data received", "没收到用量数据")
         case .noCredentials:
-            return L("Claude Code 로그인을 찾지 못했습니다. 먼저 Claude Code에 로그인하세요.", "Claude Code login not found. Sign in with Claude Code first.")
+            return L("Claude Code 로그인을 찾지 못했습니다. 먼저 Claude Code에 로그인하세요.", "Claude Code login not found. Sign in with Claude Code first.", "找不到 Claude Code 登录信息。请先在 Claude Code 里登录。")
         case .networkError(let error):
-            return L("네트워크 오류: ", "Network error: ") + error.localizedDescription
+            return L("네트워크 오류: ", "Network error: ", "网络错误：") + error.localizedDescription
         case .unauthorized:
             return L("Claude Code 로그인이 거부되었습니다. Claude Code에서 다시 로그인하세요.",
-                     "Claude Code's login was refused. Sign in again in Claude Code.")
+                     "Claude Code's login was refused. Sign in again in Claude Code.", "Claude Code 的登录被拒绝了。请在 Claude Code 里重新登录。")
         case .rateLimited:
-            return L("요청이 너무 많습니다. 잠시 후 다시 시도합니다.", "Too many requests. Trying again shortly.")
+            return L("요청이 너무 많습니다. 잠시 후 다시 시도합니다.", "Too many requests. Trying again shortly.", "请求太频繁，稍后重试。")
         case .httpError(let code):
-            return L("HTTP 오류 \(code)", "HTTP error \(code)")
+            return L("HTTP 오류 \(code)", "HTTP error \(code)", "HTTP 错误 \(code)")
         case .needsReauth:
-            return L("눌러서 사용량 읽기를 허용하세요", "Tap to authorize usage access")
+            return L("눌러서 사용량 읽기를 허용하세요", "Tap to authorize usage access", "点按授权读取用量")
         case .tokenExpired:
-            return L("Claude Code 토큰이 만료되었습니다. Claude Code를 실행하면 갱신됩니다.", "Claude Code token expired. Run Claude Code to renew it.")
+            return L("Claude Code 토큰이 만료되었습니다. Claude Code를 실행하면 갱신됩니다.", "Claude Code token expired. Run Claude Code to renew it.", "Claude Code 的令牌过期了。运行一下 Claude Code 即可续期。")
         }
     }
 }

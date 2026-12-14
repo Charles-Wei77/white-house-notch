@@ -66,8 +66,8 @@ enum SessionAppDestination: Equatable, Sendable {
     /// connection, if any, isn't known. Its button says 확인 and only clears the notice
     /// (`acknowledgesOnly`).
     var openTitle: String {
-        if acknowledgesOnly { return L("확인", "OK") }
-        return isTerminal ? L("터미널 열기", "Open terminal") : L("GUI 열기", "Open app")
+        if acknowledgesOnly { return L("확인", "OK", "好") }
+        return isTerminal ? L("터미널 열기", "Open terminal", "打开终端") : L("GUI 열기", "Open app", "打开 App")
     }
 
     var acknowledgesOnly: Bool { self == .ssh }
@@ -108,7 +108,7 @@ enum SessionAppLauncher {
     /// The Claude desktop app shows one of its sessions (`local_…`) at this address, the one
     /// behind its Dock menu's "Continue". Undocumented: read from 4.23118.0 and tried on
     /// 2026-11-10. An archived session lands on the app's Code page instead.
-    static func claudeLink(session: String) -> URL? {
+    nonisolated static func claudeLink(session: String) -> URL? {
         session.hasPrefix("local_") ? URL(string: "claude://code/continue?session=\(session)") : nil
     }
 

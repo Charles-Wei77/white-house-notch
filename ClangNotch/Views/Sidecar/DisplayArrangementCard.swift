@@ -56,7 +56,7 @@ struct DisplayArrangementCard: View {
                 map(in: geometry.size)
             }
             .frame(height: Self.mapHeight)
-            Text(L("화면을 끌어 위치를 바꿉니다", "Drag a screen to move it"))
+            Text(L("화면을 끌어 위치를 바꿉니다", "Drag a screen to move it", "拖动屏幕来移动它"))
                 .font(.system(size: 10))
                 .foregroundColor(NotchPalette.ink.opacity(0.5))
         }
@@ -105,7 +105,7 @@ struct DisplayArrangementCard: View {
                 screen(display, focused: display.id == focus)
                     .frame(width: width, height: height)
                     .contextMenu {
-                        Button(L("주 화면으로 사용", "Use as Main Display")) {
+                        Button(L("주 화면으로 사용", "Use as Main Display", "设为主显示器")) {
                             let layout = displays
                             Task.detached(priority: .userInitiated) { Self.makeMain(display.id, in: layout) }
                         }

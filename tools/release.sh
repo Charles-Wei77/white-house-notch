@@ -18,7 +18,7 @@ set -euo pipefail
 check_energy_helper() {
     local helper="$1/Contents/MacOS/ClangNotchEnergyHelper"
     local developer_id='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
-    codesign --verify --strict -R "=$developer_id and certificate leaf[subject.OU] = \"$2\" and identifier \"com.clangerror.ClangNotch.EnergyHelper\"" "$helper" \
+    codesign --verify --strict -R "=$developer_id and certificate leaf[subject.OU] = \"$2\" and identifier \"com.charles.whitehousenotch.EnergyHelper\"" "$helper" \
         || { echo "Energy helper: not signed with this team's Developer ID" >&2; return 1; }
     # Read whole first: `| grep -q` stops reading at the match and the writer dies of SIGPIPE,
     # which pipefail turns into a failed check (exit 141; zsh hid it when this was tried).
@@ -29,7 +29,7 @@ check_energy_helper() {
     text=$(strings "$helper")
     [[ $text == *"get-task-allow"* ]] \
         || { echo "Energy helper: built without the release caller check" >&2; return 1; }
-    [ -f "$1/Contents/Library/LaunchDaemons/com.clangerror.ClangNotch.EnergyHelper.plist" ] \
+    [ -f "$1/Contents/Library/LaunchDaemons/com.charles.whitehousenotch.EnergyHelper.plist" ] \
         || { echo "Energy helper: launchd plist missing" >&2; return 1; }
 }
 

@@ -1,5 +1,30 @@
 import Foundation
 
+/// The agents the notch follows. One type everywhere, switched over in full, so a new agent
+/// doesn't compile until every place says what it does with it.
+enum AgentKind: Sendable {
+    case claude, codex
+    /// Antigravity (`GeminiManager`).
+    case gemini
+
+    var name: String {
+        switch self {
+        case .claude: "Claude Code"
+        case .codex: "Codex"
+        case .gemini: "Antigravity"
+        }
+    }
+
+    /// The brief's mark beside a session; Antigravity's is the one its app button has.
+    var symbol: String {
+        switch self {
+        case .claude: "sparkle"
+        case .codex: "chevron.left.forwardslash.chevron.right"
+        case .gemini: "atom"
+        }
+    }
+}
+
 struct AgentInputOption: Equatable {
     let label: String
     let description: String
@@ -14,6 +39,68 @@ struct AgentInputQuestion: Equatable {
 
 
 /// A turn that just finished normally; the 완료 드롭다운 shows it and the Done wing opens its session.
+/// 等你 / 在办 / 已收尾: how a session stands, read in one place. The notch's count, the list's
+/// order and wording, the reminder, the scan's pace, what holds an update back and the brief's
+/// 待签 all go by it, so none of them can read the same session differently.
+enum SessionStanding: Equatable {
+    /// 等你, stopped mid-turn: a permission or a question it can't go on without.
+    case blocked
+    /// 等你, turn over: it finished and left a next step to choose.
+    case asked
+    /// 在办.
+    case working
+    /// 已收尾: finished, nothing asked.
+    case done
+
+    var waitsOnYou: Bool { self == .blocked || self == .asked }
+    /// Its turn isn't over: it works, or it stopped in the middle for the user. What rings
+    /// again, can't be closed by hand, keeps the scan fast and holds an update back.
+    var isUnderway: Bool { self == .blocked || self == .working }
+
+    /// How a reply closes. The agents here end a task's reply with a status line (the user's
+    /// `~/.claude/CLAUDE.md`): 收尾了 when it is all done and checked, 没收尾：… with what is left
+    /// and who it waits for when it isn't.
+    enum Ending: Equatable {
+        /// 收尾了.
+        case finished
+        /// 没收尾：…, or a last line that is a question: the turn is over but the matter isn't.
+        case open(String)
+        /// Neither: an answer, an explanation.
+        case plain
+    }
+
+    static func withoutTrailingCitations(_ reply: String) -> String {
+        let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasSuffix("</oai-mem-citation>"),
+              let block = text.range(of: "<oai-mem-citation>", options: .backwards) else { return text }
+        return text[..<block.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func ending(of reply: String?) -> Ending {
+        guard let reply else { return .plain }
+        let text = withoutTrailingCitations(reply)
+        let start = text.lastIndex(where: \.isNewline).map { text.index(after: $0) } ?? text.startIndex
+        let line = text[start...].trimmingCharacters(in: CharacterSet(charactersIn: "#*>-`_ \t"))
+        if line.hasPrefix("没收尾") { return .open(line) }
+        if line.hasSuffix("？") || line.hasSuffix("?") { return .open(line) }
+        if line.hasPrefix("收尾了") { return .finished }
+        return .plain
+    }
+
+    /// A reply's first line that has words in it, with Markdown markers stripped and a link
+    /// down to its words.
+    static func headline(of text: String) -> String? {
+        for line in withoutTrailingCitations(text).split(whereSeparator: \.isNewline) {
+            let text = line.trimmingCharacters(in: CharacterSet(charactersIn: "#*>-`_ \t"))
+            if !text.isEmpty {
+                return text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+                    .replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+            }
+        }
+        return nil
+    }
+}
+
 struct CompletedTurn: Equatable {
     let id = UUID()
     let sessionId: String
@@ -22,13 +109,7 @@ struct CompletedTurn: Equatable {
     let elapsed: TimeInterval?
 
     /// First line of the answer that has words in it, with Markdown markers stripped.
-    var headline: String? {
-        for line in answer.split(whereSeparator: \.isNewline) {
-            let text = line.trimmingCharacters(in: CharacterSet(charactersIn: "#*>-`_ \t"))
-            if !text.isEmpty { return text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "") }
-        }
-        return nil
-    }
+    var headline: String? { SessionStanding.headline(of: answer) }
 }
 
 /// What an editing tool changed, for the 세션 화면's diff: the removed and added lines,
@@ -110,5 +191,15 @@ struct ToolChange: Equatable {
     private static func make(file: String, lines: [Line]) -> ToolChange? {
         guard !lines.isEmpty else { return nil }
         return ToolChange(file: file, lines: Array(lines.prefix(maxLines)))
+    }
+}
+
+/// How long a tool ran, as its row and the closed wing print it: "850ms", "12.3s", "2m 5s".
+/// One wording for Claude's, Codex's and Antigravity's tools.
+enum ToolDuration {
+    static func text(milliseconds ms: Int) -> String {
+        if ms < 1000 { return "\(ms)ms" }
+        if ms < 60000 { return String(format: "%.1fs", Double(ms) / 1000.0) }
+        return "\(ms / 60000)m \(ms / 1000 % 60)s"
     }
 }

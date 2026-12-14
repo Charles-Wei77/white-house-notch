@@ -24,8 +24,8 @@ final class NowPlayingLevels {
     private var pid: pid_t?
     private var generation = 0
     private var guardTimer: Timer?
-    private let queue = DispatchQueue(label: "com.clangerror.ClangNotch.levels", qos: .userInitiated)
-    nonisolated static let log = Logger(subsystem: "com.clangerror.ClangNotch", category: "NowPlayingLevels")
+    private let queue = DispatchQueue(label: "com.charles.whitehousenotch.levels", qos: .userInitiated)
+    nonisolated static let log = Logger(subsystem: "com.charles.whitehousenotch", category: "NowPlayingLevels")
 
     /// Nothing can draw the bars while the notch is hidden for a full-screen app
     /// and no 미디어 드롭다운 is out: no tap and no FFT meanwhile. The tap is made again when
@@ -247,6 +247,7 @@ final class LevelAnalyzer {
         let binWidth = sampleRate / Double(Self.size)
         bins = (0..<Self.bandCount).map { band in
             let low = max(1, Int(Self.edges[band] / binWidth))
+            guard low < Self.size / 2 else { return 1..<1 }
             let high = max(low + 1, min(Self.size / 2, Int(Self.edges[band + 1] / binWidth)))
             return low..<high
         }
@@ -320,7 +321,9 @@ final class LevelAnalyzer {
         for band in 0..<Self.bandCount {
             let range = bins[band]
             var mean: Float = 0
-            power.withUnsafeBufferPointer { vDSP_meanv($0.baseAddress! + range.lowerBound, 1, &mean, vDSP_Length(range.count)) }
+            if !range.isEmpty {
+                power.withUnsafeBufferPointer { vDSP_meanv($0.baseAddress! + range.lowerBound, 1, &mean, vDSP_Length(range.count)) }
+            }
             // Each band against its own average of the last second or so, on a log scale, a
             // third of it the whole sound's beat: a beat springs the bars up, the gap after it
             // drops them, a held sound sits halfway. Against the recent loudest (before) a song

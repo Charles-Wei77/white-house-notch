@@ -24,6 +24,6 @@ enum ContextCompaction {
 
     static func note(used: Int, limit: Int) -> String {
         let p = percent(used: used, limit: limit)
-        return L("컨텍스트 \(p)% · 곧 압축될 수 있음", "Context \(p)% · may compact soon")
+        return L("컨텍스트 \(p)% · 곧 압축될 수 있음", "Context \(p)% · may compact soon", "上下文 \(p)% · 可能很快压缩")
     }
 }

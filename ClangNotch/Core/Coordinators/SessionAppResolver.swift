@@ -53,6 +53,130 @@ enum SessionAppResolver {
         return nil
     }
 
+    /// Whether the Claude desktop app still has one of its sessions (`local_…`) to go to: it
+    /// has a record in the session store and isn't archived.
+    static func claudeDesktopSessionIsOpen(_ session: String) -> Bool {
+        guard session.hasPrefix("local_"), let files = FileManager.default.enumerator(at: claudeSessionStore, includingPropertiesForKeys: nil)
+        else { return false }
+        for case let file as URL in files where file.lastPathComponent == session + ".json" {
+            return claudeDesktopRecord(file).map { !$0.archived } ?? false
+        }
+        return false
+    }
+
+    /// The name the Claude desktop app shows for one of its sessions (`local_…`), from its
+    /// record in the session store. nil without one, or when another session that isn't
+    /// archived has the same name: the app's window then can't say which one it shows.
+    static func claudeDesktopTitle(session: String) -> String? {
+        guard session.hasPrefix("local_"),
+              let files = FileManager.default.enumerator(at: claudeSessionStore, includingPropertiesForKeys: nil) else { return nil }
+        var titles: [String: String] = [:]   // session id → title, for sessions not archived
+        for case let file as URL in files where file.pathExtension == "json" && file.lastPathComponent.hasPrefix("local_") {
+            guard let record = claudeDesktopRecord(file), !record.archived,
+                  let title = record.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { continue }
+            titles[file.deletingPathExtension().lastPathComponent] = title
+        }
+        guard let title = titles[session], titles.values.filter({ $0 == title }).count == 1 else { return nil }
+        return title
+    }
+
+    private static var claudeSessionStore: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
+    }
+
+    /// A session record's `title` and `isArchived`. Both sit in the first kilobyte of a record
+    /// that runs to half a megabyte (its connector settings), and there are hundreds of
+    /// records: parsing them all took most of a second (measured 2026-11-30: 561 records,
+    /// 232 MB), too long to ask before every dropdown. The start of the file is read first and
+    /// the whole record only when the two aren't both there.
+    static func claudeDesktopRecord(_ file: URL) -> (title: String?, archived: Bool)? {
+        if let handle = try? FileHandle(forReadingFrom: file) {
+            defer { try? handle.close() }
+            if let head = try? handle.read(upToCount: 8192), let found = topLevel(["title", "isArchived"], inStartOf: head),
+               found.count == 2 {
+                return (found["title"] as? String, found["isArchived"] as? Bool == true)
+            }
+        }
+        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe),
+              let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return (record["title"] as? String, record["isArchived"] as? Bool == true)
+    }
+
+    /// The values of `keys` among the top-level members of the JSON object `head` starts,
+    /// as far as `head` holds them whole. Members of nested objects and arrays don't count:
+    /// a `title` inside another member isn't the record's. nil when `head` isn't an object.
+    static func topLevel(_ keys: Set<String>, inStartOf head: Data) -> [String: Any]? {
+        let bytes = [UInt8](head)
+        var i = 0
+        func skipSpace() { while i < bytes.count, [0x20, 0x09, 0x0A, 0x0D].contains(bytes[i]) { i += 1 } }
+        /// The end of the string starting at `i` (a quote), exclusive; nil when it runs past `head`.
+        func stringEnd() -> Int? {
+            var j = i + 1
+            while j < bytes.count {
+                if bytes[j] == 0x5C { j += 2; continue }
+                if bytes[j] == 0x22 { return j + 1 }
+                j += 1
+            }
+            return nil
+        }
+        /// The end of the value starting at `i`, exclusive; nil when it runs past `head`.
+        func valueEnd() -> Int? {
+            guard i < bytes.count else { return nil }
+            if bytes[i] == 0x22 { return stringEnd() }
+            if bytes[i] == 0x7B || bytes[i] == 0x5B {
+                var depth = 0
+                var j = i
+                while j < bytes.count {
+                    switch bytes[j] {
+                    case 0x22:
+                        let saved = i
+                        i = j
+                        guard let end = stringEnd() else { i = saved; return nil }
+                        i = saved
+                        j = end
+                        continue
+                    case 0x7B, 0x5B: depth += 1
+                    case 0x7D, 0x5D:
+                        depth -= 1
+                        if depth == 0 { return j + 1 }
+                    default: break
+                    }
+                    j += 1
+                }
+                return nil
+            }
+            var j = i
+            while j < bytes.count, ![0x2C, 0x7D, 0x20, 0x09, 0x0A, 0x0D].contains(bytes[j]) { j += 1 }
+            return j < bytes.count ? j : nil
+        }
+        skipSpace()
+        guard i < bytes.count, bytes[i] == 0x7B else { return nil }
+        i += 1
+        var found: [String: Any] = [:]
+        while found.count < keys.count {
+            skipSpace()
+            guard i < bytes.count, bytes[i] == 0x22, let keyEnd = stringEnd(),
+                  let key = try? JSONSerialization.jsonObject(with: Data(bytes[i..<keyEnd]), options: .fragmentsAllowed) as? String
+            else { break }
+            i = keyEnd
+            skipSpace()
+            guard i < bytes.count, bytes[i] == 0x3A else { break }
+            i += 1
+            skipSpace()
+            guard let end = valueEnd() else { break }
+            if keys.contains(key),
+               let value = try? JSONSerialization.jsonObject(with: Data(bytes[i..<end]), options: .fragmentsAllowed) {
+                found[key] = value
+            }
+            i = end
+            skipSpace()
+            guard i < bytes.count, bytes[i] == 0x2C else { break }
+            i += 1
+        }
+        return found
+    }
+
     // MARK: - Terminals
 
     /// What a terminal leaves in a process it starts.
@@ -320,6 +444,36 @@ enum SessionAppResolver {
             var buffer = [CChar](repeating: 0, count: 64)
             return proc_name(pid, &buffer, UInt32(buffer.count)) > 0 && String(cString: buffer) == name
         }
+    }
+
+    // MARK: - Antigravity CLI and app
+
+    /// The process running a conversation: it holds `presence/<conversation id>.lock` open while
+    /// it runs (`agy`, or the app's `language_server` for the conversation open in it). nil once
+    /// it exits.
+    static func geminiProcess(conversationId: String, host: GeminiHost) -> pid_t? {
+        guard UUID(uuidString: conversationId) != nil else { return nil }
+        let lock = host.presence.appendingPathComponent("\(conversationId).lock")
+        guard FileManager.default.fileExists(atPath: lock.path) else { return nil }
+        return output("/usr/sbin/lsof", ["-a", "-c", host.processName, "-t", "--", lock.path])
+            .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }.first
+    }
+
+    /// Every conversation the host runs now, with its process: the presence locks its processes
+    /// hold, in one lsof (`-F pn`: a `p<pid>` line, then an `n<path>` line per file).
+    static func geminiLiveConversations(host: GeminiHost) -> [String: pid_t] {
+        let presence = host.presence
+        guard FileManager.default.fileExists(atPath: presence.path) else { return [:] }
+        var live: [String: pid_t] = [:]
+        var pid: pid_t?
+        for line in output("/usr/sbin/lsof", ["-a", "-c", host.processName, "-F", "pn", "+d", presence.path]).split(separator: "\n") {
+            if line.hasPrefix("p") {
+                pid = pid_t(line.dropFirst())
+            } else if line.hasPrefix("n"), line.hasSuffix(".lock"), let pid {
+                live[URL(fileURLWithPath: String(line.dropFirst())).deletingPathExtension().lastPathComponent] = pid
+            }
+        }
+        return live
     }
 
     static func application(containing executable: String) -> SessionAppDestination? {

@@ -10,7 +10,7 @@ struct AudioMixerView: View {
             VStack(spacing: 8) {
                 if let holder = manager.micHolder { micWarningBanner(holder) }
                 if manager.apps.isEmpty {
-                    Text(L("소리를 내는 앱 없음", "No apps playing audio"))
+                    Text(L("소리를 내는 앱 없음", "No apps playing audio", "没有 App 在播放声音"))
                         .font(.system(size: 12))
                         .foregroundColor(NotchPalette.ink.opacity(0.5))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -34,10 +34,10 @@ struct AudioMixerView: View {
                 .font(.system(size: 12))
                 .foregroundColor(pending)
             VStack(alignment: .leading, spacing: 1) {
-                Text(L("\(app) 마이크 사용 중", "\(app) is using the mic"))
+                Text(L("\(app) 마이크 사용 중", "\(app) is using the mic", "\(app) 正在使用麦克风"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(NotchPalette.ink.opacity(0.9))
-                Text(L("블루투스로 볼륨 줄이면 통화가 끊길 수 있어요", "Lowering volume over Bluetooth can drop the call"))
+                Text(L("블루투스로 볼륨 줄이면 통화가 끊길 수 있어요", "Lowering volume over Bluetooth can drop the call", "通过蓝牙调低音量可能会让通话断开"))
                     .font(.system(size: 10))
                     .foregroundColor(NotchPalette.ink.opacity(0.5))
             }

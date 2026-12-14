@@ -19,7 +19,7 @@ enum UpdateInstaller {
     /// Where a checked update waits for the restart. Spotlight skips a `.noindex` folder.
     static var stagingFolder: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("com.clangerror.ClangNotch/Update.noindex")
+            .appendingPathComponent("com.charles.whitehousenotch/Update.noindex")
     }
 
     /// The release's disk image, kept as downloaded. A waiting `.app` was picked up by

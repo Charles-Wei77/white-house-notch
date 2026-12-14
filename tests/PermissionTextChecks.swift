@@ -42,6 +42,24 @@ struct PermissionTextChecks {
         let huge = PermissionText(String(repeating: "y", count: PermissionText.maxCharacters + 1))
         precondition(huge.isTooLong && !huge.isWhole && huge.full.count == 2_000,
                      "A huge request is cut for display and can't be allowed from the notch")
+        func action(_ text: PermissionText, risk: Bool = false, unread: Bool = false,
+                    expanded: Bool = false, end: Bool = false) -> PermissionText.Action {
+            text.action(blockedByRisk: risk, allowUnread: unread, expanded: expanded, seenEnd: end)
+        }
+        precondition(action(short) == .allow)
+        precondition(action(spoof) == .review && action(long, end: true) == .review)
+        precondition(action(long, expanded: true) == .scroll)
+        precondition(action(long, expanded: true, end: true) == .allow)
+        precondition(action(long, unread: true) == .allow)
+        precondition(action(huge, expanded: true, end: true) == .handBack)
+        precondition(action(huge, unread: true) == .handBack, "Unscanned input stays in the original app")
+        precondition(action(short, risk: true, unread: true) == .handBack)
+        precondition(action(long, risk: true, expanded: true, end: true) == .handBack)
+        // The stand-in `L` answers in Korean, so a mode that has a name doesn't come back as it went in.
+        for mode in ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"] {
+            precondition(PermissionModeName.label(mode) != mode, "\(mode) has words of its own")
+        }
+        precondition(PermissionModeName.label("somethingNew") == "somethingNew", "A mode not known yet shows as the hook names it")
         print("PermissionTextChecks: all passed")
     }
 }

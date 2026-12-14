@@ -16,10 +16,10 @@ struct ClipboardHistoryView: View {
                     Image(systemName: "doc.on.clipboard")
                         .font(.system(size: 22, weight: .light))
                         .foregroundColor(NotchPalette.ink.opacity(0.3))
-                    Text(L("클립보드 기록 없음", "No clipboard history yet"))
+                    Text(L("클립보드 기록 없음", "No clipboard history yet", "还没有剪贴板历史"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(NotchPalette.ink.opacity(0.5))
-                    Text(L("글·이미지·파일을 복사하면 여기에 쌓입니다. 누르면 다시 복사합니다.", "Text, images and files you copy collect here. Click one to copy it again."))
+                    Text(L("글·이미지·파일을 복사하면 여기에 쌓입니다. 누르면 다시 복사합니다.", "Text, images and files you copy collect here. Click one to copy it again.", "你复制的文字、图片和文件会收集在这里。点一项可再次复制。"))
                         .font(.system(size: 10))
                         .foregroundColor(NotchPalette.ink.opacity(0.35))
                 }
@@ -45,12 +45,12 @@ struct ClipboardHistoryView: View {
     /// Count on the left, clear on the right (pins stay), like cyclop's clipboard footer.
     private var footer: some View {
         HStack {
-            Text(L("\(manager.items.count)개", "\(manager.items.count) items"))
+            Text(L("\(manager.items.count)개", "\(manager.items.count) items", "\(manager.items.count) 项"))
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
                 .foregroundColor(NotchPalette.ink.opacity(0.4))
             Spacer()
             if manager.items.contains(where: { !$0.isPinned }) {
-                Button(manager.items.contains(where: \.isPinned) ? L("고정 빼고 지우기", "Clear unpinned") : L("모두 지우기", "Clear all")) {
+                Button(manager.items.contains(where: \.isPinned) ? L("고정 빼고 지우기", "Clear unpinned", "清除未固定的") : L("모두 지우기", "Clear all", "全部清除")) {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { manager.clearUnpinned() }
                 }
                 .buttonStyle(NotchPressButtonStyle())
@@ -99,7 +99,7 @@ private struct ClipboardRowView: View {
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if copied {
-                    Label(L("복사됨", "Copied"), systemImage: "checkmark")
+                    Label(L("복사됨", "Copied", "已复制"), systemImage: "checkmark")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(NotchPalette.accent)
                         .padding(.top, 1)
@@ -124,10 +124,10 @@ private struct ClipboardRowView: View {
             if hovering && !copied {
                 HStack(spacing: 2) {
                     rowAction(item.isPinned ? "pin.slash" : "pin",
-                              help: item.isPinned ? L("고정 풀기", "Unpin") : L("고정", "Pin")) {
+                              help: item.isPinned ? L("고정 풀기", "Unpin", "取消固定") : L("고정", "Pin", "固定")) {
                         manager.togglePin(item)
                     }
-                    rowAction("xmark", help: L("지우기", "Delete")) {
+                    rowAction("xmark", help: L("지우기", "Delete", "删除")) {
                         manager.remove(item)
                     }
                 }
@@ -163,8 +163,8 @@ private struct ClipboardRowView: View {
 
     private func relativeTime(_ date: Date) -> String {
         let seconds = Int(-date.timeIntervalSinceNow)
-        if seconds < 60 { return L("방금", "now") }
-        if seconds < 3600 { return L("\(seconds / 60)분 전", "\(seconds / 60)m ago") }
-        return L("\(seconds / 3600)시간 전", "\(seconds / 3600)h ago")
+        if seconds < 60 { return L("방금", "now", "现在") }
+        if seconds < 3600 { return L("\(seconds / 60)분 전", "\(seconds / 60)m ago", "\(seconds / 60) 分钟前") }
+        return L("\(seconds / 3600)시간 전", "\(seconds / 3600)h ago", "\(seconds / 3600) 小时前")
     }
 }

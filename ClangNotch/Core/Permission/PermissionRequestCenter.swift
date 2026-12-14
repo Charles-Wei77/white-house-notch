@@ -1,12 +1,11 @@
-import Foundation
+import AppKit
 import Combine
+import UserNotifications
 
 /// A tool approval waiting on the 권한 드롭다운.
 struct PermissionRequestItem: Identifiable, Equatable {
-    enum Agent { case claude, codex }
-
     let id = UUID()
-    let agent: Agent
+    let agent: AgentKind
     /// The watched session's id in its manager, when the transcript is one we watch.
     let sessionId: String?
     let projectName: String
@@ -16,6 +15,11 @@ struct PermissionRequestItem: Identifiable, Equatable {
     /// Signs of danger; any of them keeps 허용 off in the notch.
     let risks: [PermissionRisk]
     let receivedAt: Date
+    /// The session's permission mode as the hook gave it ("default", "acceptEdits", "plan", …):
+    /// why this one is being asked at all. nil when the hook didn't say.
+    var mode: String? = nil
+    var turnID: String? = nil
+    var toolID: String? = nil
 }
 
 /// Holds `PermissionRequest` hooks from Claude Code and Codex until the notch answers.
@@ -47,23 +51,39 @@ final class PermissionRequestCenter: ObservableObject {
     /// Claude sessions whose AskUserQuestion the 질문 드롭다운 can answer right now.
     @Published private(set) var answerableQuestionSessions: Set<String> = []
     private struct HeldQuestion {
+        let toolID: String?
+        let questions: [AgentInputQuestion]
         let input: [String: Any]
         let reply: HookReply
         let timeout: Task<Void, Never>
         /// Set once the question shows in the session; its disappearing then means answered.
         var seenPending = false
+
+        func matches(_ request: ClaudeInputRequest) -> Bool {
+            !request.isWrapUp && (toolID == nil || toolID == request.id) && questions == request.questions
+        }
     }
     private var heldQuestions: [String: HeldQuestion] = [:]
 
     /// Claude sessions whose next-step box the 다음 단계 드롭다운 can answer right now.
     @Published private(set) var answerableNextStepSessions: Set<String> = []
     private struct HeldNextStep {
+        let requestID: String
         let reply: HookReply
         let timeout: Task<Void, Never>
     }
     private var heldNextSteps: [String: HeldNextStep] = [:]
+    /// Held boxes whose answer can't reach their conversation yet, and when that was last asked.
+    private var unreachableNextSteps: Set<String> = []
+    private var lastReachCheck = Date.distantPast
     /// Under the next-step hook's 600s curl limit.
     private static let nextStepWaitLimit: TimeInterval = 590
+    /// Sessions whose answer is being typed into the Claude app, so a second click
+    /// doesn't send it twice.
+    private var realSending: Set<String> = []
+    /// A short line when an answer couldn't be sent (a next-step box's, a Codex question's);
+    /// the notch and the White House window show it for a few seconds.
+    @Published private(set) var deliveryNote: String?
 
     private init() {}
 
@@ -78,8 +98,9 @@ final class PermissionRequestCenter: ObservableObject {
             return
         }
         let transcript = json["transcript_path"] as? String ?? ""
-        let agent: PermissionRequestItem.Agent = transcript.contains("/.codex/") ? .codex : .claude
+        let agent: AgentKind = transcript.contains("/.codex/") ? .codex : .claude
         if toolName == Self.questionTool {
+            let toolID = json["tool_use_id"] as? String
             // A question on an SSH host, held by the hook script there (`RemoteClaudeManager`).
             // Its session is made by the PreToolUse event, which is posted in the background
             // and can land a moment later.
@@ -87,8 +108,9 @@ final class PermissionRequestCenter: ObservableObject {
                 let input = json["tool_input"] as? [String: Any] ?? [:]
                 Task { [weak self] in
                     for _ in 0..<8 {
+                        guard UICoordinator.shared.isVisible else { reply.send(nil); return }
                         if let sessionId = ClaudeCodeManager.shared.remoteSessionId(conversation: conversation) {
-                            self?.holdQuestion(sessionId: sessionId, input: input, reply: reply)
+                            self?.holdQuestion(sessionId: sessionId, toolID: toolID, input: input, reply: reply)
                             return
                         }
                         try? await Task.sleep(for: .milliseconds(250))
@@ -99,7 +121,7 @@ final class PermissionRequestCenter: ObservableObject {
             }
             // Claude asks its questions through here too; the answer goes back as the input.
             if agent == .claude, let sessionId = ClaudeCodeManager.shared.sessionId(forTranscript: transcript) {
-                holdQuestion(sessionId: sessionId, input: json["tool_input"] as? [String: Any] ?? [:], reply: reply)
+                holdQuestion(sessionId: sessionId, toolID: toolID, input: json["tool_input"] as? [String: Any] ?? [:], reply: reply)
             } else {
                 reply.send(nil)
             }
@@ -112,9 +134,29 @@ final class PermissionRequestCenter: ObservableObject {
         let sessionId: String? = switch agent {
         case .claude: ClaudeCodeManager.shared.sessionId(forTranscript: transcript)
         case .codex: CodexManager.shared.availableSessions.first { $0.jsonlFile.path == transcript }?.id
+        // Antigravity asks nothing through a hook.
+        case .gemini: nil
+        }
+        // Unknown tasks and non-interactive modes go straight back to the agent.
+        // In particular, do not hold an automatic review for the 30-second timer.
+        guard let sessionId, let mode = json["permission_mode"] as? String,
+              ["default", "acceptEdits", "plan"].contains(mode),
+              json["hook_event_name"] as? String == "PermissionRequest",
+              agent != .codex || json["session_id"] as? String == sessionId else {
+            let why = sessionId == nil ? "session unknown" : "mode \(json["permission_mode"] as? String ?? "not given")"
+            AttentionLog.write("passed: \(agent.name) \(toolName) permission, \(why)")
+            reply.send(nil)
+            return
         }
         let cwd = json["cwd"] as? String ?? ""
-        let detail = Self.detail(of: json["tool_input"] as? [String: Any] ?? [:], toolName: toolName)
+        let input = json["tool_input"] as? [String: Any] ?? [:]
+        // For patches, detail() can shorten a large command to a few filenames.
+        if toolName == "apply_patch", let command = input["command"] as? String,
+           command.utf8.count > PermissionText.maxCharacters {
+            reply.send(nil)
+            return
+        }
+        let detail = Self.detail(of: input, toolName: toolName)
         let item = PermissionRequestItem(
             agent: agent,
             sessionId: sessionId,
@@ -122,49 +164,124 @@ final class PermissionRequestCenter: ObservableObject {
             toolName: toolName,
             text: PermissionText(detail),
             risks: PermissionRisk.found(in: detail, toolName: toolName),
-            receivedAt: Date()
+            receivedAt: Date(),
+            mode: mode, turnID: json["turn_id"] as? String, toolID: json["tool_use_id"] as? String
         )
-        queue.append(item)
+        if let why = presentBlock(item) {
+            AttentionLog.write("passed: \(agent.name) \(toolName) permission, \(why)")
+            reply.send(nil)
+            return
+        }
+        // The session's own prompt is in front of the user (Claude's shows while the hook
+        // waits) or will be the moment the hook ends (Codex's): it is answered there.
+        if let isWatched = AttentionGate.watcher(for: agent, sessionId: sessionId) {
+            Task { [weak self] in
+                if await isWatched() {
+                    AttentionLog.write("passed: \(toolName) permission, its conversation is on screen")
+                    reply.send(nil)
+                } else {
+                    self?.enqueue(item, reply: reply)
+                }
+            }
+            return
+        }
+        enqueue(item, reply: reply)
+    }
+
+    private func canPresent(_ item: PermissionRequestItem) -> Bool { presentBlock(item) == nil }
+
+    /// Why the notch can't take this one (it goes back to the agent's own prompt), in the
+    /// attention log's words; nil when it can.
+    private func presentBlock(_ item: PermissionRequestItem) -> String? {
+        guard let sessionId = item.sessionId else { return "session unknown" }
+        if item.text.isTooLong { return "too long to read here" }
+        if Date().timeIntervalSince(item.receivedAt) >= Self.waitLimit { return "waited too long" }
+        if !item.risks.isEmpty && !AppSettings.shared.permissionAllowFlagged { return "flagged" }
+        switch item.agent {
+        case .codex:
+            guard AppSettings.shared.showSourceCodex else { return "Codex hidden" }
+            guard let state = CodexManager.shared.sessionStates[sessionId] else { return "session not read yet" }
+            if state.canReviewPermission(turnID: item.turnID) { return nil }
+            if !state.isTurnInProgress { return "turn over" }
+            return item.turnID == state.permissionTurnID ? "reviewed automatically" : "turn not read yet"
+        case .claude:
+            guard AppSettings.shared.showSourceClaudeCode else { return "Claude hidden" }
+            guard let state = ClaudeCodeManager.shared.sessionStates[sessionId] else { return "session not read yet" }
+            let landed = state.recentTools.contains {
+                guard $0.toolName == item.toolName, let end = $0.endTime else { return false }
+                if let id = item.toolID, !id.isEmpty { return $0.id == id }
+                return end >= item.receivedAt
+            }
+            return landed ? "already answered" : nil
+        case .gemini: return "Antigravity asks in its own window"
+        }
+    }
+
+    func hasClaudeApproval(sessionId: String) -> Bool {
+        queue.contains {
+            $0.agent == .claude && $0.sessionId == sessionId && replies[$0.id]?.isOpen == true && canPresent($0)
+        }
+    }
+
+    private func enqueue(_ item: PermissionRequestItem, reply: HookReply) {
+        // Checking the frontmost conversation can suspend. Re-check before publishing.
+        guard UICoordinator.shared.isVisible, queue.count < Self.maxQueued, reply.isOpen, canPresent(item) else {
+            reply.send(nil)
+            return
+        }
+        AttentionLog.write("queued: \(item.toolName) permission, mode \(item.mode ?? "not given")")
         replies[item.id] = reply
+        queue.append(item)
         reply.setOnClose { [weak self] in
             Task { @MainActor in self?.remove(item.id) }
         }
+        let remaining = max(0, Self.waitLimit - Date().timeIntervalSince(item.receivedAt))
         timeouts[item.id] = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Self.waitLimit))
+            try? await Task.sleep(for: .seconds(remaining))
             guard !Task.isCancelled else { return }
             self?.decide(item.id, .terminal)
         }
-        if agent == .claude { watchTranscripts() }
+        watchTranscripts()
     }
 
-    func decide(_ id: UUID, _ decision: Decision) {
-        let body: String? = switch decision {
+    @discardableResult
+    func decide(_ id: UUID, _ decision: Decision) -> Bool {
+        guard let item = queue.first(where: { $0.id == id }) else { return false }
+        let current = decision == .terminal || canPresent(item)
+        let body: String? = switch current ? decision : .terminal {
         case .allow: #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#
         case .deny: #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied from ClangNotch"}}}"#
         case .terminal: nil
         }
-        replies[id]?.send(body.map { Data($0.utf8) })
+        let sent = replies[id]?.send(body.map { Data($0.utf8) }) == true
         remove(id)
+        return current && sent
     }
 
     private func remove(_ id: UUID) {
         timeouts.removeValue(forKey: id)?.cancel()
         replies.removeValue(forKey: id)
-        queue.removeAll { $0.id == id }
+        guard let index = queue.firstIndex(where: { $0.id == id }) else { return }
+        let item = queue.remove(at: index)
+        if item.agent == .claude, let sessionId = item.sessionId, !hasClaudeApproval(sessionId: sessionId) {
+            ClaudeCodeManager.shared.dismissPermission(sessionId: sessionId)
+        }
         stopWatchingIfIdle()
     }
 
     // MARK: Questions
 
-    private func holdQuestion(sessionId: String, input: [String: Any], reply: HookReply) {
+    private func holdQuestion(sessionId: String, toolID: String?, input: [String: Any], reply: HookReply) {
         releaseQuestion(sessionId)
         let timeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.questionWaitLimit))
             guard !Task.isCancelled else { return }
             self?.releaseQuestion(sessionId)
         }
-        let pending = ClaudeCodeManager.shared.sessionStates[sessionId]?.pendingInputRequests.isEmpty == false
-        heldQuestions[sessionId] = HeldQuestion(input: input, reply: reply, timeout: timeout, seenPending: pending)
+        let questions = ClaudeInputRequest(id: toolID ?? "", input: input).questions
+        var held = HeldQuestion(toolID: toolID, questions: questions, input: input, reply: reply, timeout: timeout)
+        held.seenPending = ClaudeCodeManager.shared.sessionStates[sessionId]?.pendingInputRequests.contains(where: held.matches) == true
+        heldQuestions[sessionId] = held
         answerableQuestionSessions.insert(sessionId)
         reply.setOnClose { [weak self] in
             Task { @MainActor in self?.dropQuestion(sessionId, ifReply: reply) }
@@ -174,22 +291,25 @@ final class PermissionRequestCenter: ObservableObject {
 
     /// `answers` maps each question's text to its option label, or to a list of labels
     /// for a multi-select question — Claude Code takes them as the tool's own input.
-    func answerQuestion(sessionId: String, answers: [String: Any]) {
+    @discardableResult
+    func answerQuestion(sessionId: String, request: ClaudeInputRequest, answers: [String: Any]) -> Bool {
         if DemoMode.isActive {
             answerableQuestionSessions.remove(sessionId)
             DemoDriver.shared.answer(sessionId: sessionId)
-            return
+            return true
         }
-        guard let held = heldQuestions[sessionId] else { return }
+        guard let held = heldQuestions[sessionId], held.matches(request),
+              ClaudeCodeManager.shared.sessionStates[sessionId]?.pendingInputRequests.contains(request) == true else { return false }
         var input = held.input
         input["answers"] = answers
         let body: [String: Any] = ["hookSpecificOutput": [
             "hookEventName": "PermissionRequest",
             "decision": ["behavior": "allow", "updatedInput": input],
         ]]
-        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
-        held.reply.send(data)
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        let sent = held.reply.send(data)
         dropQuestion(sessionId, ifReply: held.reply)
+        return sent
     }
 
     /// Hands the question back to Claude's own picker without an answer.
@@ -210,8 +330,8 @@ final class PermissionRequestCenter: ObservableObject {
     // MARK: Next steps
 
     /// A `Stop` hook that stays behind after the turn (`NextStepHooks`). It is held only
-    /// while the session shows a next-step box with buttons; the answer goes back as the
-    /// hook's output, which wakes the session.
+    /// while the session shows a next-step box with buttons, and that is when the notch can
+    /// answer it; the answer itself is typed into the app (`realSend`).
     func receiveNextStep(_ body: Data, reply: HookReply) {
         guard AppSettings.shared.experimentalClaudeNextStepAnswers,
               let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
@@ -225,8 +345,8 @@ final class PermissionRequestCenter: ObservableObject {
             // can be a beat behind the hook. The box was waiting for this hook to show.
             for _ in 0..<10 {
                 ClaudeCodeManager.shared.showStagedWrapUp(for: sessionId)
-                if Self.nextStepBox(in: sessionId) != nil {
-                    self?.holdNextStep(sessionId: sessionId, reply: reply)
+                if let box = Self.nextStepBox(in: sessionId) {
+                    self?.holdNextStep(sessionId: sessionId, requestID: box.id, reply: reply)
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(200))
@@ -241,49 +361,168 @@ final class PermissionRequestCenter: ObservableObject {
         }
     }
 
-    private func holdNextStep(sessionId: String, reply: HookReply) {
+    private func holdNextStep(sessionId: String, requestID: String, reply: HookReply) {
         releaseNextStep(sessionId)
         let timeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.nextStepWaitLimit))
             guard !Task.isCancelled else { return }
             self?.releaseNextStep(sessionId)
         }
-        heldNextSteps[sessionId] = HeldNextStep(reply: reply, timeout: timeout)
-        answerableNextStepSessions.insert(sessionId)
+        heldNextSteps[sessionId] = HeldNextStep(requestID: requestID, reply: reply, timeout: timeout)
+        lightNextStepIfReachable(sessionId)
         reply.setOnClose { [weak self] in
             Task { @MainActor in self?.dropNextStep(sessionId, ifReply: reply) }
         }
         watchTranscripts()
     }
 
-    /// The pick goes to Claude as the hook's output. Claude Code hands it over as a Stop hook
-    /// "blocking error", so the text says what it really is.
-    func answerNextStep(sessionId: String, requestId: String, label: String, message: String) {
+    /// The buttons light up only for a box whose answer can reach its conversation: the Claude
+    /// app's session is known, by a name no other open session has (`ComposerSender.claudeTarget`).
+    /// Asked here, before a pick, so a pick is not the first to find out (2026-12-06 and 12-09:
+    /// both picks that week that didn't go in were "no target"). The box then says to answer in
+    /// Claude. A session named late, or whose namesake is archived, lights up on a later pass.
+    private func lightNextStepIfReachable(_ sessionId: String) {
+        guard heldNextSteps[sessionId] != nil, !realSending.contains(sessionId),
+              !answerableNextStepSessions.contains(sessionId) else { return }
+        let reachable = Self.reachesClaudeApp(sessionId)
+        if reachable {
+            answerableNextStepSessions.insert(sessionId)
+            unreachableNextSteps.remove(sessionId)
+        } else if unreachableNextSteps.insert(sessionId).inserted {
+            RealSendLog.write("not offered: no target for \(sessionId) (not a desktop-app session, title missing or duplicated)")
+        }
+    }
+
+    static func reachesClaudeApp(_ sessionId: String) -> Bool {
+        guard let desktop = ClaudeCodeManager.shared.desktopAppSession(for: sessionId) else { return false }
+        return ComposerSender.claudeTarget(desktopSession: desktop) != nil
+    }
+
+    /// The pick goes to Claude as a message typed in the app (`ComposerSender`), the only way
+    /// it counts as the user's own. A button sends its own message, as in the app.
+    func answerNextStep(sessionId: String, requestId: String, label: String, message: String,
+                        onSent: (() -> Void)? = nil) {
+        sendNextStep(sessionId: sessionId, requestId: requestId, text: message.isEmpty ? label : message, onSent: onSent)
+    }
+
+    /// The 回复… field: a typed line goes in the same way a button's pick does.
+    func replyNextStep(sessionId: String, requestId: String, text: String, onSent: (() -> Void)? = nil) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        sendNextStep(sessionId: sessionId, requestId: requestId, text: text, onSent: onSent)
+    }
+
+    /// The one way every next-step answer goes, from the notch and from the White House window.
+    private func sendNextStep(sessionId: String, requestId: String, text: String, onSent: (() -> Void)?) {
         // `--demo`: no hook is held; the script takes the pick and drops its box.
         if DemoMode.isActive {
             answerableNextStepSessions.remove(sessionId)
             DemoDriver.shared.answerNextStep(sessionId: sessionId)
+            onSent?()
             return
         }
-        guard let held = heldNextSteps[sessionId] else { return }
-        // Without a new box the app keeps drawing the answered one, buttons and all (seen
-        // 2026-11-11 with a "no" that led to no work), so Claude is asked to close with one.
-        let text = "This is not an error. The user answered your next-step question from ClangNotch, "
-            + "the notch app they use to reply without opening this window. "
-            + "They picked \"\(label)\"\(message.isEmpty || message == label ? "." : ": \(message)") "
-            + "The box they answered is still on screen in the app, so close this turn with "
-            + "mcp__ccd_turn__wrap_up as you normally do (the recap alone when nothing is pending) to replace it."
-        held.reply.send(Data(text.utf8))
-        dropNextStep(sessionId, ifReply: held.reply)
-        // The wake-up is not a user message in the transcript, so the box is cleared here.
-        ClaudeCodeManager.shared.dismissInputRequest(id: requestId)
+        guard let held = heldNextSteps[sessionId], held.reply.isOpen, held.requestID == requestId,
+              Self.nextStepBox(in: sessionId)?.id == requestId, !realSending.contains(sessionId) else {
+            RealSendLog.write("skip: no held hook or already sending (session \(sessionId))")
+            return
+        }
+        let desktop = ClaudeCodeManager.shared.desktopAppSession(for: sessionId)
+        RealSendLog.write("answer for \(sessionId): desktopSession=\(desktop ?? "nil")")
+        guard let desktop else {
+            RealSendLog.write("not sent: not recognised as a Claude desktop-app session")
+            notSent(text, why: "认不出它是 Claude App 里的哪个会话")
+            return
+        }
+        guard ComposerSender.ensureTrusted() else {
+            RealSendLog.write("not sent: accessibility not trusted")
+            notSent(text, why: "要先在 系统设置 -> 隐私与安全性 -> 辅助功能 里允许 白宫刘海")
+            return
+        }
+        guard let target = ComposerSender.claudeTarget(desktopSession: desktop) else {
+            RealSendLog.write("not sent: no target (title missing or duplicated)")
+            notSent(text, why: "这个会话没有标题，或和别的会话重名，分不清是哪个")
+            return
+        }
+        RealSendLog.write("target: link=\(target.link.absoluteString) title=\(target.title)")
+        realSend(text, to: target, sessionId: sessionId, requestId: requestId, held: held.reply, onSent: onSent)
+    }
+
+    /// The answer didn't go in. The hook, while still held, keeps the box answerable here, and
+    /// the answer is on the clipboard for the Claude app.
+    private func notSent(_ text: String, why: String, inComposer: Bool = false) {
+        if inComposer {
+            note("没送到：\(why)。到 Claude 里看一眼，没发出就按回车")
+            return
+        }
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(text, forType: .string)
+        note("没送到：\(why)。回答已复制，到 Claude 里按 ⌘V 发送")
+    }
+
+    /// The hook is let go (empty, so nothing wakes the session) only once the app shows the
+    /// session and its empty composer; until then the box stays answerable from the notch.
+    private func realSend(_ text: String, to target: ComposerSender.Target, sessionId: String, requestId: String,
+                          held reply: HookReply, onSent: (() -> Void)?) {
+        realSending.insert(sessionId)
+        // The buttons go dark meanwhile; the hook stays held.
+        answerableNextStepSessions.remove(sessionId)
+        Task { [weak self] in
+            let outcome = await ComposerSender.send(text, to: target) { [weak self] in
+                guard let self, self.heldNextSteps[sessionId]?.reply === reply,
+                      Self.nextStepBox(in: sessionId)?.id == requestId else { return false }
+                return self.releaseNextStep(sessionId)
+            }
+            guard let self else { return }
+            self.realSending.remove(sessionId)
+            switch outcome {
+            case .cancelled:
+                self.lightNextStepIfReachable(sessionId)
+            case .sent:
+                debugLog("[RealSend] Sent into the Claude app session \(sessionId)")
+                RealSendLog.write("sent into \(sessionId)")
+                // The message lands in the transcript and ends the box; this is only sooner.
+                ClaudeCodeManager.shared.dismissInputRequest(id: requestId)
+                onSent?()
+            case .notVerified(let log, let why):
+                debugLog("[RealSend] Not sent: \(log)")
+                RealSendLog.write("not sent after opening: \(log)")
+                // Still held: the buttons light up again for another try once it's sorted out.
+                if self.heldNextSteps[sessionId]?.reply === reply {
+                    self.answerableNextStepSessions.insert(sessionId)
+                }
+                self.notSent(text, why: why)
+            case .failed(let why, let inComposer):
+                debugLog("[RealSend] Failed after release: \(why)")
+                RealSendLog.write("failed after release: \(why)")
+                self.notSent(text, why: why, inComposer: inComposer)
+            }
+        }
+    }
+
+    /// A line the notch and the White House window show for a few seconds, and a notification:
+    /// for an answer that couldn't be delivered, whoever it was for.
+    func note(_ text: String) {
+        deliveryNote = text
+        // The panel may be closed by now: the same line as a notification, where allowed.
+        let content = UNMutableNotificationContent()
+        content.title = "白宫刘海"
+        content.body = text
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: "real-send-note", content: content, trigger: nil))
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if self?.deliveryNote == text { self?.deliveryNote = nil }
+        }
     }
 
     /// Lets the hook end without waking the session.
-    private func releaseNextStep(_ sessionId: String) {
-        guard let held = heldNextSteps[sessionId] else { return }
-        held.reply.send(nil)
+    @discardableResult
+    private func releaseNextStep(_ sessionId: String) -> Bool {
+        guard let held = heldNextSteps[sessionId] else { return false }
+        let released = held.reply.send(nil)
         dropNextStep(sessionId, ifReply: held.reply)
+        return released
     }
 
     private func dropNextStep(_ sessionId: String, ifReply reply: HookReply) {
@@ -291,20 +530,22 @@ final class PermissionRequestCenter: ObservableObject {
         held.timeout.cancel()
         heldNextSteps.removeValue(forKey: sessionId)
         answerableNextStepSessions.remove(sessionId)
+        unreachableNextSteps.remove(sessionId)
         stopWatchingIfIdle()
     }
 
     private func stopWatchingIfIdle() {
-        if !queue.contains(where: { $0.agent == .claude }) && heldQuestions.isEmpty && heldNextSteps.isEmpty {
+        if queue.isEmpty && heldQuestions.isEmpty && heldNextSteps.isEmpty {
             transcriptWatch = nil
         }
     }
 
-    /// Claude keeps a hook running after its own dialog was answered; the tool's result in
-    /// the transcript is the sign that the terminal won.
+    /// Claude can leave its hook open after a tool result. Codex can end or change
+    /// the reviewing turn before the hook disconnects.
     private func watchTranscripts() {
         guard transcriptWatch == nil else { return }
         transcriptWatch = ClaudeCodeManager.shared.objectWillChange
+            .merge(with: CodexManager.shared.objectWillChange)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 Task { @MainActor in self?.dropAnsweredInTerminal() }
@@ -315,7 +556,7 @@ final class PermissionRequestCenter: ObservableObject {
         let states = ClaudeCodeManager.shared.sessionStates
         // A question answered in Claude's own picker leaves the session's pending list.
         for (sessionId, held) in heldQuestions {
-            let pending = states[sessionId]?.pendingInputRequests.isEmpty == false
+            let pending = states[sessionId]?.pendingInputRequests.contains(where: held.matches) == true
             if pending, !held.seenPending {
                 heldQuestions[sessionId]?.seenPending = true
             } else if !pending, held.seenPending {
@@ -323,16 +564,16 @@ final class PermissionRequestCenter: ObservableObject {
             }
         }
         // A box answered in the app, or cleared, is gone from the session.
-        for sessionId in heldNextSteps.keys where Self.nextStepBox(in: sessionId) == nil {
+        for (sessionId, held) in heldNextSteps where Self.nextStepBox(in: sessionId)?.id != held.requestID {
             releaseNextStep(sessionId)
         }
-        for item in queue where item.agent == .claude {
-            guard let sessionId = item.sessionId,
-                  let recent = states[sessionId]?.recentTools else { continue }
-            let landed = recent.contains {
-                $0.toolName == item.toolName && ($0.endTime ?? .distantPast) >= item.receivedAt
-            }
-            if landed { decide(item.id, .terminal) }
+        // The session store is hundreds of records: asked again at most every 5 seconds.
+        if !unreachableNextSteps.isEmpty, Date().timeIntervalSince(lastReachCheck) >= 5 {
+            lastReachCheck = Date()
+            for sessionId in unreachableNextSteps { lightNextStepIfReachable(sessionId) }
+        }
+        for item in queue where !canPresent(item) {
+            decide(item.id, .terminal)
         }
     }
 

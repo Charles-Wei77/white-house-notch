@@ -31,11 +31,11 @@ struct KeyboardLockView: View {
             Image(systemName: "lock.shield")
                 .font(.system(size: 22))
                 .foregroundColor(NotchPalette.ink.opacity(0.7))
-            Text(L("키보드 입력을 막으려면 손쉬운 사용 권한이 필요합니다.", "Needs Accessibility access to block keyboard input."))
+            Text(L("키보드 입력을 막으려면 손쉬운 사용 권한이 필요합니다.", "Needs Accessibility access to block keyboard input.", "需要「辅助功能」权限才能屏蔽键盘输入。"))
                 .font(.system(size: 11))
                 .foregroundColor(NotchPalette.ink.opacity(0.7))
                 .multilineTextAlignment(.center)
-            Button(L("권한 허용", "Grant Access")) {
+            Button(L("권한 허용", "Grant Access", "授权")) {
                 manager.requestPermission()
                 if !manager.hasAccessibilityPermission {
                     manager.openAccessibilitySettings()
@@ -58,7 +58,7 @@ struct KeyboardLockView: View {
                 VStack(spacing: 6) {
                     Image(systemName: manager.isLocked ? "lock.fill" : "lock.open.fill")
                         .font(.system(size: 26, weight: .semibold))
-                    Text(manager.isLocked ? L("키보드 잠김", "Keyboard Locked") : L("키보드 잠그기", "Lock Keyboard"))
+                    Text(manager.isLocked ? L("키보드 잠김", "Keyboard Locked", "键盘已锁定") : L("키보드 잠그기", "Lock Keyboard", "锁定键盘"))
                         .font(.system(size: 12, weight: .semibold))
                 }
                 .foregroundColor(manager.isLocked ? .black : NotchPalette.ink)
@@ -72,7 +72,7 @@ struct KeyboardLockView: View {
             .buttonStyle(.plain)
 
             if manager.isLocked {
-                Text(L("위 버튼이나 메뉴바 아이콘으로 잠금을 풉니다", "Click above or use the menu bar icon to unlock"))
+                Text(L("위 버튼이나 메뉴바 아이콘으로 잠금을 풉니다", "Click above or use the menu bar icon to unlock", "点上方或用菜单栏图标解锁"))
                     .font(.system(size: 10))
                     .foregroundColor(NotchPalette.ink.opacity(0.5))
                     .multilineTextAlignment(.center)
@@ -87,12 +87,12 @@ struct KeyboardLockView: View {
     private var keyTestCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("Key Test")
+                Text(L("Key Test", "Key Test", "按键测试"))
                     .font(.system(size: 10, weight: .semibold))
                     .tracking(0.8)
                     .foregroundColor(NotchPalette.ink.opacity(0.4))
                 Spacer(minLength: 0)
-                Button(tester.isTesting ? L("끝내기", "Stop") : L("테스트 시작", "Start Test")) {
+                Button(tester.isTesting ? L("끝내기", "Stop", "停止") : L("테스트 시작", "Start Test", "开始测速")) {
                     tester.toggle()
                 }
                 .controlSize(.small)

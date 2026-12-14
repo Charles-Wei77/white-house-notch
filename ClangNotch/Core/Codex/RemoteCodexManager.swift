@@ -51,7 +51,7 @@ final class RemoteCodexManager: ObservableObject {
         for host in hosts where !wanted.contains(host) { stop(host) }
         for host in wanted where !hosts.contains(host) {
             guard SSHHost.isValid(host) else {
-                statuses[host] = L("잘못된 주소", "Invalid address")
+                statuses[host] = L("잘못된 주소", "Invalid address", "地址无效")
                 continue
             }
             connect(host, interactive: host == asking)
@@ -93,8 +93,8 @@ final class RemoteCodexManager: ObservableObject {
             statuses[host] = text
         case .connected(let skew):
             // A clock that far off would hide every session: the notch only shows recent work.
-            statuses[host] = skew == 0 ? L("연결됨", "Connected")
-                : L("연결됨, 호스트 시계 \(Int(abs(skew)))초 차이 보정", "Connected, host clock \(Int(abs(skew)))s off, corrected")
+            statuses[host] = skew == 0 ? L("연결됨", "Connected", "已连接")
+                : L("연결됨, 호스트 시계 \(Int(abs(skew)))초 차이 보정", "Connected, host clock \(Int(abs(skew)))s off, corrected", "已连接，主机时钟差 \(Int(abs(skew))) 秒，已校正")
         case .agentRunning(let running):
             if running { hostsWithCodex.insert(host) } else { hostsWithCodex.remove(host) }
         case .sessionFile:

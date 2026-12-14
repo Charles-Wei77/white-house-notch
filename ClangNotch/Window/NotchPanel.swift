@@ -13,6 +13,7 @@ final class NotchPanel: NSPanel {
                    styleMask: [.borderless, .nonactivatingPanel, .utilityWindow, .hudWindow],
                    backing: .buffered, defer: false)
         isFloatingPanel = true
+        becomesKeyOnlyIfNeeded = true
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -31,8 +32,8 @@ final class NotchPanel: NSPanel {
         let hosting = NSHostingView(rootView: content())
         hosting.autoresizingMask = [.width, .height]
         let container = NSView(frame: frame)
-        hosting.frame = container.bounds
-        container.addSubview(hosting)
+        // The open panel's outline opens and closes in Core Animation around the SwiftUI view.
+        NotchShell.shared.install(in: container, hosting: hosting)
         // Top centre, behind the notch: a window screenshot crops to what the window draws, and
         // in the bottom-left corner it stretched the shot to that corner, the notch pushed to
         // one side (user, 2026-11-12).
@@ -43,6 +44,49 @@ final class NotchPanel: NSPanel {
         contentView = container
     }
 
-    override var canBecomeKey: Bool { false }
+    /// On while a 待签法案 with a 批示 field, or an answerable next-step box with its 回复… field,
+    /// is on screen. Only a click into a text field then makes the panel key (`sendEvent`),
+    /// without activating the app, so typing reaches the field; every other click still goes
+    /// through as before.
+    @MainActor static var acceptsTextInput = false {
+        didSet {
+            guard !acceptsTextInput, oldValue else { return }
+            giveKeyboardBack()
+        }
+    }
+
+    /// The keyboard back to the app in front once a 批示 or 回复… field is done with it. A panel
+    /// that doesn't activate the app still makes it active while it has the keyboard, and the app
+    /// in front, active all along, gets the keyboard back only when this one lets go: asking that
+    /// app to activate did nothing. With this app in front itself (the brief open), its own
+    /// window takes the keyboard instead.
+    @MainActor static func giveKeyboardBack() {
+        for panel in NSApp.windows.compactMap({ $0 as? NotchPanel }) where panel.isKeyWindow {
+            panel.makeFirstResponder(nil)
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+                NSApp.windows.first { !($0 is NotchPanel) && $0.isVisible && $0.canBecomeKey }?.makeKey()
+            } else {
+                NSApp.deactivate()
+            }
+        }
+    }
+
+    override var canBecomeKey: Bool { MainActor.assumeIsolated { Self.acceptsTextInput } }
     override var canBecomeMain: Bool { false }
+
+    /// A click into a text field makes the panel key, as `becomesKeyOnlyIfNeeded` says a click
+    /// on a view that needs it does. With another app in front, a real click left the field
+    /// editing in a panel that wasn't key: no caret, and the typing went to that app. A click the
+    /// app posts to itself does make the panel key, so only a real one shows it
+    /// (`tools/tap.swift`). A click on a button needs no key panel and leaves the keyboard where
+    /// it is.
+    override func sendEvent(_ event: NSEvent) {
+        var wantsKey = false
+        if event.type == .leftMouseDown, !isKeyWindow, canBecomeKey,
+           let content = contentView, let frame = content.superview {
+            wantsKey = content.hitTest(frame.convert(event.locationInWindow, from: nil))?.needsPanelToBecomeKey == true
+        }
+        super.sendEvent(event)
+        if wantsKey, !isKeyWindow { makeKey() }
+    }
 }

@@ -4,7 +4,8 @@
 //
 //  Detects whether Mission Control / App Exposé / Launchpad is on screen. Those put a
 //  Spaces strip along the top of the display — exactly where the notch panel lives — so
-//  reaching for a Space would hover the notch open and let it swallow those clicks.
+//  reaching for a Space would open the notch (on hover, or with a click) and let it
+//  swallow those clicks.
 //
 
 import AppKit

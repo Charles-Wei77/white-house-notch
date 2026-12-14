@@ -210,7 +210,7 @@ private struct MediaCloseOrb: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(L("닫기", "Close"))
+        .help(L("닫기", "Close", "关闭"))
         .scaleEffect(visible ? 1 : 0.3, anchor: .leading)
         .opacity(visible ? 1 : 0)
         .animation(.spring(response: 0.35, dampingFraction: 0.6), value: visible)

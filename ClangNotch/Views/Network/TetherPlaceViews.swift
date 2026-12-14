@@ -12,7 +12,7 @@ struct TetherPeekHeader: View {
                 Image(systemName: "personalhotspot")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(tetherAccent)
-                Text(L("테더링", "Tethering"))
+                Text(L("테더링", "Tethering", "网络共享"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(NotchPalette.ink.opacity(0.8))
                 Spacer(minLength: 0)
@@ -40,10 +40,10 @@ struct TetherPeekContent: View {
 
     var body: some View {
         VStack(spacing: 2) {
-            Text(L("\(placeName)에서 아이폰 테더링 사용 중", "Tethering to iPhone at \(placeName)"))
+            Text(L("\(placeName)에서 아이폰 테더링 사용 중", "Tethering to iPhone at \(placeName)", "正在 \(placeName) 用 iPhone 网络共享"))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(NotchPalette.ink)
-            Text(L("Wi-Fi로 바꾸면 데이터를 아낄 수 있어요", "Switch to Wi-Fi to save data"))
+            Text(L("Wi-Fi로 바꾸면 데이터를 아낄 수 있어요", "Switch to Wi-Fi to save data", "换成 Wi-Fi 更省流量"))
                 .font(.system(size: 11))
                 .foregroundColor(NotchPalette.ink.opacity(0.55))
         }
@@ -68,7 +68,7 @@ struct TetherPlacesSettingsView: View {
         Section {
             ForEach(monitor.places) { place in
                 HStack {
-                    TextField(L("장소 이름", "Place name"), text: Binding(
+                    TextField(L("장소 이름", "Place name", "地点名称"), text: Binding(
                         get: { place.name },
                         set: { monitor.rename($0, for: place.id) }
                     ))
@@ -78,8 +78,8 @@ struct TetherPlacesSettingsView: View {
                         Image(systemName: "map")
                     }
                     .buttonStyle(.borderless)
-                    .help(L("지도에서 보기", "Show in Maps"))
-                    Picker(L("반경", "Radius"), selection: Binding(
+                    .help(L("지도에서 보기", "Show in Maps", "在地图中显示"))
+                    Picker(L("반경", "Radius", "半径"), selection: Binding(
                         get: { place.radius },
                         set: { monitor.setRadius($0, for: place.id) }
                     )) {
@@ -93,43 +93,43 @@ struct TetherPlacesSettingsView: View {
                         Image(systemName: "trash")
                     }
                     .buttonStyle(.borderless)
-                    .help(L("장소 삭제", "Delete place"))
+                    .help(L("장소 삭제", "Delete place", "删除地点"))
                 }
                 // Re-adding a place means standing there again, so deleting asks first.
                 .confirmationDialog(
-                    L("'\(place.name)' 장소를 삭제할까요?", "Delete \u{201C}\(place.name)\u{201D}?"),
+                    L("'\(place.name)' 장소를 삭제할까요?", "Delete \u{201C}\(place.name)\u{201D}?", "删除“\(place.name)”？"),
                     isPresented: Binding(
                         get: { removalID == place.id },
                         set: { if !$0 { removalID = nil } }
                     )
                 ) {
-                    Button(L("삭제", "Delete"), role: .destructive) { monitor.remove(place.id) }
-                    Button(L("취소", "Cancel"), role: .cancel) {}
+                    Button(L("삭제", "Delete", "删除"), role: .destructive) { monitor.remove(place.id) }
+                    Button(L("취소", "Cancel", "取消"), role: .cancel) {}
                 } message: {
                     Text(L("다시 추가하려면 그 장소에서 '현재 위치 추가' 클릭",
-                           "To add it back, click Add current location while there"))
+                           "To add it back, click Add current location while there", "要加回来，在那里点「添加当前位置」即可"))
                 }
             }
             HStack {
-                TextField(L("장소 이름 (집, 회사…)", "Place name (home, office…)"), text: $newName)
+                TextField(L("장소 이름 (집, 회사…)", "Place name (home, office…)", "地点名称（家、公司…）"), text: $newName)
                 if network.hasLocationAccess {
-                    Button(monitor.isLocating ? L("위치 확인 중…", "Locating…") : L("현재 위치 추가", "Add current location")) {
-                        monitor.addCurrentLocation(named: trimmedName.isEmpty ? L("장소 \(monitor.places.count + 1)", "Place \(monitor.places.count + 1)") : trimmedName)
+                    Button(monitor.isLocating ? L("위치 확인 중…", "Locating…", "正在定位…") : L("현재 위치 추가", "Add current location", "添加当前位置")) {
+                        monitor.addCurrentLocation(named: trimmedName.isEmpty ? L("장소 \(monitor.places.count + 1)", "Place \(monitor.places.count + 1)", "地点 \(monitor.places.count + 1)") : trimmedName)
                         newName = ""
                     }
                     .disabled(monitor.isLocating)
                 } else {
-                    Button(L("위치 권한 허용…", "Allow location access…")) { network.requestAccess() }
+                    Button(L("위치 권한 허용…", "Allow location access…", "允许定位权限…")) { network.requestAccess() }
                 }
             }
             Text(L("저장한 장소(집, 회사…)에서 맥이 위의 아이폰 핫스팟으로 테더링하면 노치가 알려 줌. Wi-Fi로 바꾸면 데이터를 아낄 수 있음. SKT가 아니어도 됨",
-                   "When the Mac tethers to the iPhone hotspot above at a saved place (home, office…), the notch says so. Switching to Wi-Fi saves data. Works with any carrier"))
+                   "When the Mac tethers to the iPhone hotspot above at a saved place (home, office…), the notch says so. Switching to Wi-Fi saves data. Works with any carrier", "Mac 在保存的地点（家、公司…）连上面的 iPhone 热点时，刘海会提醒你。换成 Wi-Fi 更省流量。任何运营商都适用"))
                 .font(.caption).foregroundColor(.secondary)
             if let error = monitor.lastError {
                 Text(error).font(.caption).foregroundColor(.secondary)
             }
         } header: {
-            Text(L("테더링 장소 알림", "Tethering place alerts"))
+            Text(L("테더링 장소 알림", "Tethering place alerts", "网络共享地点提醒"))
         }
     }
 

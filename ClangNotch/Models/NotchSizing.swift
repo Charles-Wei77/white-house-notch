@@ -14,8 +14,23 @@ let closedNotchGlowPadding: CGFloat = 24
 /// Fixed outer size shared by every expanded tab.
 let openNotchSize: CGSize = .init(width: 600, height: 540)
 let questionNotchWidth: CGFloat = 420
-/// The 세션 화면 widens the open notch for its step list and diff side by side.
-let sessionDetailNotchSize: CGSize = .init(width: 720, height: openNotchSize.height)
+/// The open panel's width follows its content (`ClangNotchContentView.openPanelSize`)
+/// between `openNotchMinWidth` and this; 100 under the old fixed 600 (user, 2026-11-18:
+/// the notch was too wide). Longer session titles end in "…" instead of widening it.
+let openNotchMaxWidth: CGFloat = 500
+/// The narrowest open panel: room for the header's 요약 줄 and buttons beside the camera.
+@MainActor
+func openNotchMinWidth(closedNotchWidth: CGFloat) -> CGFloat {
+    max(400, closedNotchWidth + 200)
+}
+/// The shortest open panel (`ClangNotchContentView.openPanelHeight`): the header, the tab
+/// chips and a 세션 section with one row.
+func openNotchMinHeight(closedNotchHeight: CGFloat) -> CGFloat {
+    closedNotchHeight + openHeaderHeight + 170
+}
+/// The 세션 화면 widens the open notch for its step list and diff side by side. Its own,
+/// larger floor: the 190pt step list plus a diff pane that still reads (was 720).
+let sessionDetailNotchSize: CGSize = .init(width: 600, height: openNotchSize.height)
 /// The 권한·완료 드롭다운: commands, paths and answers need more room than the 420pt notices.
 let permissionNotchWidth: CGFloat = 520
 /// The 미디어 드롭다운 when it comes down attached to the notch: its visible body is the card's

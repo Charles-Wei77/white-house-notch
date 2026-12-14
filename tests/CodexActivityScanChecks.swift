@@ -44,6 +44,13 @@ struct CodexActivityScanChecks {
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let now = Date()
+        let stream = RemoteFollowerStream(sink: .files(folder), accepts: { _ in true }, onEvent: { _ in })
+        let remote = "{\"timestamp\":\"2026-12-13T12:00:00Z\"}\n{\"timestamp\":\"2026-12-13T12:00:00.000Z\"}\n"
+        stream.receive(Data("@C hello \(now.timeIntervalSince1970 - 3600)\n@F remote.jsonl meta \(remote.utf8.count)\n\(remote)".utf8))
+        stream.stop()
+        let shifted = try! String(contentsOf: folder.appendingPathComponent("remote.jsonl"), encoding: .utf8)
+        check(Set(shifted.split(separator: "\n")).count == 1 && !shifted.contains("T12:00:00"), "Remote clock skew applies with or without fractional seconds")
+
         let recent = now.addingTimeInterval(-60), old = now.addingTimeInterval(-86_400 * 3)
         let threshold = now.addingTimeInterval(-300)
         let meta = "{\"timestamp\":\"\(stamp(old))\",\"type\":\"session_meta\",\"payload\":{\"id\":\"t\",\"cwd\":\"/x\"}}"

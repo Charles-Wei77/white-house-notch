@@ -3,7 +3,7 @@ import Security
 
 /// Strings in the login keychain under this app's bundle id, one account per key.
 enum KeychainHelper {
-    private static let service = Bundle.main.bundleIdentifier ?? "com.clangerror.ClangNotch"
+    private static let service = Bundle.main.bundleIdentifier ?? "com.charles.whitehousenotch"
 
     private static func query(_ key: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,

@@ -57,7 +57,7 @@ final class RemoteClaudeManager: ObservableObject {
         for host in hosts where !wanted.contains(host) { stop(host) }
         for host in wanted where !hosts.contains(host) {
             guard SSHHost.isValid(host) else {
-                statuses[host] = L("잘못된 주소", "Invalid address")
+                statuses[host] = L("잘못된 주소", "Invalid address", "地址无效")
                 continue
             }
             connect(host, interactive: host == asking)
@@ -93,7 +93,7 @@ final class RemoteClaudeManager: ObservableObject {
 
     private func connect(_ host: String, interactive: Bool = false) {
         let generation = generations[host, default: 0]
-        statuses[host] = L("훅 설치 중…", "Installing hook…")
+        statuses[host] = L("훅 설치 중…", "Installing hook…", "正在安装 hook…")
         Task {
             let remoteHome: String
             do {
@@ -134,7 +134,7 @@ final class RemoteClaudeManager: ObservableObject {
                 self.statuses[host] = text
             case .connected:
                 self.statuses[host] = L("연결됨, 대화 기록 읽기 (훅 없이: 질문, 권한 대기는 내용 없이 표시)",
-                                        "Connected, reading transcripts (no hooks: questions and approvals show without their text)")
+                                        "Connected, reading transcripts (no hooks: questions and approvals show without their text)", "已连接，正在读取对话记录（没有 hook：提问和审批只显示状态，不显示内容）")
             case .stateFile(let name, let content):
                 ClaudeCodeManager.shared.handleRemoteRegistry(host: host, file: name, content: content)
             case .dropped:
@@ -198,13 +198,13 @@ final class RemoteClaudeManager: ObservableObject {
         try? input.fileHandleForWriting.write(contentsOf: Data(RemoteSessionFollower.shScript(for: .claudeRegistry).utf8))
         try? input.fileHandleForWriting.close()
         tunnels[host] = process
-        statuses[host] = L("연결 중…", "Connecting…")
+        statuses[host] = L("연결 중…", "Connecting…", "正在连接…")
 
         // ssh reports a refused forward only after logging in, so call it up once it survives that.
         Task {
             try? await Task.sleep(for: .seconds(5))
             guard tunnels[host] === process else { return }
-            statuses[host] = L("연결됨", "Connected")
+            statuses[host] = L("연결됨", "Connected", "已连接")
             // Back off from scratch only once the tunnel has proven stable.
             try? await Task.sleep(for: .seconds(55))
             guard tunnels[host] === process else { return }
@@ -229,7 +229,7 @@ final class RemoteClaudeManager: ObservableObject {
         let attempt = failures[host, default: 0]
         failures[host] = attempt + 1
         let delay = min(60, 5 << min(attempt, 4))
-        statuses[host] = L("\(reason) — \(delay)초 후 재시도", "\(reason) — retrying in \(delay)s")
+        statuses[host] = L("\(reason) — \(delay)초 후 재시도", "\(reason) — retrying in \(delay)s", "\(reason) — \(delay) 秒后重试")
         retryTasks[host] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
@@ -248,8 +248,8 @@ final class RemoteClaudeManager: ObservableObject {
         // runs the `exit`, and Windows PowerShell 5.1 refuses to parse `||` at all.
         let output = try await ssh(host, command: """
             uname >/dev/null 2>&1 || exit 9; set -e; mkdir -p ~/.claude; cat > \(remoteScriptPath); chmod +x \(remoteScriptPath); \
-            command -v curl >/dev/null || { echo '\(L("호스트에 curl이 없습니다", "curl is missing on the host"))' >&2; exit 3; }; \
-            command -v jq >/dev/null || command -v python3 >/dev/null || { echo '\(L("호스트에 jq나 python3가 없습니다", "jq or python3 is missing on the host"))' >&2; exit 3; }; \
+            command -v curl >/dev/null || { echo '\(L("호스트에 curl이 없습니다", "curl is missing on the host", "这台主机上没有 curl"))' >&2; exit 3; }; \
+            command -v jq >/dev/null || command -v python3 >/dev/null || { echo '\(L("호스트에 jq나 python3가 없습니다", "jq or python3 is missing on the host", "这台主机上没有 jq 或 python3"))' >&2; exit 3; }; \
             rm -f ~/.claude/clangnotch.sock; echo "$HOME"; \
             if [ -f ~/.claude/settings.json ]; then cat ~/.claude/settings.json; fi
             """, input: Data(script.utf8), interactive: interactive)
@@ -257,12 +257,12 @@ final class RemoteClaudeManager: ObservableObject {
             (String(output[..<$0]), String(output[output.index(after: $0)...]))
         } ?? (output, "")
         let remoteHome = homeLine.trimmingCharacters(in: .whitespaces)
-        guard remoteHome.hasPrefix("/") else { throw RemoteClaudeError(L("호스트의 홈 디렉터리를 읽지 못했습니다", "Couldn't read the host's home directory")) }
+        guard remoteHome.hasPrefix("/") else { throw RemoteClaudeError(L("호스트의 홈 디렉터리를 읽지 못했습니다", "Couldn't read the host's home directory", "读不到这台主机的用户目录")) }
 
         var settings: [String: Any] = [:]
         if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard let parsed = try? JSONSerialization.jsonObject(with: Data(current.utf8)) as? [String: Any] else {
-                throw RemoteClaudeError(L("호스트의 ~/.claude/settings.json이 순수 JSON이 아니어서 건드리지 않았습니다", "Host's ~/.claude/settings.json isn't plain JSON; left untouched"))
+                throw RemoteClaudeError(L("호스트의 ~/.claude/settings.json이 순수 JSON이 아니어서 건드리지 않았습니다", "Host's ~/.claude/settings.json isn't plain JSON; left untouched", "主机上的 ~/.claude/settings.json 不是纯 JSON，未做改动"))
             }
             settings = parsed
         }
@@ -299,7 +299,7 @@ final class RemoteClaudeManager: ObservableObject {
         // proves the upload is whole. Copying into the file (not `mv`) keeps a dotfiles symlink.
         _ = try await ssh(host, command: """
             f=~/.claude/settings.json; t="$f.clangnotch-tmp"; cat > "$t"; \
-            [ "$(wc -c < "$t")" -eq \(data.count) ] || { rm -f "$t"; echo '\(L("업로드가 중간에 끊겨 settings.json을 건드리지 않았습니다", "Upload was cut short; settings.json left untouched"))' >&2; exit 4; }; \
+            [ "$(wc -c < "$t")" -eq \(data.count) ] || { rm -f "$t"; echo '\(L("업로드가 중간에 끊겨 settings.json을 건드리지 않았습니다", "Upload was cut short; settings.json left untouched", "上传中断，settings.json 未做改动"))' >&2; exit 4; }; \
             cp "$f" "$f.clangnotch-bak" 2>/dev/null || true; cat "$t" > "$f"; rm -f "$t"
             """, input: data, interactive: interactive)
         return remoteHome
@@ -338,7 +338,7 @@ final class RemoteClaudeManager: ObservableObject {
                 let line = lastLine(stderr) ?? ""
                 let readable = !line.isEmpty && !line.unicodeScalars.contains("\u{FFFD}")
                 throw RemoteClaudeError(readable ? line
-                    : L("호스트가 훅 설치 명령을 실행하지 못했습니다", "The host couldn't run the hook setup"),
+                    : L("호스트가 훅 설치 명령을 실행하지 못했습니다", "The host couldn't run the hook setup", "这台主机没能运行 hook 安装"),
                     needsUser: true, cannotSetUp: true)
             }
             return String(decoding: output, as: UTF8.self)

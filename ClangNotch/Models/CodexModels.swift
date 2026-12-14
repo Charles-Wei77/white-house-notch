@@ -18,6 +18,13 @@ struct CodexSession: Identifiable, Equatable {
     var originator: String = ""
     var source: String = ""
 
+    // An internal review is never a user task, even if its report ends in a question.
+    static func isAutomaticReview(_ metadata: [String: Any]) -> Bool {
+        let source = metadata["source"] as? [String: Any]
+        let subagent = source?["subagent"] as? [String: Any]
+        return metadata["thread_source"] as? String == "guardian_review" || subagent?["other"] as? String == "guardian"
+    }
+
     /// Display name for UI (last folder component of cwd)
     var displayName: String {
         URL(fileURLWithPath: cwd).lastPathComponent
@@ -26,7 +33,7 @@ struct CodexSession: Identifiable, Equatable {
     /// Where `RemoteCodexManager` keeps the session files it mirrors from SSH hosts: one folder
     /// per host, emptied when the host's connection ends and at launch.
     static let remoteMirrorRoot: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("com.clangerror.ClangNotch", isDirectory: true)
+        .appendingPathComponent("com.charles.whitehousenotch", isDirectory: true)
         .appendingPathComponent("RemoteCodex", isDirectory: true)
 
     /// The SSH host a mirrored session file came from; nil for one of this Mac's own.
@@ -72,24 +79,7 @@ struct CodexToolExecution: Identifiable, Equatable {
     }
 
     var formattedDuration: String {
-        guard let ms = durationMs else {
-            let elapsed = Int(Date().timeIntervalSince(startTime) * 1000)
-            return formatMs(elapsed)
-        }
-        return formatMs(ms)
-    }
-
-    private func formatMs(_ ms: Int) -> String {
-        if ms < 1000 {
-            return "\(ms)ms"
-        } else if ms < 60000 {
-            return String(format: "%.1fs", Double(ms) / 1000.0)
-        } else {
-            let seconds = ms / 1000
-            let minutes = seconds / 60
-            let remainingSeconds = seconds % 60
-            return "\(minutes)m \(remainingSeconds)s"
-        }
+        ToolDuration.text(milliseconds: durationMs ?? Int(Date().timeIntervalSince(startTime) * 1000))
     }
 }
 
@@ -100,6 +90,8 @@ struct CodexInputRequest: Identifiable, Equatable {
     let questions: [AgentInputQuestion]
     var isAsync = false
     var answeredQuestionIndices: Set<Int> = []
+    /// As `ClaudeInputRequest.withdrawn`.
+    var withdrawn = false
 }
 
 // MARK: - Usage Limits
@@ -141,15 +133,44 @@ struct CodexState: Equatable {
     /// A started turn remains active across gaps in JSONL output.
     var isTurnInProgress: Bool = false
 
+    // The hook reports "default" even when the reviewer is automatic. Only the
+    // matching turn context tells us whether the user is the reviewer.
+    var permissionTurnID: String?
+    var userReviewsPermissions = false
+
+    func canReviewPermission(turnID: String?) -> Bool {
+        isTurnInProgress && userReviewsPermissions && turnID?.isEmpty == false && turnID == permissionTurnID
+    }
+
     /// When this run of work began (the line that made it active); nil while idle. The 세션 줄's
     /// tracing outline counts its lap from here.
     var turnStartTime: Date?
 
+    /// The unanswered question as the transcript has it, also when withdrawn.
+    var inputRequest: CodexInputRequest?
     /// Interactive question waiting for an answer in Codex
-    var pendingInputRequest: CodexInputRequest?
+    var pendingInputRequest: CodexInputRequest? { inputRequest.flatMap { $0.withdrawn ? nil : $0 } }
+    var standing: SessionStanding {
+        if pendingInputRequest != nil { return .blocked }
+        if isActive { return .working }
+        if case .open = ending { return .asked }
+        return .done
+    }
+    var ending: SessionStanding.Ending { SessionStanding.ending(of: lastAgentMessage) }
+    /// Done by its own word (收尾了): see `ClaudeCodeState.isSettled`.
+    var isSettled: Bool { standing == .done && ending == .finished }
+    /// What a row at rest says of the last turn: what its reply says is left open, else its first line.
+    var result: String? {
+        if case .open(let line) = ending { return line }
+        return lastAgentMessage.flatMap(SessionStanding.headline)
+    }
 
     /// Last prompt the user typed, to tell idle sessions of one folder apart in the list
     var lastUserPrompt: String?
+
+    /// The current turn's final answer: `task_complete.last_agent_message`, else the last
+    /// assistant message that wasn't commentary. Cleared when a new turn starts.
+    var lastAgentMessage: String?
 
     // Convenience accessors
     var hasActiveTools: Bool { !activeTools.isEmpty }

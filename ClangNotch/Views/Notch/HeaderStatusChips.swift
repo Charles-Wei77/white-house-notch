@@ -72,12 +72,12 @@ struct HeaderStatusChips: View {
         HStack(spacing: 4) {
             Image(systemName: "personalhotspot")
                 .font(.system(size: 10, weight: .semibold))
-            if words { Text(L("테더링 중", "Tethering")) }
+            if words { Text(L("테더링 중", "Tethering", "网络共享")) }
         }
         .foregroundColor(.red)
         .modifier(Breathing(active: true))
         .modifier(HeaderChip(fill: Color.red.opacity(0.16), stroke: Color.red.opacity(0.35)))
-        .help(L("테더링 연결 중 · 해제 권장", "Tethering on · disconnect advised"))
+        .help(L("테더링 연결 중 · 해제 권장", "Tethering on · disconnect advised", "正在网络共享 · 建议断开"))
     }
 
     private func deviceChip(_ device: BatteryDevice, splitEarbuds: Bool) -> some View {

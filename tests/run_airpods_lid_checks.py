@@ -13,22 +13,28 @@ root = Path(__file__).resolve().parents[1]
 source = (root / "ClangNotch/Core/Battery/AirPodsLidWatcher.swift").read_text()
 
 
-def block(start):
+def block(start, source=source):
     begin = source.index(start)
     end = source.index("\n    }\n", begin) + len("\n    }")
     return source[begin:end]
+
+
+def line(pattern):
+    found = re.search(pattern, source)
+    assert found, pattern
+    return found.group(0)
 
 
 # `private` dropped: the harness calls them from outside the class.
 sighting = block("    private struct Sighting {").replace("private struct", "struct", 1)
 handle = (block("    private func handle(_ b: [UInt8], from id: UUID) {").replace("private func", "func", 1)
           .replace("let now = Date()", "let now = clock", 1))
-tenths = re.search(r"    private func tenths\(.*\n", source).group(0)
+tenths = line(r"    private func tenths\(.*\n")
 claim = (block("    private func claim(").replace("private func", "func", 1)
          .replace("let now = Date()", "let now = clock", 1))
 levels_read = block("    private static func levelsRead(").replace("private static", "static", 1)
 ending = block("    private static func ending(").replace("private static", "static", 1)
-lapse = re.search(r"    private static let readLapse.*\n", source).group(0).replace("private ", "", 1)
+lapse = line(r"    private static let readLapse.*\n").replace("private ", "", 1)
 
 harness = """
 import Foundation
@@ -191,6 +197,36 @@ precondition(second.map(\\.address) == ["aa-bb-cc-44-55-66", "aa-bb-cc-44-55-66"
              "The tail's address picks the pair: \\(second)")
 
 print("PASS: a worn bud put back with the lid shut drops nothing; a bud from the case into an ear with the lid shut drops, as the left bud; a card dropped by the connection hears which bud is worn; once our pair's tail has read a stranger's opening drops nothing, and a pair never read or not read for a week is told by fingerprint")
+"""
+
+battery = (root / "ClangNotch/Core/Battery/BatteryManager.swift").read_text()
+alerts = block("    private func checkAlerts()", battery)
+harness += """
+struct BatteryDevice {
+    let live: Bool
+    let id = "mac", displayLevel = 9, charging = false, isHeadphones = false
+}
+struct AppSettings {
+    static let shared = AppSettings()
+    let airPodsLowBatteryDropdown = true, airPodsLowBatteryNotification = true
+}
+final class BatteryFixture {
+    var devices: [BatteryDevice] = []
+    var drops = 0
+    var armed: [String: Bool] = [:], lowCardStage: [String: Int] = [:]
+    let rearmThreshold = 30, alertThreshold = 20
+    func alertLevel(_ device: BatteryDevice) -> Int? { device.displayLevel }
+    func dropLowBatteryCard(_ device: BatteryDevice, level: Int) { drops += 1 }
+    func notify(_ device: BatteryDevice) { preconditionFailure() }
+""" + alerts.replace("private func", "func", 1) + """
+}
+let battery = BatteryFixture()
+battery.devices = [BatteryDevice(live: false)]
+battery.checkAlerts()
+precondition(battery.drops == 0, "Never alert on a cached Mac reading before the first power sample")
+battery.devices = [BatteryDevice(live: true)]
+battery.checkAlerts()
+precondition(battery.drops == 1)
 """
 
 with tempfile.TemporaryDirectory(prefix="clangnotch-airpods-lid-checks-") as folder:

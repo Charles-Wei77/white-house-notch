@@ -10,6 +10,8 @@ public final class AppSettings: ObservableObject {
     @AppStorage("showMenuBarItem") public var showMenuBarItem: Bool = false
     @AppStorage("showSourceCodex") public var showSourceCodex: Bool = true
     @AppStorage("showSourceClaudeCode") public var showSourceClaudeCode: Bool = true
+    /// Antigravity (`GeminiManager`).
+    @AppStorage("showSourceGemini") public var showSourceGemini: Bool = true
 
     // Clipboard history (NSPasteboard polling): text, copied files and images. The list lives in
     // memory; images are kept in the app's cache folder.
@@ -19,6 +21,10 @@ public final class AppSettings: ObservableObject {
     /// 날개 비켜 주기: a closed wing under the cursor steps aside (`WingFade`). Off, the wings
     /// open the notch like its middle does.
     @AppStorage("wingStepAside") public var wingStepAside: Bool = true
+    /// 紧凑侧翼: the closed wings show an icon and a number (working sessions) or a short
+    /// mark (✓, ?, lock) instead of the tool name, "Done" and the elapsed time, so the closed
+    /// notch stays as narrow as it can (user, 2026-11-18). Off brings the words back.
+    @AppStorage("compactWings") public var compactWings: Bool = true
     /// Its 툴팁: while a wing is aside, a tab under the notch says where to go (`WingOpenHint`).
     @AppStorage("wingOpenHint") public var wingOpenHint: Bool = true
     /// Where it comes out: "down", "left" or "right".
@@ -151,8 +157,9 @@ public final class AppSettings: ObservableObject {
     // which an update can change. Off by default. The key keeps its first name.
     @AppStorage("experimentalCodexAppAnswers") public var experimentalCodexAppAnswers: Bool = false
     // 설정 › 실험 기능 › "Claude 다음 단계에 노치에서 답하기": a Stop hook that stays behind after
-    // the turn and wakes the session with the pick (NextStepHooks). Off by default; the hook is
-    // in ~/.claude/settings.json only while this is on.
+    // the turn tells the notch the box can be answered (NextStepHooks); the pick is typed into
+    // that session's composer in the app and sent there (ComposerSender), so it is the user's
+    // own message. Off by default; the hook is in ~/.claude/settings.json only while this is on.
     @AppStorage("experimentalClaudeNextStepAnswers") public var experimentalClaudeNextStepAnswers: Bool = false
     // 설정 -> 보안: the 권한 드롭다운 keeps 허용 off for a request with a danger sign, and for a
     // command that doesn't fit until it is opened and read to its end (2026-11-16). Some users
@@ -180,7 +187,10 @@ public final class AppSettings: ObservableObject {
     @AppStorage("experimentalTypingSoundsMouseVolume") public var experimentalTypingSoundsMouseVolume: Double = 1
     /// Done and attention sounds for the notch dropdowns; also the bell in the open header.
     @AppStorage("notchSoundsEnabled") public var notchSoundsEnabled: Bool = true
-    /// Seconds the cursor rests on the notch before it opens; passing over it to the menu bar doesn't.
+    /// 설정 › 노치 › "펼치는 방법": the notch opens when the cursor rests on it (true), or only on a
+    /// click (false).
+    @AppStorage("notchOpensOnHover") public var notchOpensOnHover: Bool = false
+    /// Seconds the cursor rests on the notch before it opens on hover; passing over it to the menu bar doesn't.
     @AppStorage("notchOpenDelay") public var notchOpenDelay: Double = 0.09
     /// 설정 › 노치 › "표시할 디스플레이": "main" (the primary display) or a display's UUID
     /// (`NotchDetector`, which reads the key itself).
@@ -241,8 +251,9 @@ public final class AppSettings: ObservableObject {
     /// is going on (`UpdateChecker.autoInstallIfQuiet`). On by default (user, 2026-11-16).
     @AppStorage("autoInstallUpdates") public var autoInstallUpdates: Bool = true
     /// App copy language — settings window, notch and menu bar popover: "system" (default since
-    /// 2026-11-13: Korean on a Korean system, English on any other), "ko" or "en".
-    /// The key keeps its old name so existing choices survive. See `L(_:_:)`.
+    /// 2026-11-13: Korean on a Korean system, Chinese on a Chinese one, English on any other),
+    /// "ko", "en" or "zh".
+    /// The key keeps its old name so existing choices survive. See `L(_:_:_:)`.
     @AppStorage("settingsLanguage") public var settingsLanguage: String = "system"
 
     public init() {}
@@ -257,14 +268,20 @@ public final class AppSettings: ObservableObject {
 
 /// App copy in the language picked under General. Reads UserDefaults directly so it also
 /// works off the main actor (status and error text built in background tasks).
-func L(_ korean: String, _ english: String) -> String {
+/// `chinese` is the Simplified Chinese copy; a call without one falls back to English.
+func L(_ korean: String, _ english: String, _ chinese: String? = nil) -> String {
     switch UserDefaults.standard.string(forKey: "settingsLanguage") {
     case "en": return english
     case "ko": return korean
-    default: return systemLanguageIsKorean ? korean : english
+    case "zh": return chinese ?? english
+    default:
+        if systemLanguageIsKorean { return korean }
+        if systemLanguageIsChinese { return chinese ?? english }
+        return english
     }
 }
 
 /// The system's (or, under 언어 및 지역 › 응용 프로그램, this app's) first language is Korean.
 /// Read once: macOS hands an app a changed language on its next launch anyway.
 private let systemLanguageIsKorean = Locale.preferredLanguages.first?.hasPrefix("ko") ?? false
+private let systemLanguageIsChinese = Locale.preferredLanguages.first?.hasPrefix("zh") ?? false

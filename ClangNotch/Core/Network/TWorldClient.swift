@@ -62,12 +62,12 @@ enum TWorldError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .loginRequired: return L("T world에 다시 로그인해 주세요.", "Sign in to T world again.")
-        case .rateLimited: return L("조회 제한입니다. 잠시 후 다시 확인합니다.", "Rate limited. Will check again shortly.")
-        case .serviceUnavailable: return L("T world에 연결할 수 없습니다.", "Can't reach T world.")
-        case .invalidResponse: return L("잔여량 응답을 확인할 수 없습니다.", "Couldn't read the balance response.")
-        case .noSharingBalance: return L("통합공유 데이터 항목을 확인해 주세요.", "No shared-data (통합공유) entry found.")
-        case .keychainUnavailable: return L("로그인 세션을 키체인에 저장할 수 없습니다.", "Can't save the sign-in session to the Keychain.")
+        case .loginRequired: return L("T world에 다시 로그인해 주세요.", "Sign in to T world again.", "请重新登录 T world。")
+        case .rateLimited: return L("조회 제한입니다. 잠시 후 다시 확인합니다.", "Rate limited. Will check again shortly.", "请求太频繁，稍后再查。")
+        case .serviceUnavailable: return L("T world에 연결할 수 없습니다.", "Can't reach T world.", "连不上 T world。")
+        case .invalidResponse: return L("잔여량 응답을 확인할 수 없습니다.", "Couldn't read the balance response.", "看不懂余额返回的数据。")
+        case .noSharingBalance: return L("통합공유 데이터 항목을 확인해 주세요.", "No shared-data (통합공유) entry found.", "没找到共享流量（통합공유）条目。")
+        case .keychainUnavailable: return L("로그인 세션을 키체인에 저장할 수 없습니다.", "Can't save the sign-in session to the Keychain.", "无法把登录状态保存到钥匙串。")
         }
     }
 }
@@ -190,7 +190,7 @@ struct TWorldCredentials: Codable, Equatable {
 
 /// Actor isolation keeps potentially blocking Keychain operations off the UI thread.
 actor TWorldCookieVault {
-    private let service = "com.clangerror.ClangNotch.tworld"
+    private let service = "com.charles.whitehousenotch.tworld"
     private let sessionAccount = "session-v1"
     private let credentialsAccount = "credentials-v1"
 

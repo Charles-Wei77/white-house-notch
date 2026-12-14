@@ -358,7 +358,7 @@ final class AirPodsLidWatcher: NSObject, CBCentralManagerDelegate {
 
     // MARK: - Frame trace
 
-    /// `defaults write com.clangerror.ClangNotch airPodsFrameTrace -bool true`: each new frame of
+    /// `defaults write com.charles.whitehousenotch airPodsFrameTrace -bool true`: each new frame of
     /// our pair, and how it was read, to ~/Library/Logs/ClangNotch/airpods-frames.log. Only the
     /// installed app hears the advertisements, so this is how a case is studied. Off by default.
     private var lastTraced: [Bool: [UInt8]] = [:]

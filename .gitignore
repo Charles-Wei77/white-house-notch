@@ -29,3 +29,15 @@ DerivedData/
 
 # Generated architecture snapshots
 .archify/
+screenshots/
+原始配置备份/
+logs/
+
+# Promo film: renders and working files
+promo/
+
+# Python
+__pycache__/
+
+# This Mac's own values for the tools (the signing team)
+tools/local.env

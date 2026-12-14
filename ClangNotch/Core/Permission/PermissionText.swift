@@ -27,6 +27,16 @@ struct PermissionText: Equatable {
     /// Fits the dropdown as is; shown without a line limit, so wrapping hides nothing.
     var isWhole: Bool { !isTooLong && lines.count <= Self.wholeLines && full.count <= Self.wholeCharacters }
 
+    enum Action { case review, scroll, handBack, allow }
+
+    func action(blockedByRisk: Bool, allowUnread: Bool, expanded: Bool, seenEnd: Bool) -> Action {
+        // PermissionRisk cannot inspect content beyond the byte cap.
+        if blockedByRisk || isTooLong { return .handBack }
+        if isWhole || allowUnread { return .allow }
+        if !expanded { return .review }
+        return seenEnd ? .allow : .scroll
+    }
+
     /// The first lines of one that doesn't, each cut here rather than by the layout.
     var preview: [String] {
         lines.prefix(Self.previewLines).map { $0.count > Self.lineCut ? $0.prefix(Self.lineCut) + "…" : $0 }
@@ -58,7 +68,7 @@ struct PermissionText: Equatable {
         var blanks = 0
         func flush() {
             if blanks == 1 { out.append("") }
-            if blanks > 1 { out.append(L("⟨빈 줄 \(blanks)개⟩", "⟨\(blanks) blank lines⟩")) }
+            if blanks > 1 { out.append(L("⟨빈 줄 \(blanks)개⟩", "⟨\(blanks) blank lines⟩", "⟨\(blanks) 行空行⟩")) }
             blanks = 0
         }
         for line in lines {
@@ -71,5 +81,22 @@ struct PermissionText: Equatable {
         }
         flush()
         return out
+    }
+}
+
+
+/// The session's permission mode as a few words, for the line that says why an approval is
+/// being asked at all (a session left in the default mode asks for every step).
+enum PermissionModeName {
+    static func label(_ raw: String) -> String {
+        switch raw {
+        case "default": return L("기본 모드", "Default mode", "默认模式")
+        case "acceptEdits": return L("편집 자동 승인", "Accept edits", "自动接受编辑")
+        case "plan": return L("플랜 모드", "Plan mode", "计划模式")
+        case "auto": return L("자동 모드", "Auto mode", "自动模式")
+        case "dontAsk": return L("묻지 않음", "Don't ask", "不询问")
+        case "bypassPermissions": return L("권한 건너뛰기", "Bypass permissions", "跳过权限")
+        default: return raw
+        }
     }
 }

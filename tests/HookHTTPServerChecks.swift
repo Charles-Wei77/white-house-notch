@@ -18,6 +18,11 @@ struct HookHTTPServerChecks {
         if case .accept(let route, _) = HookHTTPServer.verdict(forHeader: local) {
             precondition(route == .permissionHook, "Routed to the permission hook")
         }
+        if case .accept(let route, _) = HookHTTPServer.verdict(forHeader: head("POST /gemini-hook HTTP/1.1", "Host: 127.0.0.1:4318")) {
+            precondition(route == .geminiHook, "Antigravity's hooks have their own route")
+        } else {
+            preconditionFailure("Antigravity's hook curl is accepted")
+        }
         precondition(accepts(head("POST /permission-hook HTTP/1.1", "Host: localhost", "Content-Length: 2")),
                      "The SSH tunnel's curl posts to http://localhost/ with no port")
         precondition(accepts(head("POST /claude-hook HTTP/1.1", "Host: LOCALHOST:4318", "Content-Length: 2")),
@@ -47,6 +52,11 @@ struct HookHTTPServerChecks {
                      "Only the exact loopback names")
         precondition(!accepts(head("GET /permission-hook HTTP/1.1", "Host: 127.0.0.1:4318")),
                      "Only POST, the hooks' method")
+        var replies: [Data?] = []
+        let reply = HookReply { replies.append($0) }
+        precondition(reply.isOpen && reply.send(nil))
+        precondition(!reply.isOpen && !reply.send(Data()))
+        precondition(replies.count == 1 && replies[0] == nil, "Passing back a request must not allow or deny it")
         print("HookHTTPServerChecks: all passed")
     }
 }

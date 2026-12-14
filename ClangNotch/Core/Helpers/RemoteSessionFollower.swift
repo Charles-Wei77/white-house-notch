@@ -186,7 +186,7 @@ final class RemoteSessionFollower {
         self.process = process
         self.stream = stream
         greeted = false
-        onEvent(.status(L("연결 중…", "Connecting…")))
+        onEvent(.status(L("연결 중…", "Connecting…", "正在连接…")))
     }
 
     private func handle(_ event: RemoteFollowerStream.Event, shell: Shell, process: Process) {
@@ -230,7 +230,7 @@ final class RemoteSessionFollower {
         }
         if !hadGreeted, process.terminationStatus != 255 {
             self.shell = nil
-            retry(reason: L("호스트에서 sh 또는 PowerShell을 실행하지 못했습니다", "Neither sh nor PowerShell ran on the host"))
+            retry(reason: L("호스트에서 sh 또는 PowerShell을 실행하지 못했습니다", "Neither sh nor PowerShell ran on the host", "主机上 sh 和 PowerShell 都没能运行"))
             return
         }
         let failure = SSHHost.failure(stderr, host: host)
@@ -252,7 +252,7 @@ final class RemoteSessionFollower {
         let attempt = failures
         failures += 1
         let delay = min(60, 5 << min(attempt, 4))
-        onEvent(.status(L("\(reason) — \(delay)초 후 재시도", "\(reason) — retrying in \(delay)s")))
+        onEvent(.status(L("\(reason) — \(delay)초 후 재시도", "\(reason) — retrying in \(delay)s", "\(reason) — \(delay) 秒后重试")))
         retryTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
@@ -490,6 +490,7 @@ final class RemoteFollowerStream: @unchecked Sendable {
     private static let maxFrame = 64 * 1024 * 1024
     private static let maxState = 256 * 1024
     private static let timestampPrefix = Data(#"{"timestamp":""#.utf8)
+    private let plain = ISO8601DateFormatter()
     private let formatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -660,6 +661,10 @@ final class RemoteFollowerStream: @unchecked Sendable {
         }
     }
 
+    private func timestamp(_ text: String) -> Date? {
+        formatter.date(from: text) ?? plain.date(from: text)
+    }
+
     /// Every record starts `{"timestamp":"…"`; moved onto this Mac's clock.
     private func shifted(_ lines: Data) -> Data {
         var result = Data(capacity: lines.count)
@@ -670,7 +675,7 @@ final class RemoteFollowerStream: @unchecked Sendable {
             let prefix = Self.timestampPrefix
             if line.starts(with: prefix),
                let quote = line.dropFirst(prefix.count).prefix(40).firstIndex(of: UInt8(ascii: "\"")),
-               let date = formatter.date(from: String(decoding: line[line.index(line.startIndex, offsetBy: prefix.count)..<quote], as: UTF8.self)) {
+               let date = timestamp(String(decoding: line[line.index(line.startIndex, offsetBy: prefix.count)..<quote], as: UTF8.self)) {
                 result.append(prefix)
                 result.append(Data(formatter.string(from: date.addingTimeInterval(skew)).utf8))
                 result.append(line[quote...])

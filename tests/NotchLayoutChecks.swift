@@ -14,9 +14,9 @@ struct NotchLayoutChecks {
     static func main() async throws {
         _ = NSApplication.shared
         let expected: [NotchMode: CGFloat] = [
-            .ai: 600, .clipboard: 600,
-            .volume: 600, .battery: 600, .speed: 600,
-            .sidecar: 600, .keyboardLock: 600
+            .ai: 500, .clipboard: 500,
+            .volume: 500, .battery: 500, .speed: 500,
+            .sidecar: 500, .keyboardLock: 500
         ]
         for (mode, width) in expected {
             check(mode.expandedSize == CGSize(width: width, height: 540))
@@ -52,7 +52,7 @@ struct NotchLayoutChecks {
         let closed = model.closedNotchSize
         model.open(size: NotchMode.ai.expandedSize)
         model.resizeOpen(to: NotchMode.keyboardLock.expandedSize)
-        check(model.notchState == .open && model.notchSize.width == 600)
+        check(model.notchState == .open && model.notchSize.width == openNotchMaxWidth)
         model.peek(duration: nil, additionalHeight: 1000)
         check(model.notchState == .open, "A notification must not replace an open tab")
         model.close()
@@ -77,7 +77,7 @@ struct NotchLayoutChecks {
         model.peek(duration: 0.04)
         model.open(size: NotchMode.sidecar.expandedSize)
         try await Task.sleep(for: .milliseconds(100))
-        check(model.notchState == .open && model.notchSize.width == 600)
+        check(model.notchState == .open && model.notchSize.width == openNotchMaxWidth)
         model.close()
         model.peek(duration: 0.04)
         try await Task.sleep(for: .milliseconds(100))
@@ -101,6 +101,13 @@ struct NotchLayoutChecks {
         chrome.doneFlash = nil
         let wings = ClosedWingFixture()
         wings.codexManager.pendingInputRequests = [request("Codex 답변 대기")]
+        let compactQuestion = wings.layout()
+        let compactIcon = ClosedAgentIconStack.iconSize
+        check(compactQuestion.leftVisible && compactQuestion.leftWidth == compactIcon && compactQuestion.rightWidth == compactIcon,
+              "A lone question uses icon-width marks in compact wings")
+
+        // The text widths below belong to the full wings (紧凑侧翼 off).
+        wings.settings.compactWings = false
         check(wings.layout().leftVisible && wings.layout().leftWidth < 80 && wings.layout().rightWidth == 58, "A lone question keeps the compact Answer wing and a short Waiting on the left")
         wings.claudeCodeManager.state.isThinking = true
         let waitingWithClaude = wings.layout()
@@ -143,6 +150,24 @@ struct NotchLayoutChecks {
         wings.claudeCodeManager.state.isThinking = false
         wings.batteryManager.closedNotchLowBattery = nil
         check(!wings.layout().leftVisible && !wings.layout().batteryWings, "No low battery, no wings")
+
+        let trioWings = ClosedWingFixture()
+        trioWings.codexManager.state.isThinking = true
+        trioWings.claudeCodeManager.state.isThinking = true
+        let claudeRightWidth = trioWings.layout().rightWidth
+        var geminiState = GeminiState()
+        geminiState.isTurnInProgress = true
+        geminiState.activeTool = GeminiToolExecution(id: "gemini-read", name: "view_file", argument: nil, startTime: Date())
+        trioWings.geminiManager = .init(hasAnySessionActivity: true, workingCount: 1, wingState: geminiState)
+        let trio = trioWings.layout()
+        check(trio.claudeOnRight && trio.rightWidth == claudeRightWidth + 16,
+              "With all three agents working, Antigravity adds its 10 pt icon and 6 pt gap to Claude's wing")
+        trioWings.claudeCodeManager.state.isThinking = false
+        let geminiAndCodex = trioWings.layout()
+        trioWings.settings.showSourceGemini = false
+        check(!geminiAndCodex.claudeOnRight && geminiAndCodex.rightWidth > trioWings.layout().rightWidth,
+              "Beside Codex, Antigravity takes its own right wing until its source is hidden")
+
         questions.triggerCodexInputNotice(request("짧은 질문"))
         let shortHeight = questions.notchVM.notchSize.height
         check(shortHeight < 170, "A short question must not leave a large empty band")
