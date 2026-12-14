@@ -77,7 +77,27 @@ A session goes to the first department one of whose keywords is in its folder na
 
 Every key is optional, and so is the file. A change takes effect the next time the app starts.
 
-## Build
+## Install
+
+The easiest way is to let an agent do it: give this repository's address to your Claude Code, Codex or Antigravity and ask it to install the app. It needs these three lines, which you can also run yourself in a terminal:
+
+```bash
+curl -fL -o /tmp/WhiteHouseNotch.zip https://github.com/Charles-Wei77/white-house-notch/releases/latest/download/WhiteHouseNotch.zip
+ditto -x -k /tmp/WhiteHouseNotch.zip /Applications
+open "/Applications/White House Notch.app"
+```
+
+Requires macOS 14.2 or later, on Apple silicon or Intel. Xcode is not needed. On a Mac without a notch it appears in the same shape at the top of the screen. Permissions are the same as upstream's: see [Permissions in the upstream README](https://github.com/Clang-error/clangnotch/blob/e6c0f33468e1c124f404eded3c9dffabe1851d74/README.md#permissions).
+
+The download is not notarized by Apple. The three lines above are not affected; if you downloaded the zip in a browser, run this line after unzipping and before the first launch:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/White House Notch.app"
+```
+
+The fork does not use upstream's automatic updates. For a new version, quit the app, move the old one to the Trash and install again.
+
+## Build from source
 
 ```bash
 git clone https://github.com/Charles-Wei77/white-house-notch.git
@@ -87,9 +107,7 @@ xcodebuild -project ClangNotch.xcodeproj -scheme ClangNotch -configuration Relea
 open build/Build/Products/Release/ClangNotch.app
 ```
 
-Requires macOS 14.2 or later. On a Mac without a notch it appears in the same shape at the top of the screen. Permissions are the same as upstream's: see [Permissions in the upstream README](https://github.com/Clang-error/clangnotch/blob/e6c0f33468e1c124f404eded3c9dffabe1851d74/README.md#permissions).
-
-The fork does not use upstream's automatic updates: for a new version, pull and build again.
+This needs Xcode. Without a developer account, replace `DEVELOPMENT_TEAM=<your team id>` with `CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=`.
 
 ## Demo mode
 

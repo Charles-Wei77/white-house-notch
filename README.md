@@ -75,7 +75,27 @@ ClangNotch 那个版本的功能都在：剪贴板、分应用音量、电量、
 
 四个键都可以不写，文件也可以没有。改完重启应用生效。
 
-## 编译
+## 安装
+
+最省事的办法是让智能体来装：把这个仓库的地址发给你的 Claude Code、Codex 或 Antigravity，跟它说「帮我装上」。它要做的是下面三行，你也可以自己在终端里跑：
+
+```bash
+curl -fL -o /tmp/WhiteHouseNotch.zip https://github.com/Charles-Wei77/white-house-notch/releases/latest/download/WhiteHouseNotch.zip
+ditto -x -k /tmp/WhiteHouseNotch.zip /Applications
+open "/Applications/White House Notch.app"
+```
+
+需要 macOS 14.2 或更新的系统，Apple 芯片和 Intel 的 Mac 都能用，不用装 Xcode。没有刘海的 Mac 上，它以同样的形状出现在屏幕顶部。权限说明和上游一样，见[上游 README 的 Permissions 一节](https://github.com/Clang-error/clangnotch/blob/e6c0f33468e1c124f404eded3c9dffabe1851d74/README.md#permissions)。
+
+安装包没有经过苹果公证。照上面三行装不受影响；压缩包如果是用浏览器下载的，解压后先跑下面这一行再打开：
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/White House Notch.app"
+```
+
+这个分支不走上游的自动更新。有新版本时，先退出应用、把旧的移到废纸篓，再照上面装一遍。
+
+## 从源码编译
 
 ```bash
 git clone https://github.com/Charles-Wei77/white-house-notch.git
@@ -85,9 +105,7 @@ xcodebuild -project ClangNotch.xcodeproj -scheme ClangNotch -configuration Relea
 open build/Build/Products/Release/ClangNotch.app
 ```
 
-需要 macOS 14.2 或更新的系统。没有刘海的 Mac 上，它以同样的形状出现在屏幕顶部。权限说明和上游一样，见[上游 README 的 Permissions 一节](https://github.com/Clang-error/clangnotch/blob/e6c0f33468e1c124f404eded3c9dffabe1851d74/README.md#permissions)。
-
-这个分支不走上游的自动更新，新版本要自己拉代码重新编译。
+要有 Xcode。没有开发者账号也能编：把 `DEVELOPMENT_TEAM=<你的团队编号>` 换成 `CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=`。
 
 ## 演示模式
 
