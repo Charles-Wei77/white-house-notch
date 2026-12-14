@@ -115,13 +115,8 @@ extension ClangNotchContentView {
                 }
 
                 // The outer AI scroll view owns scrolling, so the session list renders all rows.
-                NotchSection(title: L("Sessions", "Sessions", "会话")) {
-                    ClaudeSessionListView(
-                        manager: claudeCodeManager,
-                        codexManager: codexManager,
-                        onSelect: { showSessionDetail($0) }
-                    )
-                }
+                SessionsCard(manager: claudeCodeManager, codexManager: codexManager,
+                             onSelect: { showSessionDetail($0) })
 
             }
             .padding(.horizontal, 1)

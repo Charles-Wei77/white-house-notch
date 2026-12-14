@@ -30,6 +30,17 @@ struct CodexSession: Identifiable, Equatable {
         URL(fileURLWithPath: cwd).lastPathComponent
     }
 
+    /// Not a thread the user started in a Codex app or an editor's Codex: `codex exec`, or a
+    /// program that speaks to Codex under its own name (a goal runner a Claude session started).
+    /// Finished, it leaves the list after half an hour (`SessionRetention`).
+    var isProgram: Bool {
+        source == "exec"
+            || !(originator.isEmpty || Self.appOriginators.contains(originator) || EditorName(originator) != nil)
+    }
+
+    /// What the Codex apps call themselves in a thread's `originator`.
+    static let appOriginators: Set<String> = ["Codex Desktop", "codex_cli_rs", "codex_vscode", "codex_chatgpt_ios_remote"]
+
     /// Where `RemoteCodexManager` keeps the session files it mirrors from SSH hosts: one folder
     /// per host, emptied when the host's connection ends and at launch.
     static let remoteMirrorRoot: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -157,7 +168,7 @@ struct CodexState: Equatable {
         return .done
     }
     var ending: SessionStanding.Ending { SessionStanding.ending(of: lastAgentMessage) }
-    /// Done by its own word (收尾了): see `ClaudeCodeState.isSettled`.
+    /// Done by its own word (收尾了): the rows 关闭所有已收尾的 closes.
     var isSettled: Bool { standing == .done && ending == .finished }
     /// What a row at rest says of the last turn: what its reply says is left open, else its first line.
     var result: String? {

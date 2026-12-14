@@ -47,6 +47,9 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
         }
         #endif
 
+        // Before the first scan lists anything: a shutdown since the last launch clears the list.
+        if Overnight.recordsHere { SessionRetention.noteBoot() }
+
         Task { @MainActor in
             UICoordinator.shared.setupUI()
             MotionBench.start()
@@ -69,7 +72,6 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
             HandoffManager.shared.start()
             // 夜里处理的事项: when the user was away, for the brief to list what happened.
             Overnight.shared.start()
-            SeenSessions.shared.start()
             PresidentsBriefModel.preloadLedger()
         }
         if benchCopy { return }

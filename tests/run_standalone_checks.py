@@ -29,6 +29,12 @@ claude = (root / "ClangNotch/Core/ClaudeCode/ClaudeCodeManager.swift").read_text
 listing = claude[claude.index("    /// A transcript in a project folder with the two dates"):claude.index("    private func findActiveSessionFiles(")]
 listing = "enum ClaudeCodeManager {\n" + listing.replace("nonisolated private static func transcripts", "nonisolated static func transcripts") + "}\n"
 
+# The session list's checks read its labels in Chinese, and need a transcript's name only as a stand-in.
+sessions_stand_ins = ("func L(_ korean: String, _ english: String, _ chinese: String? = nil) -> String { chinese ?? english }\n"
+                      + LOG + listing.replace("enum ClaudeCodeManager {\n", "enum ClaudeCodeManager {\n"
+                                              "    static func latestTitle(in file: URL) -> String? { nil }\n", 1)
+                      + "enum CodexManager { static func threadName(fromTitle title: String) -> String? { nil } }\n")
+
 tap = (root / "tools/tap.swift").read_text()
 tap_index = next(line.strip() for line in tap.splitlines() if line.strip().startswith("return ") and "hits[nth]" in line)
 tap_return = next(line.strip().split(" { key")[0][3:] for line in tap.splitlines() if line.strip().endswith("{ key(36) }"))
@@ -129,6 +135,12 @@ enum ClaudeCodeManager {
 """),
     ("ScheduledTasksChecks", ["ClangNotch/Core/WhiteHouse/ScheduledTasks.swift"], ""),
     ("ProjectListingChecks", [], listing),
+    ("SessionListChecks", ["ClangNotch/Models/AgentInputModels.swift", "ClangNotch/Models/ClaudeCodeModels.swift",
+                           "ClangNotch/Models/CodexModels.swift", "ClangNotch/Models/JSONLLineBuffer.swift",
+                           "ClangNotch/Models/CodexActivityScan.swift", "ClangNotch/Core/Codex/CodexAppIPC.swift",
+                           "ClangNotch/Core/Codex/CodexAnswerRoute.swift", "ClangNotch/Core/Settings/SessionRetention.swift",
+                           "ClangNotch/Core/Sessions/SessionFolder.swift", "ClangNotch/Core/Sessions/SessionSearch.swift"],
+     sessions_stand_ins),
     ("ReadingsChecks", ["ClangNotch/Core/WhiteHouse/Readings.swift", "ClangNotch/Core/WhiteHouse/BriefConfig.swift"], DEMO),
     ("OvernightChecks", ["ClangNotch/Core/WhiteHouse/Overnight.swift"], ""),
     ("BillWithdrawalsChecks", ["ClangNotch/Core/WhiteHouse/BillWithdrawals.swift",

@@ -47,6 +47,7 @@ enum BillSamples {
             handoff("c", "codex", "写", "周报模板多一行退款", [("sent", ""), ("returned", "改了 1 个文件"), ("rejected", "少了单位")]),
             handoff("c2", "codex", "写", "周报模板多一行退款", [("sent", "")]),
             handoff("d", "codex", "审", "prism-web 登录页的改动", [("sent", ""), ("returned", "审完"), ("accepted", "没有必须改的")]),
+            handoff("g", "codex", "写", "ledger 换新的汇率源", [("sent", ""), ("returned", "改了 4 个文件"), ("dropped", "另一个会话先上线了")]),
             handoff("e", "codex", "审", "orbit-api 的鉴权中间件", [("sent", ""), ("returned", "审完")], found: ["must": 3, "advice": 2]),
             handoff("f", "verify", "验收", "orbit-api", [("sent", ""), ("failed", "AuthChecks")]),
         ].compactMap { $0 }

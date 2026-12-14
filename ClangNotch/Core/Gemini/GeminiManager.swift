@@ -365,17 +365,16 @@ final class GeminiManager: ObservableObject {
         let modified: Date
     }
 
-    /// The listed conversations: those written within the keep time (`SessionRetention`) that
-    /// this run of the app has seen, pinned ones, any with a turn running, and of the rest only
-    /// those a process still holds. Without that last check every launch brought back the
-    /// conversations of the last minutes that had already ended. Subagents are left out.
+    /// The listed conversations: those written within the keep time and since the Mac last
+    /// started after a shutdown (`SessionRetention`), pinned ones and any with a turn running,
+    /// after a relaunch too: rows stay a day (2026-12-14). Only those a process still held used to
+    /// come back, so a relaunch dropped the ones that had ended. Subagents are left out.
     func scanForSessions() {
         guard AppSettings.shared.showSourceGemini, !DemoMode.isActive, !scanning else { return }
         refreshSummaries()
-        let keep = SessionRetention.keepSeconds
+        let listedAfter = SessionRetention.listedAfter()
         let pinned = SessionRetention.pinned
         let closed = SessionRetention.closed
-        let now = Date()
         let seen = Set(availableSessions.map(\.id))
         var candidates: [Candidate] = []
         for host in GeminiHost.allCases {
@@ -384,12 +383,14 @@ final class GeminiManager: ObservableObject {
                 let transcript = Self.transcript(id, in: host)
                 guard let modified = Self.modified(transcript) else { continue }
                 let working = turns.states[id]?.isTurnInProgress == true
-                guard working || pinned.contains(id) || now.timeIntervalSince(modified) < keep else { continue }
+                guard working || pinned.contains(id) || modified > listedAfter else { continue }
                 // Closed by hand: off the list until it is written to again.
                 if !working, let shut = closed[id], modified <= shut { continue }
                 candidates.append(Candidate(id: id, host: host, transcript: transcript, modified: modified))
             }
         }
+        // One not listed yet is looked for among the running processes first: tasks left running
+        // from before a relaunch go on under theirs (`updateTasks`).
         func known(_ candidate: Candidate) -> Bool {
             seen.contains(candidate.id) || pinned.contains(candidate.id)
                 || turns.states[candidate.id]?.isTurnInProgress == true
@@ -409,7 +410,7 @@ final class GeminiManager: ObservableObject {
             scanning = false
             guard AppSettings.shared.showSourceGemini else { return }
             for (id, pid) in live { pids[id] = pid }
-            list(candidates.filter { known($0) || live[$0.id] != nil })
+            list(candidates)
         }
     }
 

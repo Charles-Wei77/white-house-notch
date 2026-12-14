@@ -1613,23 +1613,24 @@ struct AgentsSettingsTab: View {
                 VStack(alignment: .leading, spacing: 4) {
                     LabeledContent(L("쉬는 세션이 목록에 남는 시간", "How long a quiet session stays listed", "空闲会话保留多久")) {
                         HStack(alignment: .center, spacing: 6) {
-                            let range = SessionRetention.minutesRange
-                            TextField("", value: Binding(get: { settings.sessionKeepMinutes },
-                                                         set: { settings.sessionKeepMinutes = min(range.upperBound, max(range.lowerBound, $0)) }),
+                            let range = SessionRetention.hoursRange
+                            TextField("", value: Binding(get: { settings.sessionKeepHours },
+                                                         set: { settings.sessionKeepHours = min(range.upperBound, max(range.lowerBound, $0)) }),
                                       format: .number)
                                 .labelsHidden()
                                 .textFieldStyle(.roundedBorder)
                                 .multilineTextAlignment(.trailing)
                                 .monospacedDigit()
                                 .frame(width: 46)
-                            Text(L("분", "min", "分钟"))
+                            Text(L("시간", "h", "小时"))
                                 .foregroundColor(.secondary)
-                            Stepper("", value: $settings.sessionKeepMinutes, in: range)
+                            Stepper("", value: $settings.sessionKeepHours, in: range)
                                 .labelsHidden()
                         }
                     }
-                    Text(L("마지막 활동 뒤 이 시간이 지나면 세션이 목록에서 빠짐(1~240분). 일하는 중이거나 답을 기다리는 세션은 유지. 세션을 우클릭해 고정하면 시간이 지나도 유지됨",
-                           "A session leaves the list this long after its last activity (1–240 min). Working or waiting sessions stay. Right-click a session to pin it and it stays whatever the time", "会话在最后一次活动后这么久离开列表（1–240 分钟）。工作中或等待中的会话会保留。右键点会话可以固定，固定后不受时间限制"))
+                    Text(L("마지막 활동 뒤 이 시간이 지나면 세션이 목록에서 빠짐(1~72시간). Mac을 10분 넘게 꺼 두었다 켜면 한 번 비움. 일하는 중인 세션은 유지. 예약 작업이나 프로그램이 시작한 세션은 끝나고 30분 뒤 빠짐. 우클릭해 고정하면 계속 유지됨",
+                           "A session leaves the list this long after its last activity (1–72 h). Starting the Mac after 10 minutes or more shut down clears the list once. Working sessions stay. One a schedule or a program started leaves 30 min after it finishes. Right-click a session to pin it and it stays",
+                           "会话在最后一次活动后这么久离开列表（1–72 小时）。Mac 关机 10 分钟以上再开机，列表清空一次。工作中的会话会保留。定时任务或程序发起的会话做完 30 分钟后离开。右键点会话可以固定，固定后一直保留"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

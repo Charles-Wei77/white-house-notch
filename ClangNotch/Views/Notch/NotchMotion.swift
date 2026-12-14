@@ -5,10 +5,17 @@ import SwiftUI
 struct PopIn: ViewModifier {
     enum Style { case scale, rise }
 
-    var style: Style = .scale
-    var delay: Double = 0
+    var style: Style
+    var delay: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shown = false
+    @State private var shown: Bool
+
+    /// Not `active`: there from the start, as a list row that joins once the list has opened.
+    init(style: Style = .scale, delay: Double = 0, active: Bool = true) {
+        self.style = style
+        self.delay = delay
+        _shown = State(initialValue: !active)
+    }
 
     func body(content: Content) -> some View {
         content
@@ -68,8 +75,8 @@ extension AnyTransition {
 }
 
 extension View {
-    func popIn(_ style: PopIn.Style = .scale, delay: Double = 0) -> some View {
-        modifier(PopIn(style: style, delay: delay))
+    func popIn(_ style: PopIn.Style = .scale, delay: Double = 0, active: Bool = true) -> some View {
+        modifier(PopIn(style: style, delay: delay, active: active))
     }
 
     func newHighlight(cornerRadius: CGFloat, delay: Double = 0, active: Bool = true) -> some View {

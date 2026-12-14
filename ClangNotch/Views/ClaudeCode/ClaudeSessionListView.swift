@@ -21,6 +21,12 @@ struct ClaudeSessionListView: View {
     /// A row opens its 세션 화면.
     let onSelect: (SessionDetailTarget) -> Void
     @State private var listAppearedAt = Date()
+    /// The rows the list had when it opened: those that join later are not new.
+    @State private var listedRows: Set<String> = []
+    /// How many rows are made. The first eight come with the list, the rest four at a time
+    /// once those have risen in: made all at once, 27 rows held the switch to this tab for
+    /// 80–100 ms (10 rows, 40); eight first, 50–65 (motion bench, Release, 2026-12-14).
+    @State private var madeRows = 8
     /// Row order captured while the cursor is over the list, so a row never moves under it.
     @State private var frozenOrder: [String]?
 
@@ -33,40 +39,48 @@ struct ClaudeSessionListView: View {
         func width(_ text: String, _ size: CGFloat, _ weight: NSFont.Weight) -> CGFloat {
             ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width)
         }
-        func folder(_ path: String) -> String {
-            let name = URL(fileURLWithPath: path).lastPathComponent
-            return name.isEmpty ? path : name
-        }
         // Row padding, the 26pt icon column and its gap, then the trailing padding and the
         // room the row's × takes in its corner past that padding.
-        let chrome: CGFloat = 8 + 26 + 8 + 8 + 12
+        let chrome: CGFloat = 8 + 26 + 8 + 8 + 16
         // The app capsule ("Terminal", "Cursor", "SSH · host"): icon, label and padding.
         let appCapsule: CGFloat = 5 + 70
-        func row(title: String?, path: String, badge: String) -> CGFloat {
-            let titleLine = (title.map { width($0, 12, .semibold) } ?? width(folder(path), 13, .semibold))
+        func row(title: String?, folder: String, startedBy: String?, badge: String) -> CGFloat {
+            let titleLine = (title.map { width($0, 12, .semibold) } ?? width(folder, 13, .semibold))
                 + 5 + 15 + width(badge, 10, .medium) + appCapsule
-            let folderLine = title == nil ? 0 : 14 + width(folder(path), 10, .regular)
+            let folderLine = title == nil ? 0
+                : 14 + width(folder, 10, .regular) + (startedBy.map { 6 + width($0, 10, .regular) } ?? 0)
             return chrome + max(titleLine, folderLine)
         }
         var widest: CGFloat = 0
         if claude {
             for session in manager.availableSessions {
-                widest = max(widest, row(title: manager.sessionStates[session.id]?.title,
-                                         path: session.workspacePath ?? "", badge: "Claude"))
+                let state = manager.sessionStates[session.id]
+                widest = max(widest, row(title: state?.name, folder: SessionFolder(path: session.workspacePath ?? "").label,
+                                         startedBy: state?.origin?.label, badge: "Claude"))
             }
         }
         if codex {
             for session in codexManager.availableSessions {
-                widest = max(widest, row(title: codexManager.threadNames[session.id],
-                                         path: session.cwd, badge: "Codex"))
+                widest = max(widest, row(title: codexManager.threadNames[session.id], folder: SessionFolder(path: session.cwd).label,
+                                         startedBy: codexStartedBy(session, codexManager), badge: "Codex"))
             }
         }
         if gemini {
             for session in GeminiManager.shared.availableSessions {
-                widest = max(widest, row(title: session.title, path: session.cwd, badge: AgentKind.gemini.name))
+                widest = max(widest, row(title: session.title, folder: session.cwd.isEmpty ? SessionFolder.noFolder : SessionFolder(path: session.cwd).label,
+                                         startedBy: nil, badge: AgentKind.gemini.name))
             }
         }
         return widest
+    }
+
+    /// Who started a Codex thread when the user didn't: a Codex automation, or a program (`codex
+    /// exec`, a goal run) and the Claude session behind it once found.
+    @MainActor
+    static func codexStartedBy(_ session: CodexSession, _ codexManager: CodexManager) -> String? {
+        if codexManager.isAutomation(session.id) { return L("예약 작업", "Scheduled", "定时任务") }
+        guard session.isProgram else { return nil }
+        return StartingSession.label(startedBy: codexManager.startedBy[session.id], program: true)
     }
 
     var body: some View {
@@ -93,13 +107,19 @@ struct ClaudeSessionListView: View {
                         + group.codex.map { UnifiedWorkspaceGroup(path: group.path, codex: [$0]) }
                         + group.gemini.map { UnifiedWorkspaceGroup(path: group.path, gemini: [$0]) }
                 })
+                let settled = settledSessionIDs
+                let opening = Date().timeIntervalSince(listAppearedAt) <= 0.6
                 VStack(spacing: 8) {
-                    ForEach(Array(rows.enumerated()), id: \.element.rowID) { index, row in
+                    ForEach(Array(rows.prefix(madeRows).enumerated()), id: \.element.rowID) { index, row in
+                        let fresh = !listedRows.contains(row.rowID)
                         VStack(spacing: 3) {
                             UnifiedWorkspaceSessionRow(
                                 group: row,
                                 onSelect: onSelect, manager: manager, codexManager: codexManager,
-                                geminiManager: geminiManager
+                                geminiManager: geminiManager,
+                                settledCount: settled.count,
+                                // Counted again at the click: a row may have been written to since.
+                                closeSettled: { closeSessions(settledSessionIDs) }
                             )
                             SubagentRows(subagents: row.claude.first.flatMap { manager.sessionStates[$0.id]?.subagents } ?? [])
                             HandoffRows(lines: row.claude.first.map { handoffs.lines(for: manager.conversationId(for: $0)) } ?? [])
@@ -107,11 +127,25 @@ struct ClaudeSessionListView: View {
                         // Rows rise in one after another as the list opens (the first eight;
                         // past that the wait would be noticeable). A session that shows up
                         // later, with the list already open, swells once to say it's new.
-                        .popIn(.rise, delay: Double(min(index, 8)) * 0.035)
-                        .newHighlight(cornerRadius: 9, active: Date().timeIntervalSince(listAppearedAt) > 0.6)
+                        .popIn(.rise, delay: Double(min(index, 8)) * 0.035, active: opening || fresh)
+                        .newHighlight(cornerRadius: 9, active: !opening && fresh)
                     }
                 }
-                .onAppear { listAppearedAt = Date() }
+                .onAppear {
+                    listAppearedAt = Date()
+                    listedRows = Set(rows.map(\.rowID))
+                }
+                .task {
+                    let count = rows.count
+                    do {
+                        try await Task.sleep(for: .seconds(0.65))
+                        while madeRows < count {
+                            madeRows += 4
+                            try await Task.sleep(for: .milliseconds(40))
+                        }
+                        madeRows = .max
+                    } catch {}
+                }
                 // Opening a 세션 화면 removes the list without a hover-exit.
                 .onDisappear { frozenOrder = nil }
                 .onHover { inside in
@@ -125,8 +159,29 @@ struct ClaudeSessionListView: View {
         }
     }
 
+    /// The rows whose last reply ended 收尾了 (`isSettled`), pinned ones left out: what
+    /// 关闭所有已收尾的 closes. Only on the user's click (2026-12-14).
+    private var settledSessionIDs: [String] {
+        let pinned = SessionRetention.pinned
+        var ids: [String] = []
+        if AppSettings.shared.showSourceClaudeCode {
+            ids += manager.availableSessions.filter { manager.sessionStates[$0.id]?.isSettled == true }.map(\.id)
+        }
+        if AppSettings.shared.showSourceCodex {
+            ids += codexManager.availableSessions.filter { codexManager.sessionStates[$0.id]?.isSettled == true }.map(\.id)
+        }
+        return ids.filter { !pinned.contains($0) }
+    }
+
+    private func closeSessions(_ ids: [String]) {
+        SessionRetention.close(ids)
+        manager.scanForSessions()
+        codexManager.scanForSessions()
+    }
+
     private var unifiedGroups: [UnifiedWorkspaceGroup] {
         var grouped: [String: UnifiedWorkspaceGroup] = [:]
+        let broughtBack = SessionRetention.broughtBack
 
         for session in manager.availableSessions where AppSettings.shared.showSourceClaudeCode {
             let path = normalizedPath(session.workspacePath ?? "")
@@ -158,8 +213,8 @@ struct ClaudeSessionListView: View {
             let lhsActive = isActive(lhs), rhsActive = isActive(rhs)
             if lhsActive != rhsActive { return lhsActive }
             if !lhsActive {
-                let lhsActivity = latestActivity(for: lhs)
-                let rhsActivity = latestActivity(for: rhs)
+                let lhsActivity = latestActivity(for: lhs, broughtBack: broughtBack)
+                let rhsActivity = latestActivity(for: rhs, broughtBack: broughtBack)
                 if lhsActivity != rhsActivity { return lhsActivity > rhsActivity }
             }
             return lhs.path.localizedStandardCompare(rhs.path) == .orderedAscending
@@ -194,10 +249,12 @@ struct ClaudeSessionListView: View {
             || group.gemini.contains { geminiManager.sessionStates[$0.id]?.isActive == true }
     }
 
-    private func latestActivity(for group: UnifiedWorkspaceGroup) -> Date {
+    /// Its last activity, or when 搜索会话 brought it back: a row found again comes in at the top.
+    private func latestActivity(for group: UnifiedWorkspaceGroup, broughtBack: [String: Date]) -> Date {
         var latest = Date.distantPast
 
         for session in group.claude {
+            if let back = manager.conversationId(for: session).flatMap({ broughtBack[$0] }) { latest = max(latest, back) }
             if let date = manager.sessionStates[session.id]?.lastUpdateTime {
                 latest = max(latest, date)
             } else if let index = manager.availableSessions.firstIndex(of: session) {
@@ -210,7 +267,8 @@ struct ClaudeSessionListView: View {
         }
 
         for session in group.codex {
-            latest = max(latest, codexManager.sessionStates[session.id]?.lastUpdateTime ?? session.timestamp)
+            latest = max(latest, codexManager.sessionStates[session.id]?.lastUpdateTime ?? session.timestamp,
+                         broughtBack[session.id] ?? .distantPast)
         }
         for session in group.gemini {
             latest = max(latest, geminiManager.sessionStates[session.id]?.lastUpdateTime ?? session.timestamp)
@@ -226,6 +284,9 @@ private struct UnifiedWorkspaceSessionRow: View {
     @ObservedObject var manager: ClaudeCodeManager
     @ObservedObject var codexManager: CodexManager
     @ObservedObject var geminiManager: GeminiManager
+    /// How many rows 关闭所有已收尾的 would close, and doing it.
+    let settledCount: Int
+    let closeSettled: () -> Void
     @ObservedObject private var settings = AppSettings.shared
     @State private var hovering = false
     /// Bumped when the session reaches the hard hat (아이콘 모자), to redraw the row.
@@ -468,7 +529,7 @@ private struct UnifiedWorkspaceSessionRow: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
-                        Text(sessionTitle ?? displayName)
+                        Text(sessionTitle ?? folderLabel)
                             .font(.system(size: sessionTitle == nil ? 13 : 12, weight: .semibold))
                             .foregroundColor(.primary)
                             .lineLimit(1)
@@ -517,10 +578,17 @@ private struct UnifiedWorkspaceSessionRow: View {
                                 // The foot sits at the text's middle, not the row's.
                                 .offset(y: -2.5)
                                 .padding(.leading, 3)
-                            Text(displayName)
+                            Text(folderLabel)
                                 .font(.system(size: 10))
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
+                            if let startedBy {
+                                Text(startedBy)
+                                    .font(.system(size: 10))
+                                    .foregroundColor(.secondary.opacity(0.75))
+                                    .lineLimit(1)
+                                    .padding(.leading, 2)
+                            }
                         }
                     }
                     if let subtitle {
@@ -564,15 +632,16 @@ private struct UnifiedWorkspaceSessionRow: View {
             if hovering, canClose {
                 Button(action: close) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(NotchPalette.ink.opacity(0.7))
-                        .frame(width: 16, height: 16)
+                        .frame(width: 20, height: 20)
                         .background(Circle().fill(NotchPalette.ink.opacity(0.12)))
-                        .contentShape(Circle())
+                        // The corner around the circle takes the click too (2026-12-14: 大一点点).
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(L("세션 닫기", "Close Session", "关闭会话"))
-                .padding(4)
                 .transition(.opacity)
             }
         }
@@ -580,6 +649,10 @@ private struct UnifiedWorkspaceSessionRow: View {
         .contextMenu {
             Button(L("세션 닫기", "Close Session", "关闭会话"), action: close)
                 .disabled(!canClose)
+            if settledCount > 0 {
+                Button(L("끝난 세션 모두 닫기 (\(settledCount))", "Close All Finished (\(settledCount))",
+                         "关闭所有已收尾的（\(settledCount)）"), action: closeSettled)
+            }
             Button(isPinned ? L("고정 해제", "Unpin", "取消固定") : L("세션 고정", "Pin Session", "固定会话")) { togglePin() }
             Divider()
             ForEach(group.claude) { session in
@@ -628,14 +701,22 @@ private struct UnifiedWorkspaceSessionRow: View {
 
     /// The session's name; the folder then moves to a smaller line under it.
     private var sessionTitle: String? {
-        if let session = group.claude.first { return manager.sessionStates[session.id]?.title }
+        if let session = group.claude.first { return manager.sessionStates[session.id]?.name }
         if let session = group.codex.first { return codexManager.threadNames[session.id] }
         return group.gemini.first?.title
     }
 
-    private var displayName: String {
-        let name = URL(fileURLWithPath: group.path).lastPathComponent
-        return name.isEmpty ? group.path : name
+    /// The folder line: the project, a copy of one, or 无文件夹 (`SessionFolder`).
+    private var folderLabel: String {
+        if let session = group.gemini.first, session.cwd.isEmpty { return SessionFolder.noFolder }
+        return SessionFolder(path: group.path).label
+    }
+
+    /// Who started the session, when the user didn't: a schedule, the 中台, another session, a program.
+    private var startedBy: String? {
+        if let session = group.claude.first { return manager.sessionStates[session.id]?.origin?.label }
+        if let session = group.codex.first { return ClaudeSessionListView.codexStartedBy(session, codexManager) }
+        return nil
     }
 
     private func sourceIcon(_ name: String, glow: Color, active: Bool) -> some View {

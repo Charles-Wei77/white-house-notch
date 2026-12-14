@@ -107,10 +107,10 @@ final class ClaudeCodeManager: ObservableObject {
 
     private var sessionScanTimer: Timer?
 
-    /// Cap only idle recent sessions; working and waiting sessions are always retained.
-    /// Quiet sessions kept at most, the newest first. Five cut a longer keep time short: with
-    /// eight sessions three still went early (2026-11-15). Pinned ones don't count.
-    private let maxRetainedSessions = 30
+    /// Quiet sessions kept at most, the newest first; working ones and pinned ones don't count.
+    /// Five cut a longer keep time short (2026-11-15). Kept a day, the user's busiest two days
+    /// came to 42 rows (2026-12-14): this only stops a runaway script.
+    private let maxRetainedSessions = 60
 
     /// Watcher on the top-level projects dir (detects new project folders)
     private var projectsDirWatcher: DispatchSourceFileSystemObject?
@@ -244,9 +244,12 @@ final class ClaudeCodeManager: ObservableObject {
         debugLog("[ClaudeCode] Scanning for sessions...")
 
         clearEndedSessions()
-        let recentThreshold = Date().addingTimeInterval(-SessionRetention.keepSeconds)
+        let now = Date()
+        let listedAfter = SessionRetention.listedAfter(now: now)
+        let automatedAfter = SessionRetention.listedAfter(automated: true, now: now)
         let pinned = SessionRetention.pinned
         let closed = SessionRetention.closed
+        let broughtBack = SessionRetention.broughtBack
         var listedFiles = Set<String>()
 
         // First try IDE lock files (for VS Code/Cursor extensions)
@@ -324,11 +327,12 @@ final class ClaudeCodeManager: ObservableObject {
                         // A file created moments ago may have no dated line yet: watch it from the
                         // start, so the first prompt is read live.
                         let born = transcript.born
-                        guard (modified > recentThreshold && lastEntryDate(of: jsonlFile, modified: modified) > recentThreshold)
-                                || born > Date().addingTimeInterval(-60)
+                        guard (modified > listedAfter && lastEntryDate(of: jsonlFile, modified: modified) > listedAfter)
+                                || born > now.addingTimeInterval(-60)
                                 || sessionStates[session.id].map({ $0.standing != .done }) == true
                                 || pinned.contains(session.id)
                                 || restoredConversations.contains(sessionId)
+                                || broughtBack[sessionId].map({ $0 > listedAfter }) == true
                         else { continue }
 
                         // Real path from the JSONL `cwd` field (the dir-name encoding is
@@ -362,10 +366,13 @@ final class ClaudeCodeManager: ObservableObject {
         cwdByFile = cwdByFile.filter { listedFiles.contains($0.key) }
         cwdMissByFile = cwdMissByFile.filter { lastEntryByFile[$0.key] != nil || listedFiles.contains($0.key) }
 
-        // Keep working/waiting sessions, pinned ones, and quiet ones for the keep time
-        // (`SessionRetention`, five minutes unless set).
+        // Keep working sessions, pinned ones, and quiet ones for the keep time since their last
+        // activity, or since 搜索会话 brought them back (`SessionRetention`, a day unless set).
         var activity: [String: Date] = [:]
-        for s in sessions { activity[s.id] = lastActivityDate(for: s) }
+        for s in sessions {
+            let back = s.terminalSessionId.flatMap { broughtBack[$0] } ?? .distantPast
+            activity[s.id] = max(lastActivityDate(for: s), back)
+        }
         let ranked = sessions.sorted { (activity[$0.id] ?? .distantPast) > (activity[$1.id] ?? .distantPast) }
         var retainedIdleCount = 0
         sessions = ranked.filter { session in
@@ -377,14 +384,21 @@ final class ClaudeCodeManager: ObservableObject {
             }
             // Closed by hand: off the list until it is written to again. A next-step box left
             // over from its last turn doesn't hold it, a question or a permission does (above).
-            if let shut = closed[session.id], (activity[session.id] ?? .distantPast) <= shut { return false }
-            if state?.standing == .asked { return true }
+            let last = activity[session.id] ?? .distantPast
+            if let shut = closed[session.id], last <= shut { return false }
             if pinned.contains(session.id) { return true }
-            guard (activity[session.id] ?? .distantPast) > recentThreshold,
-                  retainedIdleCount < maxRetainedSessions else { return false }
+            // Finished, one a schedule, the 中台 or a program started goes after half an hour.
+            // One not read yet stays until it is: it may still wait on the user.
+            if let gone = automatedGone[session.id], last <= gone { return false }
+            if let state, state.standing == .done, state.origin?.isAutomated == true, last <= automatedAfter {
+                automatedGone[session.id] = last
+                return false
+            }
+            guard last > listedAfter, retainedIdleCount < maxRetainedSessions else { return false }
             retainedIdleCount += 1
             return true
         }
+        automatedGone = automatedGone.filter { $0.value > listedAfter }
 
         let retainedIds = Set(sessions.map { $0.id })
         for (conversationId, remote) in remoteSessions where !retainedIds.contains(remote.id) {
@@ -854,6 +868,7 @@ final class ClaudeCodeManager: ObservableObject {
 
         var sessionState = ClaudeCodeState()
         sessionState.cwd = session.workspacePath ?? ""
+        sessionState.origin = origin(of: jsonlFile)
         sessionStates[session.id] = sessionState
 
         do {
@@ -866,6 +881,7 @@ final class ClaudeCodeManager: ObservableObject {
             if sessionStates[session.id]?.title == nil {
                 sessionStates[session.id]?.title = Self.latestTitle(in: jsonlFile)
             }
+            findStarter(of: jsonlFile)
         } catch {
             return
         }
@@ -910,16 +926,29 @@ final class ClaudeCodeManager: ObservableObject {
     }
 
     private func loadRecentHistoryForSession(from file: URL, sessionId: String) {
-        let maxBytesToRead: UInt64 = 50 * 1024
-
         guard let handle = try? FileHandle(forReadingFrom: file) else { return }
         defer { try? handle.close() }
 
         let fileSize = sessionReadPositions[sessionId] ?? handle.seekToEndOfFile()
-        let startPosition = fileSize > maxBytesToRead ? fileSize - maxBytesToRead : 0
-        handle.seek(toFileOffset: startPosition)
-
-        guard var data = try? handle.read(upToCount: Int(fileSize - startPosition)) else { return }
+        // The last 50 KB hold the latest turns. A session a program ran can end with a prompt
+        // snapshot of about 160 KB on one line after its last reply: then read back up to 1 MB,
+        // or its 没收尾 and its summary go unread and the list lets it go after half an hour
+        // (3 of 7 such sessions in three days, 2026-12-14).
+        func holdsTurn(_ data: Data) -> Bool {
+            // Whole lines only: the first one read is cut, and is dropped below.
+            guard let newline = data.firstIndex(of: 0x0A) else { return false }
+            let lines = data[(newline + 1)...]
+            return lines.range(of: Data(#""role":"assistant""#.utf8)) != nil || lines.range(of: Data(#""role":"user""#.utf8)) != nil
+        }
+        var startPosition = fileSize
+        var data = Data()
+        for window: UInt64 in [50 * 1024, 1024 * 1024] {
+            startPosition = fileSize > window ? fileSize - window : 0
+            handle.seek(toFileOffset: startPosition)
+            guard let read = try? handle.read(upToCount: Int(fileSize - startPosition)) else { return }
+            data = read
+            if startPosition == 0 || holdsTurn(data) { break }
+        }
         if startPosition > 0, let newline = data.firstIndex(of: 0x0A) {
             data.removeSubrange(...newline)
         }
@@ -975,6 +1004,15 @@ final class ClaudeCodeManager: ObservableObject {
         for line in lines {
             parseJSONLLineForSession(line, sessionId: sessionId)
         }
+        // Watched before its first prompt was written: who started it comes with the lines that
+        // bring that prompt, or a program's finished session would be kept a day (2026-12-14).
+        if let path = sessionJSONLPaths[sessionId], sessionStates[sessionId]?.origin == nil,
+           let origin = lines.lazy.compactMap({ ClaudeOrigin.read(line: Data($0.utf8)) }).first {
+            originByFile[path] = origin
+            sessionStates[sessionId]?.origin = origin
+            findStarter(of: URL(fileURLWithPath: path))
+            syncStateIfSelected(sessionId)
+        }
 
         resetIdleTimer()
     }
@@ -1028,7 +1066,7 @@ final class ClaudeCodeManager: ObservableObject {
         if let nextCheck { resetIdleTimer(after: nextCheck) }
     }
 
-    private static func sessionTitle(in json: [String: Any]) -> String? {
+    nonisolated private static func sessionTitle(in json: [String: Any]) -> String? {
         switch json["type"] as? String {
         case "custom-title": json["customTitle"] as? String
         case "ai-title": json["aiTitle"] as? String
@@ -1038,7 +1076,7 @@ final class ClaudeCodeManager: ObservableObject {
 
     /// The newest title line, read backwards from the end. Claude appends it again every
     /// few turns, so it is usually within the last few lines; gives up after 4 MB.
-    private static func latestTitle(in file: URL) -> String? {
+    nonisolated static func latestTitle(in file: URL) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
         let markers = [Data(#""type":"custom-title""#.utf8), Data(#""type":"ai-title""#.utf8)]
@@ -1818,13 +1856,58 @@ final class ClaudeCodeManager: ObservableObject {
         return request
     }
 
-    /// Conversations 恢复 brought back: the next scan lists them however long they have been
-    /// quiet. Once read, the request keeps its session listed by itself.
+    /// Conversations 恢复 or 搜索会话 brought back: the next scan lists them however long they
+    /// have been quiet, closed by hand or not, and they stay the keep time from then
+    /// (`SessionRetention.broughtBack`).
     private var restoredConversations: Set<String> = []
 
     func relist(conversation: String) {
+        SessionRetention.bringBack(conversation)
         restoredConversations.insert(conversation)
         scanForSessions()
+    }
+
+    /// Who started each transcript's conversation (`ClaudeOrigin`), read once: it never changes.
+    private var originByFile: [String: ClaudeOrigin] = [:]
+    /// Finished sessions a schedule, the 中台 or a program started that left after their half
+    /// hour, with their last activity then. A session's state goes when it leaves the list, so
+    /// the next scan took it for one not read yet and listed it again, the one after dropped it
+    /// (a copy's count went 21, 35, 21, 2026-12-14). One comes back on new activity.
+    private var automatedGone: [String: Date] = [:]
+    /// Transcripts whose starter was looked for (`findStarter`), found or not.
+    private var starterLookups: Set<String> = []
+
+    private func origin(of file: URL) -> ClaudeOrigin? {
+        if let known = originByFile[file.path] { return known }
+        // A new transcript may not hold its first prompt yet: read again next time.
+        let origin = ClaudeOrigin.read(file: file)
+        if let origin { originByFile[file.path] = origin }
+        return origin
+    }
+
+    /// Which session started this one, when another session or a program did: looked for off the
+    /// main thread among the transcripts written since (`StartingSession`), once per transcript.
+    private func findStarter(of file: URL) {
+        guard let origin = originByFile[file.path], origin.hasStarter, origin.startedBy == nil,
+              starterLookups.insert(file.path).inserted else { return }
+        let sessionId = sessionJSONLPaths.first { $0.value == file.path }?.key
+        let state = sessionId.flatMap { sessionStates[$0] }
+        let marks = StartingSession.marks(cwd: state?.cwd ?? "", title: state?.title, prompt: origin.prompt)
+        let born = (try? file.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
+        let projectsDir = self.projectsDir
+        Task { [weak self] in
+            let name = await Task.detached(priority: .utility) { () -> String? in
+                let files = StartingSession.transcripts(in: projectsDir, since: born.addingTimeInterval(-600))
+                return StartingSession.find(marks: marks, born: born, in: files, own: file)
+                    .flatMap(StartingSession.name(of:))
+            }.value
+            guard let self, let name else { return }
+            self.originByFile[file.path]?.startedBy = name
+            for (id, path) in self.sessionJSONLPaths where path == file.path {
+                self.sessionStates[id]?.origin?.startedBy = name
+                self.syncStateIfSelected(id)
+            }
+        }
     }
 
     /// Drops a request that has been answered or only acknowledged (nothing is saved). It can

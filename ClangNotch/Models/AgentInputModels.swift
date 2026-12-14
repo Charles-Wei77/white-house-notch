@@ -203,3 +203,27 @@ enum ToolDuration {
         return "\(ms / 60000)m \(ms / 1000 % 60)s"
     }
 }
+
+/// The editor a name points to: Claude's `ideName`, a Codex thread's `originator` or `source`.
+/// `SessionAppDestination` opens it; a Codex thread one started is the user's, not a program's
+/// (`CodexSession.isProgram`).
+enum EditorName: Equatable, Sendable {
+    case antigravity, cursor, windsurf, zed, vscode
+
+    init?(_ name: String) {
+        let name = name.lowercased()
+        if name.contains("antigravity") {
+            self = .antigravity
+        } else if name.contains("cursor") {
+            self = .cursor
+        } else if name.contains("windsurf") {
+            self = .windsurf
+        } else if name.contains("zed") {
+            self = .zed
+        } else if name.contains("vscode") || name.contains("visual studio code") || name == "code" {
+            self = .vscode
+        } else {
+            return nil
+        }
+    }
+}

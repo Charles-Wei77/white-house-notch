@@ -256,11 +256,20 @@ final class CodexManager: ObservableObject {
 
     /// Thread names by session id, as the Codex app shows them (`loadThreadNames`).
     @Published private(set) var threadNames: [String: String] = [:]
+    /// The Claude session that started a `codex exec` or a goal run, by thread id (`StartingSession`).
+    @Published private(set) var startedBy: [String: String] = [:]
+    private var starterLookups: Set<String> = []
     private var threadNamesReadAt: Date?
     private var indexThreadNames: [String: String] = [:]
     private var stateThreadNamesKey: String?
     private var stateThreadNames: [String: String] = [:]
     private var stateThreadTitles: [String: String] = [:]
+    /// Threads a Codex automation ran (their title opens "Automation:"): finished, they leave
+    /// after half an hour, as a schedule's Claude sessions do.
+    private var automationThreads: Set<String> = []
+    /// Those, and threads a program ran, that left so, with their last work then: their state
+    /// goes with them, and the next scan would list them again (`ClaudeCodeManager.automatedGone`).
+    private var automatedGone: [String: Date] = [:]
 
     private var sessionScanTimer: Timer?
     private var sessionEvents: FolderEvents?
@@ -339,7 +348,7 @@ final class CodexManager: ObservableObject {
 
     /// A thread's name made from its `title`: an automation run's title is its prompt, opening
     /// "Automation: <name>"; an untitled thread's is its whole first message, so its first line.
-    static func threadName(fromTitle title: String) -> String? {
+    nonisolated static func threadName(fromTitle title: String) -> String? {
         var line = title.split(whereSeparator: \.isNewline).first
             .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         if line.hasPrefix("Automation:") {
@@ -392,9 +401,10 @@ final class CodexManager: ObservableObject {
                     let name = String(cString: nameText).trimmingCharacters(in: .whitespacesAndNewlines)
                     if !name.isEmpty { names[id] = name }
                 }
-                if let titleText = sqlite3_column_text(statement, 2),
-                   let title = Self.threadName(fromTitle: String(cString: titleText)) {
-                    titles[id] = title
+                if let titleText = sqlite3_column_text(statement, 2) {
+                    let raw = String(cString: titleText)
+                    if raw.hasPrefix("Automation:") { automationThreads.insert(id) }
+                    if let title = Self.threadName(fromTitle: raw) { titles[id] = title }
                 }
             }
             result = sqlite3_step(statement)
@@ -427,17 +437,16 @@ final class CodexManager: ObservableObject {
         clearEndedSessions()
 
         // Codex stores sessions as: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
-        // Find recent session files (the keep time, five minutes unless set) and pinned ones.
-        let recentThreshold = Date().addingTimeInterval(-SessionRetention.keepSeconds)
+        // Find recent session files (the keep time, a day unless set), pinned ones and those
+        // 搜索会话 brought back (`SessionRetention`).
+        let now = Date()
+        let listedAfter = SessionRetention.listedAfter(now: now)
+        let automatedAfter = SessionRetention.listedAfter(automated: true, now: now)
         let pinned = SessionRetention.pinned
         let closed = SessionRetention.closed
+        let broughtBack = SessionRetention.broughtBack
         let retainedFiles = Set(availableSessions.compactMap { session -> URL? in
             guard sessionStates[session.id]?.standing.isUnderway == true else { return nil }
-            return session.jsonlFile
-        })
-        // Ended on 没收尾 or a question: stays past its keep time too, until answered or closed by hand.
-        let askedFiles = Set(availableSessions.compactMap { session -> URL? in
-            guard sessionStates[session.id]?.standing == .asked else { return nil }
             return session.jsonlFile
         })
 
@@ -472,20 +481,37 @@ final class CodexManager: ObservableObject {
                     guard let shut = closed.first(where: { name.hasSuffix($0.key) })?.value else { return false }
                     return modDate <= shut || (latestCodexActivityDate(in: fileURL, modifiedAt: modDate) ?? .distantPast) <= shut
                 }
-                if retainedFiles.contains(fileURL)
-                    || ((askedFiles.contains(fileURL) || pinned.contains(where: { name.hasSuffix($0) })
-                         || (modDate > recentThreshold
-                             && (latestCodexActivityDate(in: fileURL, modifiedAt: modDate) ?? .distantPast) > recentThreshold))
-                        && !isClosed()) {
-                    // The same thread here and on a host (a synced home folder): this Mac's wins.
-                    if let session = parseSessionFromFile(fileURL), !sessions.contains(where: { $0.id == session.id }) {
-                        debugLog("[Codex] Found session: \(session.displayName) (id: \(session.id.prefix(8))...)")
-                        sessions.append(session)
+                // Its last work, or when 搜索会话 brought it back.
+                let back = broughtBack.first(where: { name.hasSuffix($0.key) })?.value
+                func lastWork() -> Date {
+                    max(latestCodexActivityDate(in: fileURL, modifiedAt: modDate) ?? .distantPast, back ?? .distantPast)
+                }
+                let working = retainedFiles.contains(fileURL)
+                let isPinned = pinned.contains(where: { name.hasSuffix($0) })
+                guard working
+                    || ((isPinned || ((modDate > listedAfter || back != nil) && lastWork() > listedAfter)) && !isClosed())
+                else { continue }
+                // The same thread here and on a host (a synced home folder): this Mac's wins.
+                guard let session = parseSessionFromFile(fileURL), !sessions.contains(where: { $0.id == session.id }) else { continue }
+                // Finished, a thread a program or an automation started goes after half an hour.
+                // One not read yet stays until it is: it may still wait on the user.
+                if !working, !isPinned {
+                    if let gone = automatedGone[session.id], lastWork() <= gone { continue }
+                    if session.isProgram || automationThreads.contains(session.id),
+                       sessionStates[session.id]?.standing == .done, lastWork() <= automatedAfter {
+                        automatedGone[session.id] = lastWork()
+                        continue
                     }
                 }
+                debugLog("[Codex] Found session: \(session.displayName) (id: \(session.id.prefix(8))...)")
+                sessions.append(session)
             }
         }
-        sessionActivityCache = sessionActivityCache.filter { $0.value.modifiedAt > recentThreshold }
+        // A listed rollout keeps its entry however old: one 搜索会话 brought back would otherwise
+        // be read back to its start (up to `scanBudget`) on every scan.
+        let listedFiles = Set(sessions.map(\.jsonlFile))
+        sessionActivityCache = sessionActivityCache.filter { $0.value.modifiedAt > listedAfter || listedFiles.contains($0.key) }
+        automatedGone = automatedGone.filter { $0.value > listedAfter }
 
         // File modification order is not a reliable account-usage order when
         // several Codex tasks are open. Each loader compares the JSONL event
@@ -496,6 +522,7 @@ final class CodexManager: ObservableObject {
         }
 
         loadThreadNames(for: sessions.map(\.id))
+        findStarters(for: sessions.filter(\.isProgram))
 
         // Sort by timestamp (most recent first)
         sessions.sort { $0.timestamp > $1.timestamp }
@@ -529,6 +556,35 @@ final class CodexManager: ObservableObject {
         let watchedIds = Array(sessionWatchers.keys)
         for watchedId in watchedIds where !currentSessionIds.contains(watchedId) {
             stopWatchingSession(id: watchedId)
+        }
+    }
+
+    /// A thread a Codex automation ran.
+    func isAutomation(_ id: String) -> Bool { automationThreads.contains(id) }
+
+    /// 搜索会话 brought a thread back: listed again, closed by hand or not, for the keep time from now.
+    func relist(thread: String) {
+        SessionRetention.bringBack(thread)
+        SessionRetention.reopen(thread)
+        scanForSessions()
+    }
+
+    /// Which Claude session started each thread a program runs: looked for once per thread, off the
+    /// main thread, in the Claude transcripts written around its start.
+    private func findStarters(for sessions: [CodexSession]) {
+        for session in sessions where session.remoteHost == nil && starterLookups.insert(session.id).inserted {
+            let marks = StartingSession.marks(cwd: session.cwd, title: nil, prompt: threadNames[session.id])
+            let born = session.timestamp
+            let id = session.id
+            Task { [weak self] in
+                let name = await Task.detached(priority: .utility) { () -> String? in
+                    let files = StartingSession.transcripts(in: StartingSession.claudeProjects,
+                                                            since: born.addingTimeInterval(-600))
+                    return StartingSession.find(marks: marks, born: born, in: files, own: nil)
+                        .flatMap(StartingSession.name(of:))
+                }.value
+                if let name { self?.startedBy[id] = name }
+            }
         }
     }
 
@@ -910,7 +966,7 @@ final class CodexManager: ObservableObject {
         if let cached = sessionActivityCache[file], cached.modifiedAt == modifiedAt, cached.fileSize == fileSize {
             return cached.activity
         }
-        let recent = Date().addingTimeInterval(-SessionRetention.keepSeconds)
+        let recent = SessionRetention.listedAfter()
         let activity = CodexActivityScan.latestActivity(in: handle, fileSize: fileSize, recentAfter: recent)
         sessionActivityCache[file] = (modifiedAt, fileSize, activity)
         return activity

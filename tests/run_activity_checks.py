@@ -61,6 +61,9 @@ final class ClaudeFixture {
     var remoteSessions: [String: ClaudeSession] = [:]
     var availableSessions: [ClaudeSession] = []
     var sessionJSONLPaths = ["s": "/test.jsonl"]
+    var originByFile: [String: ClaudeOrigin] = [:]
+    var starterLookups: [String] = []
+    func findStarter(of file: URL) { starterLookups.append(file.path) }
     var completedQuestionHookIDs: [String: Set<String>] = [:]
     var completedTurnMessageIDs: [String: String] = [:]
     var heldCompletions: [String: CompletedTurn] = [:]
@@ -83,8 +86,8 @@ swift += formatter(claude, 'lineTimestampFormatters') + '\n'
 start = claude.index('    private static let attentionNotificationTypes:')
 end = claude.index('\n    ]', start) + len('\n    ]')
 swift += claude[start:end].replace('private static let', 'static let', 1) + '\n'
-start = claude.index('    private static func sessionTitle(')
-swift += claude[start:claude.index('\n    }', start) + len('\n    }')].replace('private static', 'static', 1) + '\n'
+start = claude.index('    nonisolated private static func sessionTitle(')
+swift += claude[start:claude.index('\n    }', start) + len('\n    }')].replace('nonisolated private static', 'static', 1) + '\n'
 start = claude.index('    private static func newestLineTimestamp(')
 swift += claude[start:claude.index('\n    }', start) + len('\n    }')].replace('private static', 'static', 1) + '\n'
 for name in ['captureConversation','displayableUserPrompt','appendConversationMessage','parseMessageForSession','parseJSONLLineForSession','syncStateIfSelected','clearPermissionCheckForSession','handleLocalQuestionHook','handleNotificationHook','handleRemoteHook','loadRecentHistoryForSession','readNewSessionDataForSession','markAllSessionsIdle','dismissInputRequest','setInputRequest','marked','dismissPermission','applyTodoTool','endContinuedSession']:
@@ -105,6 +108,9 @@ swift += '}\nfinal class CodexFixture {\n' + common + '''
     var lastCompletedTurn: CompletedTurn?
     func clearEndedSessions() {}
     func loadThreadNames(for sessionIDs: [String]) {}
+    var automationThreads: Set<String> = []
+    var automatedGone: [String: Date] = [:]
+    func findStarters(for sessions: [CodexSession]) {}
 
     func selectSession(_ session: CodexSession) { selectedSession = Selection(id: session.id) }
     func startWatchingSession(_ session: CodexSession) {
@@ -131,7 +137,8 @@ swift += '''
 @main struct Checks {
     static func main() throws {
         // A run that failed in the keep-time checks would leave its values in this binary's defaults.
-        for key in [SessionRetention.minutesKey, SessionRetention.pinnedKey, SessionRetention.closedKey] { UserDefaults.standard.removeObject(forKey: key) }
+        for key in [SessionRetention.hoursKey, SessionRetention.pinnedKey, SessionRetention.closedKey,
+                    SessionRetention.broughtBackKey, SessionRetention.clearedKey] { UserDefaults.standard.removeObject(forKey: key) }
         let quotaFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: quotaFile) }
         let quota = #"{"timestamp":"2026-12-13T10:10:10.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":25,"window_minutes":300}}}}"#
@@ -160,6 +167,20 @@ swift += '''
         try Data(compacted.joined(separator: "\\n").utf8).write(to: quotaFile)
         precondition(ClaudeFixture.newestLineTimestamp(in: quotaFile) == ISO8601DateFormatter().date(from: "2026-12-13T10:00:00Z"),
                      "Backdated compaction must not expire a recent session")
+        // The desktop app opening a conversation from November appends untimed bookkeeping to it
+        // (a finished course's conversation, 2026-12-14): its last activity is still November.
+        let bookkept = [
+            #"{"type":"assistant","timestamp":"2026-11-04T03:20:37.112Z","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"要删掉这几样吗？"}]}}"#,
+            #"{"type":"system","subtype":"stop_hook_summary","timestamp":"2026-11-04T03:20:41.103Z"}"#,
+            #"{"type":"bridge-session","sessionId":"s","bridgeSessionId":"cse_1","lastSequenceNum":0}"#,
+            #"{"type":"last-prompt","lastPrompt":"换个办法","sessionId":"s"}"#,
+            #"{"type":"cost-state","sessionId":"s","totalCostUSD":2.8,"startTime":1793759577588}"#
+        ]
+        try Data(bookkept.joined(separator: "\\n").utf8).write(to: quotaFile)
+        let milliseconds = ISO8601DateFormatter()
+        milliseconds.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        precondition(ClaudeFixture.newestLineTimestamp(in: quotaFile) == milliseconds.date(from: "2026-11-04T03:20:41.103Z"),
+                     "Bookkeeping appended to an old conversation is not activity")
         let replay = ClaudeFixture()
         replay.isLoadingHistoryBySession["s"] = true
         for line in compacted { replay.parseJSONLLineForSession(line, sessionId: "s") }
@@ -209,11 +230,11 @@ swift += '''
         // The status line a reply closes with decides whether the matter is over.
         plain.state.recentMessages = [ClaudeMessage(role: .assistant, text: "初筛保留了三个方案。\\n\\n没收尾：等你扫码登录后继续。\\n")]
         precondition(plain.state.standing == .asked && plain.state.result == "没收尾：等你扫码登录后继续。" && !plain.state.isSettled,
-                     "A reply that ends on 没收尾 waits on the user and says so; it never leaves on a look. Got \\(plain.state.standing), \\(plain.state.result ?? "nil")")
+                     "A reply that ends on 没收尾 waits on the user and says so; 关闭所有已收尾的 leaves it. Got \\(plain.state.standing), \\(plain.state.result ?? "nil")")
         plain.state.recentMessages = [ClaudeMessage(role: .assistant, text: "都改好了。\\n\\n**收尾了**")]
-        precondition(plain.state.standing == .done && plain.state.isSettled, "收尾了 is done by its own word: that row may leave once looked at")
+        precondition(plain.state.standing == .done && plain.state.isSettled, "收尾了 is done by its own word: 关闭所有已收尾的 closes that row")
         plain.state.recentMessages = [ClaudeMessage(role: .assistant, text: "原因是端口被占了。")]
-        precondition(plain.state.standing == .done && !plain.state.isSettled, "A plain answer is at rest, but nothing says it is done: it stays its keep time")
+        precondition(plain.state.standing == .done && !plain.state.isSettled, "A plain answer is at rest, but nothing says it is done: 关闭所有已收尾的 leaves it")
         plain.state.recentMessages = [ClaudeMessage(role: .assistant, text: "有两种做法。\\n要我用第一种吗？")]
         precondition(plain.state.standing == .asked, "A closing question waits on the user")
         var thread = CodexState()
@@ -235,17 +256,11 @@ swift += '''
         }
         precondition(SessionStanding.withoutTrailingCitations("正文" + citations + "后文").hasSuffix("后文"))
         thread.lastAgentMessage = "收尾了" + citations
-        precondition(thread.isSettled, "Citations must not prevent a completed thread leaving after two looks")
+        precondition(thread.isSettled, "Citations must not keep a finished thread out of 关闭所有已收尾的")
         thread.lastAgentMessage = "收尾了，还要继续吗？"
         precondition(thread.standing == .asked && !thread.isSettled, "A closing question still needs the user")
         precondition(BriefText.lastQuestion("是否继续？" + citations) == "是否继续？", "The brief must see a question above citations")
         precondition(BriefText.lastQuestion("是否继续？\\n收尾了") == nil, "A finished status line closes the earlier question")
-        // 看过就走: on screen two looks running.
-        var seen = SessionRetention.Seen()
-        precondition(seen.look(onScreen: ["a", "b"]).isEmpty, "A first look takes nothing off")
-        precondition(seen.look(onScreen: ["a"]) == ["a"], "On screen two looks running, the row is looked at; one gone from the screen is not")
-        precondition(seen.look(onScreen: ["b"]).isEmpty, "Back on screen, it starts over")
-        precondition(seen.look(onScreen: ["b"]) == ["b"], "And is looked at on the next look")
         // Current Tasks: TaskCreate adds a task, its result names it, TaskUpdate moves it.
         let tasks = ClaudeFixture()
         tasks.parseMessageForSession(["role":"assistant", "content":[["type":"tool_use", "id":"c1", "name":"TaskCreate", "input":["subject":"첫 작업"]],
@@ -623,6 +638,25 @@ swift += '''
         importedClaude.loadRecentHistoryForSession(from: imported, sessionId: "s")
         precondition(!importedClaude.state.isActive)
         precondition(abs(importedClaude.state.lastUpdateTime!.timeIntervalSince(oldDate)) < 1, "Sync mtime must not replace Claude activity time")
+        // A session a program ran ends with a prompt snapshot after its reply, one line of about
+        // 160 KB, past the 50 KB the history reads first: its 没收尾 must still be read.
+        func jsonLine(_ object: [String: Any]) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        }
+        let snapshotted = folder.appendingPathComponent("snapshotted.jsonl")
+        let pastTimestamp = timestamp.string(from: Date(timeIntervalSinceNow: -180))
+        let snapshottedLines = [
+            try jsonLine(["type": "user", "timestamp": pastTimestamp, "message": ["role": "user", "content": "登录后继续"]]),
+            try jsonLine(["type": "assistant", "timestamp": pastTimestamp,
+                          "message": ["role": "assistant", "stop_reason": "end_turn", "content": [["type": "text", "text": "没收尾：等你登录"]]]]),
+            try jsonLine(["type": "attachment", "attachment": ["type": "prompt_snapshot", "text": String(repeating: "x", count: 160_000)]]),
+            try jsonLine(["type": "last-prompt", "lastPrompt": "登录后继续"])
+        ]
+        try Data((snapshottedLines.joined(separator: "\\n") + "\\n").utf8).write(to: snapshotted)
+        let snapshottedClaude = ClaudeFixture()
+        snapshottedClaude.loadRecentHistoryForSession(from: snapshotted, sessionId: "s")
+        precondition(snapshottedClaude.state.standing == .asked && snapshottedClaude.state.result == "没收尾：等你登录",
+                     "A reply behind a prompt snapshot still says the session waits on the user. Got \\(snapshottedClaude.state.standing), \\(snapshottedClaude.state.result ?? "nil")")
         let importing = CodexFixture()
         let importTimestamp = timestamp.string(from: Date())
         let importStart = "{\\"timestamp\\":\\"\\(importTimestamp)\\",\\"type\\":\\"event_msg\\",\\"payload\\":{\\"type\\":\\"task_started\\",\\"turn_id\\":\\"external-import-turn-1\\"}}"
@@ -653,6 +687,8 @@ swift += '''
         }
         let importedOnly = try sessionFile("claude-only", importStart + "\\n" + importMessage + "\\n" + importEnd)
         let discovery = CodexFixture(); discovery.sessionsDir = discoveryFolder
+        // An hour's keep time: "opened-old" last worked just past it.
+        UserDefaults.standard.set(1, forKey: SessionRetention.hoursKey)
         discovery.scanForSessions()
         precondition(discovery.availableSessions.isEmpty, "Claude-only imports must not appear as recent Codex sessions")
         let realStart = importStart.replacingOccurrences(of: "external-import-turn-1", with: "real-turn")
@@ -677,21 +713,55 @@ swift += '''
         restarted.scanForSessions()
         precondition(!restarted.availableSessions.contains { $0.id == "guardian" }, "A thread Codex starts for itself (the command reviewer) is not a session")
         try FileManager.default.removeItem(at: guardian)
+        // A finished thread a program ran (`codex exec`) leaves after half an hour, and stays off
+        // once its state has gone with it; new work brings it back.
+        let execWork = timestamp.string(from: Date(timeIntervalSinceNow: -45 * 60))
+        let execTurn = realStart.replacingOccurrences(of: importTimestamp, with: execWork).replacingOccurrences(of: "real-turn", with: "exec-turn")
+        let execFile = discoveryFolder.appendingPathComponent("rollout-exec-thread.jsonl")
+        try Data(("{\\"timestamp\\":\\"\\(execWork)\\",\\"type\\":\\"session_meta\\",\\"payload\\":{\\"id\\":\\"exec-thread\\",\\"cwd\\":\\"/example\\",\\"originator\\":\\"codex_exec\\",\\"source\\":\\"exec\\"}}\\n"
+                  + execTurn + "\\n" + execTurn.replacingOccurrences(of: "task_started", with: "task_complete") + "\\n").utf8).write(to: execFile)
+        discovery.scanForSessions()
+        precondition(discovery.availableSessions.contains { $0.id == "exec-thread" }, "Not read yet, a program's thread is listed")
+        precondition(discovery.sessionStates["exec-thread"]?.standing == .done, "Read, it is finished")
+        discovery.scanForSessions()
+        precondition(!discovery.availableSessions.contains { $0.id == "exec-thread" }, "Finished more than half an hour ago, it leaves")
+        precondition(discovery.sessionStates["exec-thread"] == nil, "Its state goes with it")
+        discovery.scanForSessions()
+        precondition(!discovery.availableSessions.contains { $0.id == "exec-thread" }, "And it stays off, though nothing says it is finished now")
+        let execAppend = try FileHandle(forWritingTo: execFile)
+        execAppend.seekToEndOfFile(); execAppend.write(Data((realStart.replacingOccurrences(of: "real-turn", with: "exec-turn-2") + "\\n").utf8)); try execAppend.close()
+        discovery.scanForSessions()
+        precondition(discovery.availableSessions.contains { $0.id == "exec-thread" }, "New work brings it back")
+        try FileManager.default.removeItem(at: execFile)
+        discovery.scanForSessions()
         // The keep time and pins (`SessionRetention`): "opened-old" last worked an hour ago.
-        UserDefaults.standard.set(120, forKey: SessionRetention.minutesKey)
+        UserDefaults.standard.removeObject(forKey: SessionRetention.hoursKey)
         discovery.scanForSessions()
-        precondition(discovery.availableSessions.contains { $0.id == "opened-old" }, "A longer keep time lists a session that went quiet an hour ago")
-        UserDefaults.standard.removeObject(forKey: SessionRetention.minutesKey)
+        precondition(discovery.availableSessions.contains { $0.id == "opened-old" }, "The default day lists a session that went quiet an hour ago")
+        UserDefaults.standard.set(1, forKey: SessionRetention.hoursKey)
         discovery.scanForSessions()
-        precondition(!discovery.availableSessions.contains { $0.id == "opened-old" }, "The default five minutes drops it again")
+        precondition(!discovery.availableSessions.contains { $0.id == "opened-old" }, "An hour's keep time drops it")
         UserDefaults.standard.set("Terminal:/x#y\\nopened-old", forKey: SessionRetention.pinnedKey)
         discovery.scanForSessions()
         precondition(discovery.availableSessions.contains { $0.id == "opened-old" }, "A pinned session stays whatever the time")
         UserDefaults.standard.removeObject(forKey: SessionRetention.pinnedKey)
         discovery.scanForSessions()
         precondition(!discovery.availableSessions.contains { $0.id == "opened-old" }, "Unpinned, it goes")
+        // 搜索会话 brought it back: listed again for the keep time from then.
+        SessionRetention.bringBack("opened-old")
+        discovery.scanForSessions()
+        precondition(discovery.availableSessions.contains { $0.id == "opened-old" }, "A thread brought back is listed again")
+        UserDefaults.standard.removeObject(forKey: SessionRetention.broughtBackKey)
+        // Before the last shutdown: off the list, whatever the keep time.
+        UserDefaults.standard.set(2, forKey: SessionRetention.hoursKey)
+        discovery.scanForSessions()
+        precondition(discovery.availableSessions.contains { $0.id == "opened-old" }, "Two hours list it again")
+        UserDefaults.standard.set(Date(timeIntervalSinceNow: -60).timeIntervalSince1970, forKey: SessionRetention.clearedKey)
+        discovery.scanForSessions()
+        precondition(!discovery.availableSessions.contains { $0.id == "opened-old" }, "A shutdown since clears it")
+        precondition(discovery.availableSessions.contains { $0.id == "real" }, "Work after the shutdown stays listed")
+        UserDefaults.standard.removeObject(forKey: SessionRetention.clearedKey)
         // Closed by hand (`SessionRetention.closed`): off the list until Codex works in it again.
-        UserDefaults.standard.set(120, forKey: SessionRetention.minutesKey)
         SessionRetention.close(["opened-old"], at: Date(timeIntervalSinceNow: -60))
         discovery.scanForSessions()
         precondition(!discovery.availableSessions.contains { $0.id == "opened-old" }, "A session closed by hand leaves the list inside its keep time")
@@ -711,12 +781,11 @@ swift += '''
         precondition(!discovery.availableSessions.contains { $0.id == "closed-then-worked" }, "Closed after its last work, it is off the list")
         SessionRetention.reopen("closed-then-worked")
         precondition(SessionRetention.closed["closed-then-worked"] == nil, "Reopening drops the mark")
-        SessionRetention.close(["long-gone"], at: Date(timeIntervalSinceNow: -5 * 3600))
+        SessionRetention.close(["long-gone"], at: Date(timeIntervalSinceNow: -73 * 3600))
         SessionRetention.close(["just-now"])
         precondition(Set(SessionRetention.closed.keys) == ["opened-old", "just-now"], "Marks past the longest keep time are dropped. Got \\(SessionRetention.closed.keys.sorted())")
         try FileManager.default.removeItem(at: reopened)
         UserDefaults.standard.removeObject(forKey: SessionRetention.closedKey)
-        UserDefaults.standard.removeObject(forKey: SessionRetention.minutesKey)
         discovery.sessionStates["closed-then-worked"] = nil
         discovery.scanForSessions()
         let retained = discovery.availableSessions.first { $0.id == "real" }!
@@ -725,8 +794,10 @@ swift += '''
         discovery.sessionStates[retained.id] = running
         discovery.sessionWatchers[retained.id] = true
         try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: retained.jsonlFile.path)
+        UserDefaults.standard.set(1, forKey: SessionRetention.hoursKey)
         discovery.scanForSessions()
-        precondition(discovery.availableSessions.contains { $0.id == retained.id }, "Quiet running tools must stay listed")
+        precondition(discovery.availableSessions.contains { $0.id == retained.id }, "Quiet running tools must stay listed past the keep time")
+        UserDefaults.standard.removeObject(forKey: SessionRetention.hoursKey)
         try Data((importMessage + "\\n" + importEnd + "\\n").utf8).write(to: imported)
         truncatedImport.loadRecentHistoryForSession(from: imported, sessionId: "s")
         precondition(!truncatedImport.state.isActive, "History without the import start marker must finish idle")
@@ -762,6 +833,14 @@ swift += '''
                 let w = try FileHandle(forWritingTo:file); w.seekToEndOfFile(); w.write(full.suffix(5)); try w.close()
                 f.readNewSessionDataForSession(sessionId:"s")
                 precondition(f.state.isActive, "History partial line must survive watcher startup")
+                // Watched before its first prompt: who started it is read off the prompt when it comes.
+                precondition(f.sessionStates["s"]?.origin == nil, "No prompt yet, so no origin")
+                let w2 = try FileHandle(forWritingTo:file); w2.seekToEndOfFile()
+                w2.write(Data("{\\"type\\":\\"user\\",\\"turnOrigin\\":\\"scheduled\\",\\"timestamp\\":\\"\\(nowTimestamp)\\",\\"message\\":{\\"role\\":\\"user\\",\\"content\\":\\"每日巡检\\"}}\\n".utf8)); try w2.close()
+                f.readNewSessionDataForSession(sessionId:"s")
+                precondition(f.sessionStates["s"]?.origin?.kind == .scheduled && f.originByFile["/test.jsonl"]?.kind == .scheduled,
+                             "A prompt written after the watch began still says a schedule started the session. Got \\(String(describing: f.sessionStates["s"]?.origin))")
+                precondition(f.state.origin?.kind == .scheduled, "The selected session's copy has it too")
                 try h.close()
                 let fresh = ClaudeFixture(); fresh.loadRecentHistoryForSession(from:file, sessionId:"s")
                 precondition(fresh.state.isActive, "Restart must retain fresh thinking")

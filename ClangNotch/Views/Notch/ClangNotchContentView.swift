@@ -81,6 +81,8 @@ struct ClangNotchContentView: View {
     @State var showPermissionNotice = false
     /// White House: agent-autoloop's open cards. An ask card drops the 待签法案 dropdown.
     @StateObject var autoloop = AutoloopManager.shared
+    /// Only whether 搜索会话 is open: its typing lives in `SessionsCard`.
+    @StateObject var sessionSearch = SessionSearchModel.shared
     @StateObject var withdrawals = BillWithdrawals.shared
     @State var showBillNotice = false
     /// The bill on screen, kept so the dropdown still shows it while folding away.
@@ -678,10 +680,11 @@ struct ClangNotchContentView: View {
             // ...and a plan opened out or folded, or a 定过 line found for the card.
             .onChange(of: autoloop.openPlans) { _, _ in refitBill() }
             .onChange(of: autoloop.precedents) { _, _ in refitBill() }
-            // The 批示 field can take typing only while an ask card is on the desk, and the
-            // 回复… field only while a next-step box can be answered from here.
+            // The 批示 field can take typing only while an ask card is on the desk, the 回复…
+            // field only while a next-step box can be answered from here, 搜索会话's while open.
             .onChange(of: autoloop.cards.contains(where: \.isAsk)
-                        || !permissionCenter.answerableNextStepSessions.isEmpty, initial: true) { _, typing in
+                        || !permissionCenter.answerableNextStepSessions.isEmpty
+                        || sessionSearch.isOpen, initial: true) { _, typing in
                 NotchPanel.acceptsTextInput = typing
             }
             // Answer buttons and Send are taller than the read-only list: re-fit.
@@ -1237,12 +1240,19 @@ struct ClangNotchContentView: View {
         return notchVM.notchState == .open || (notchVM.notchState == .peeking && (notchHovered || notchPanelKey))
     }
 
-    /// Esc: what the shown dropdown's X does, or folds the open panel. It never answers,
-    /// allows, denies or signs anything.
+    /// Esc: what the shown dropdown's X does; in the open panel one level back (搜索会话 or a
+    /// session's page to the list), and from the list it folds the panel (the user, 2026-12-14).
+    /// It never answers, allows, denies or signs anything.
     private func handleEscape() {
         guard escapeArmed else { return }
         if notchVM.notchState == .peeking && showPermissionNotice {
             if let item = shownPermission { closePermission(item) }
+            return
+        }
+        // The search's words go with it: nothing to keep in its field.
+        if notchVM.notchState == .open, SessionSearchModel.shared.isOpen, sessionDetail == nil {
+            NotchPanel.giveKeyboardBack()
+            SessionSearchModel.shared.isOpen = false
             return
         }
         // In the 回复… or 批示 field: Esc leaves it and gives the keyboard back to the app in
@@ -1253,7 +1263,11 @@ struct ClangNotchContentView: View {
             if typed { return }
         }
         if notchVM.notchState == .open {
-            closeNotch()
+            if sessionDetail != nil {
+                showSessionDetail(nil)
+            } else {
+                closeNotch()
+            }
             return
         }
         if showBillNotice, let card = autoloop.billQueue.first ?? shownBill {

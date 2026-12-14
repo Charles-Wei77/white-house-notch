@@ -44,8 +44,8 @@ final class NotchPanel: NSPanel {
         contentView = container
     }
 
-    /// On while a 待签法案 with a 批示 field, or an answerable next-step box with its 回复… field,
-    /// is on screen. Only a click into a text field then makes the panel key (`sendEvent`),
+    /// On while a 待签法案 with a 批示 field, an answerable next-step box with its 回复… field,
+    /// or 搜索会话's field is on screen. Only a click into a text field then makes the panel key (`sendEvent`),
     /// without activating the app, so typing reaches the field; every other click still goes
     /// through as before.
     @MainActor static var acceptsTextInput = false {
@@ -69,6 +69,13 @@ final class NotchPanel: NSPanel {
                 NSApp.deactivate()
             }
         }
+    }
+
+    /// The keyboard to the notch for a field that opens ready for typing (搜索会话), without a
+    /// click into it.
+    @MainActor static func takeKeyboard() {
+        guard acceptsTextInput else { return }
+        NSApp.windows.compactMap { $0 as? NotchPanel }.first { $0.isVisible && !$0.isKeyWindow }?.makeKey()
     }
 
     override var canBecomeKey: Bool { MainActor.assumeIsolated { Self.acceptsTextInput } }

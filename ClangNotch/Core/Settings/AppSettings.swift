@@ -220,7 +220,7 @@ public final class AppSettings: ObservableObject {
     /// Newline-separated session IDs muted from the 세션 줄's context menu.
     @AppStorage("mutedSoundSessionIDs") public var mutedSoundSessionIDs: String = ""
     /// Minutes a quiet session stays in the Sessions 카드 (`SessionRetention`, 1–240).
-    @AppStorage(SessionRetention.minutesKey) public var sessionKeepMinutes: Int = SessionRetention.defaultMinutes
+    @AppStorage(SessionRetention.hoursKey) public var sessionKeepHours: Int = SessionRetention.defaultHours
     /// Newline-separated session IDs pinned from the 세션 줄's context menu: they stay listed
     /// whatever the time.
     @AppStorage(SessionRetention.pinnedKey) public var pinnedSessionIDs: String = ""

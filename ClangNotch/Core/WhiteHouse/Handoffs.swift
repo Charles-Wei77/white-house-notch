@@ -21,7 +21,9 @@ struct Handoff: Equatable {
     }
 
     enum Stage: String {
-        case sent, returned, accepted, rejected, failed
+        /// `dropped`: what came back is fine but not used (the same thing went in another way), so
+        /// nothing is to be redone, unlike `rejected` (2026-12-14).
+        case sent, returned, accepted, rejected, dropped, failed
     }
 
     struct Event: Equatable {
@@ -215,6 +217,7 @@ enum HandoffLedger {
             return (must > 0 ? "必须改 \(must) 条" : "没有必须改的", .agent)
         case (.codex, .accepted): return ("办结", .done)
         case (.codex, .rejected): return ("退回重做", .agent)
+        case (_, .dropped): return ("不采用", .done)
         case (_, .failed): return ("没干完", .agent)
         case (.gemini, .sent):
             switch answer {
@@ -250,6 +253,7 @@ enum HandoffLedger {
         case (.accepted, .codex): (who, text) = ("Claude", "验收通过" + note)
         case (.accepted, .gemini): (who, text) = ("Claude", "核实合并" + note)
         case (.rejected, _): (who, text) = ("Claude", "退回重做" + note)
+        case (.dropped, _): (who, text) = ("Claude", "不采用" + note)
         case (.failed, _): (who, text) = (party, "没干完" + note)
         }
         return HandoffLine.Step(at: event.at, who: who, text: text, tone: .done)

@@ -5,6 +5,12 @@ func debugLog(_ message: @autoclosure () -> String) {}
 @main
 struct SessionAppChecks {
     @MainActor static func main() throws {
+        // The editors a name points to (`EditorName`), as a session's app is found by it.
+        precondition(SessionAppDestination.editor(named: "Antigravity") == .antigravity)
+        precondition(SessionAppDestination.editor(named: "Visual Studio Code") == .vscode
+                     && SessionAppDestination.editor(named: "code") == .vscode && SessionAppDestination.editor(named: "codex_vscode") == .vscode)
+        precondition(SessionAppDestination.editor(named: "Cursor") == .cursor && SessionAppDestination.editor(named: "Zed") == .zed)
+        precondition(SessionAppDestination.editor(named: "Terminal") == nil && SessionAppDestination.editor(named: "Codex Desktop") == nil)
         let folder = ClipboardFixture.imageFolder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }

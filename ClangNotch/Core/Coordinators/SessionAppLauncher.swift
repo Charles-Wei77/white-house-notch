@@ -73,13 +73,14 @@ enum SessionAppDestination: Equatable, Sendable {
     var acknowledgesOnly: Bool { self == .ssh }
 
     static func editor(named name: String) -> Self? {
-        let name = name.lowercased()
-        if name.contains("antigravity") { return .antigravity }
-        if name.contains("cursor") { return .cursor }
-        if name.contains("windsurf") { return .windsurf }
-        if name.contains("zed") { return .zed }
-        if name.contains("vscode") || name.contains("visual studio code") || name == "code" { return .vscode }
-        return nil
+        switch EditorName(name) {
+        case .antigravity: .antigravity
+        case .cursor: .cursor
+        case .windsurf: .windsurf
+        case .zed: .zed
+        case .vscode: .vscode
+        case nil: nil
+        }
     }
 
     static func codex(originator: String, source: String) -> Self {

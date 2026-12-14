@@ -67,6 +67,11 @@ struct HandoffChecks {
         precondition(rounds.steps.map(\.who) == ["Claude", "Codex", "Claude", "Claude"])
         precondition(rounds.steps.last?.tone == .going && rounds.steps.dropLast().allSatisfy { $0.tone == .done },
                      "Only the last step carries the colour")
+        // Fine but not used (the same thing went in another way): settled, nothing to redo.
+        let dropped = only([handoff("x", what: "开盘预测换成 v5b", [("08:17", "sent", ""), ("08:33", "returned", "改了 17 个文件"),
+                                                                       ("08:40", "dropped", "main 上已有另一版")])])
+        precondition(dropped.label == "不采用" && dropped.tone == .done, "Not used is settled, not sent back")
+        precondition(dropped.steps.last?.text == "不采用，main 上已有另一版" && dropped.steps.last?.who == "Claude")
 
         // The timeline's words.
         let review = handoff("v", verb: "审", what: "第一步止噪的改动", [("08:31", "sent", ""), ("08:39", "returned", "审完")])
@@ -222,6 +227,11 @@ struct HandoffChecks {
                      && reviewed?.events[1].counts == ["must": 3, "advice": 2], "The helper's counts read back")
         precondition(helper("rounds", "codex", "审", " 第四步的改动 ") == "1" && helper("rounds", "codex", "审", "别的事") == "0"
                      && helper("rounds", "codex", "写", "第四步的改动") == "0", "Rounds are of the same matter, to the same agent, from this session")
+        let droppedID = helper("open", "codex", "写", "别处先上线了的一件")
+        _ = helper("mark", droppedID, "returned", "改了 3 个文件")
+        _ = helper("mark", droppedID, "dropped", "另一个会话先上线了")
+        precondition(HandoffLedger.read(in: ledger).first { $0.id == droppedID }?.events.map(\.stage) == [.sent, .returned, .dropped],
+                     "The helper writes not used down, and it reads back")
         let verifyID = helper("open", "verify", "验收", "白宫刘海", "--where", "/tmp/shots")
         _ = helper("mark", verifyID, "accepted", "7 组检查、编译、4 张截图")
         let verification = HandoffLedger.read(in: ledger).first { $0.id == verifyID }

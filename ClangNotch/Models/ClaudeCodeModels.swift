@@ -258,6 +258,117 @@ struct ClaudeInputRequest: Identifiable, Equatable {
     }
 }
 
+// MARK: - Origin
+
+/// Who started a Claude conversation, read off its first prompt (`turnOrigin`). The 세션 줄
+/// says so under its name, and a finished one that a schedule or a program started leaves after
+/// half an hour (`SessionRetention`).
+struct ClaudeOrigin: Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        /// Typed by the user.
+        case user
+        /// One of the desktop app's schedules.
+        case scheduled
+        /// The 中台 (Agent 自动化中台) handed it over under a rule, by that rule's name.
+        case hub(rule: String)
+        /// Another session started it in the app, as a conversation of its own.
+        case session
+        /// A program ran it (`claude -p`, the SDK): another session's probe, a script.
+        case program
+    }
+
+    var kind: Kind
+    /// The first line of the first prompt: the row's name when the conversation has none.
+    var prompt: String?
+    /// The name of the session that started it, once found (`StartingSession`).
+    var startedBy: String?
+
+    /// Started by a schedule or a program: finished, it leaves after half an hour.
+    var isAutomated: Bool {
+        switch kind {
+        case .scheduled, .hub, .program: true
+        case .user, .session: false
+        }
+    }
+
+    /// Started by another session or a program: the row looks for which (`StartingSession`).
+    var hasStarter: Bool { kind == .session || kind == .program }
+
+    /// The origin in a transcript: its first prompt, within the first megabyte (a pasted image
+    /// can make that line longer; such a prompt was typed by the user anyway).
+    static func read(file: URL) -> ClaudeOrigin? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        var data = Data()
+        var start = 0
+        while data.count < 1024 * 1024 {
+            guard let chunk = try? handle.read(upToCount: 64 * 1024), !chunk.isEmpty else { break }
+            data.append(chunk)
+            while let newline = data[start...].firstIndex(of: 0x0A) {
+                if let origin = read(line: data[start..<newline]) { return origin }
+                start = newline + 1
+            }
+        }
+        return nil
+    }
+
+    /// From one transcript line: nil unless it is a prompt (not a meta line or a tool's result).
+    static func read(line: Data) -> ClaudeOrigin? {
+        guard line.range(of: Data(#""type":"user""#.utf8)) != nil,
+              line.range(of: Data(#""type":"tool_result""#.utf8)) == nil,
+              let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+              json["type"] as? String == "user", json["isMeta"] as? Bool != true,
+              let message = json["message"] as? [String: Any] else { return nil }
+        let text: String
+        if let string = message["content"] as? String {
+            text = string
+        } else if let blocks = message["content"] as? [[String: Any]] {
+            text = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
+                .joined(separator: "\n")
+        } else {
+            return nil
+        }
+        // Older transcripts have no `turnOrigin`: an SDK entrypoint then says a program ran it.
+        let turnOrigin = json["turnOrigin"] as? String
+        let kind: Kind
+        if turnOrigin == "scheduled" {
+            kind = .scheduled
+        } else if turnOrigin == "host_synthetic" {
+            kind = .session
+        } else if turnOrigin == "sdk" || (turnOrigin == nil && (json["entrypoint"] as? String)?.hasPrefix("sdk") == true) {
+            kind = hubRule(in: text).map { .hub(rule: $0) } ?? .program
+        } else {
+            kind = .user
+        }
+        return ClaudeOrigin(kind: kind, prompt: firstLine(of: text))
+    }
+
+    /// "Agent 自动化中台按规则「每天 8:30 · field-notes 摘要」把这件活派给你": the rule's name.
+    static func hubRule(in text: String) -> String? {
+        guard let open = text.range(of: "自动化中台按规则「"),
+              let close = text.range(of: "」", range: open.upperBound..<text.endIndex) else { return nil }
+        let rule = text[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespaces)
+        return rule.isEmpty ? nil : rule
+    }
+
+    /// The prompt's first line worth naming it by: past the app's reminders, a wrapper tag (a
+    /// schedule's, pasted text's) and the header a started session's brief opens with.
+    static func firstLine(of text: String) -> String? {
+        var text = text
+        while let open = text.range(of: "<system-reminder>"),
+              let close = text.range(of: "</system-reminder>", range: open.upperBound..<text.endIndex) {
+            text.removeSubrange(open.lowerBound..<close.upperBound)
+        }
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, !line.hasPrefix("<"),
+                  !line.hasPrefix("Background (from the session that started this one)") else { continue }
+            return line.count > 60 ? String(line.prefix(60)) + "…" : line
+        }
+        return nil
+    }
+}
+
 // MARK: - Complete State
 
 /// Complete Claude Code state for display
@@ -267,6 +378,15 @@ struct ClaudeCodeState: Equatable {
     var entrypoint: ClaudeEntrypoint = .unknown
     /// The session's name: one set with /rename or in the desktop app, else Claude's own.
     var title: String?
+    /// Who started the session, read off its first prompt.
+    var origin: ClaudeOrigin?
+    /// What the 세션 줄 calls the session: its name; else the 中台 rule it came under, or the
+    /// first line it was asked. The desktop app's placeholder "New session" is no name.
+    var name: String? {
+        if let title, !title.isEmpty, title != "New session" { return title }
+        if case .hub(let rule) = origin?.kind { return rule }
+        return origin?.prompt
+    }
 
     var tokenUsage: ClaudeTokenUsage = ClaudeTokenUsage()
 
@@ -300,9 +420,9 @@ struct ClaudeCodeState: Equatable {
     }
     private var lastReply: String? { recentMessages.last.flatMap { $0.role == .assistant ? $0.text : nil } }
     var ending: SessionStanding.Ending { SessionStanding.ending(of: lastReply) }
-    /// Done for sure, by its own word: 收尾了, or a closing box that asks nothing. Only such a
-    /// row leaves once looked at (`SeenSessions`); one that just stopped stays its keep time.
-    var isSettled: Bool { standing == .done && (recap?.isEmpty == false || ending == .finished) }
+    /// Done by its own word (收尾了): the rows 关闭所有已收尾的 closes. A closing box alone isn't
+    /// that word: a discussion ends in one too.
+    var isSettled: Bool { standing == .done && ending == .finished }
     /// What a row at rest says of the last turn: the next step it asks about, else what its
     /// reply says is left open, else its closing box's recap, else the first line of its last reply.
     var result: String? {

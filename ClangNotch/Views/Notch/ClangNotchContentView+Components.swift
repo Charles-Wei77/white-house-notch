@@ -142,15 +142,18 @@ extension ClangNotchContentView {
         var onDismiss: (() -> Void)? = nil
         /// A click on the card, outside its own buttons and fields, opens what it sums up.
         var onOpen: (() -> Void)? = nil
+        /// A button at the end of the title line (会话's 搜索会话).
+        var accessory: AnyView? = nil
         let content: Content
         @State private var hovering = false
 
         init(title: String? = nil, rail: Color? = nil, onDismiss: (() -> Void)? = nil,
-             onOpen: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+             onOpen: (() -> Void)? = nil, accessory: AnyView? = nil, @ViewBuilder content: () -> Content) {
             self.title = title
             self.rail = rail
             self.onDismiss = onDismiss
             self.onOpen = onOpen
+            self.accessory = accessory
             self.content = content()
         }
 
@@ -180,6 +183,10 @@ extension ClangNotchContentView {
                             .tracking(0.8)
                             .foregroundColor(WhiteHouse.gold.opacity(0.9))
                             .lineLimit(1)
+                        if let accessory {
+                            Spacer(minLength: 0)
+                            accessory
+                        }
                         if let onDismiss {
                             Spacer(minLength: 0)
                             Button(action: onDismiss) {

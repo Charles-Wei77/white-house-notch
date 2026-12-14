@@ -1,9 +1,10 @@
 #!/bin/bash
-# 交接记账：一件事交给另一个 agent 时记一笔，交回、验收、退回各再记一笔；项目自己跑的验收也记在这里。
+# 交接记账：一件事交给另一个 agent 时记一笔，交回、验收、退回、不采用各再记一笔；项目自己跑的验收也记在这里。
 # 白宫刘海读这些记录，把它们挂在发起的会话下面。派活脚本、Gemini 的建任务脚本和各项目的验收脚本会自己调用。
 #
 #   handoff.sh open <codex|gemini|verify> <动词> <做什么> [--where 目录] [--id 编号]   记「派出」，输出编号
-#   handoff.sh mark <编号> <returned|accepted|rejected|failed> [一句话] [条数…]        记后面的一步
+#   handoff.sh mark <编号> <returned|accepted|rejected|dropped|failed> [一句话] [条数…]  记后面的一步
+#       rejected 是退回重做；dropped 是交回的不用了，不是做错了（别处已经做好、方向改了），不再派。
 #       审查交回时带 --must N --advice N（必须改、建议各几条）；
 #       核对完审查带 --fixed N --later N --false N（改了、留待办、不属实各几条，加起来等于必须改的条数）；
 #       交回时没记上条数的，核对时把 --must N --advice N 一起写上。同一步再记一次是更正，不是新的一步
@@ -14,7 +15,7 @@
 set -uo pipefail
 
 dir="${HANDOFF_DIR:-$HOME/.local/state/handoffs}"
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 [ $# -ge 1 ] || usage
 cmd=$1; shift
@@ -61,7 +62,7 @@ PY
 mark)
     [ $# -ge 2 ] || usage
     id=$(printf '%s' "$1" | tr '/' '-'); stage=$2; shift 2
-    case "$stage" in returned|accepted|rejected|failed) ;; *) usage ;; esac
+    case "$stage" in returned|accepted|rejected|dropped|failed) ;; *) usage ;; esac
     note=""; counts=""
     while [ $# -gt 0 ]; do
         case "$1" in
