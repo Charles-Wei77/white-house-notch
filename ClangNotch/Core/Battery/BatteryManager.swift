@@ -388,15 +388,18 @@ final class BatteryManager: ObservableObject {
     /// 아이폰 도구 줄's button: Homebrew (if missing) and libimobiledevice in a Terminal window.
     /// A `.command` file opens in Terminal without asking for Automation permission.
     static func installIOSTools() {
+        let done = L("끝났습니다. 아이폰을 케이블로 연결하고 '이 컴퓨터 신뢰'를 누르세요. 이 창은 닫아도 됩니다.",
+                     "Done. Connect the iPhone with a cable and tap Trust This Computer. This window can be closed.",
+                     "装好了。用数据线连上 iPhone，点「信任此电脑」。这个窗口可以关掉。")
         let script = """
         #!/bin/zsh
         if [ ! -x /opt/homebrew/bin/brew ] && [ ! -x /usr/local/bin/brew ]; then
           /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
         fi
         BREW=$(ls /opt/homebrew/bin/brew /usr/local/bin/brew 2>/dev/null | head -1)
-        "$BREW" install libimobiledevice && echo "\n끝났습니다. 아이폰을 케이블로 연결하고 '이 컴퓨터 신뢰'를 누르세요. 이 창은 닫아도 됩니다."
+        "$BREW" install libimobiledevice && echo "\n\(done)"
         """
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ClangNotch 아이폰 도구 설치.command")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("白宫刘海 iPhone tools.command")
         do {
             try script.write(to: url, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)

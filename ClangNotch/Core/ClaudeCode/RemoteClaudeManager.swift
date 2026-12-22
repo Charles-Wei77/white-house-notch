@@ -53,7 +53,8 @@ final class RemoteClaudeManager: ObservableObject {
     /// `asking` is the host the user just added: its questions (trust it? password?) may open a window.
     func sync(asking: String? = nil) {
         let settings = AppSettings.shared
-        let wanted = settings.remoteClaudeEnabled ? SSHHost.list(settings.remoteClaudeHosts) : []
+        // Connecting writes the hooks into the host's `~/.claude/settings.json`.
+        let wanted = HookInstall.allowed && settings.remoteClaudeEnabled ? SSHHost.list(settings.remoteClaudeHosts) : []
         for host in hosts where !wanted.contains(host) { stop(host) }
         for host in wanted where !hosts.contains(host) {
             guard SSHHost.isValid(host) else {

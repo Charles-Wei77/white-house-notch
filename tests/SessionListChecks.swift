@@ -107,6 +107,13 @@ enum SessionListChecks {
               "Started in an editor's Codex")
         check(thread("night-selfcheck").isProgram, "A program speaking to Codex under its own name")
         check(thread("codex_exec", "exec").isProgram, "codex exec")
+
+        // A long thread Codex carries on in a new file is still that thread: closed, pinned and
+        // brought back by its id (2026-12-14, a closed row came back on every scan).
+        let id = "019e0000-0000-7000-8000-000000000011"
+        check(CodexSession.rolloutStem("rollout-2026-12-14T02-13-38-\(id).jsonl").hasSuffix(id), "A rollout's thread")
+        check(CodexSession.rolloutStem("rollout-2026-12-14T08-47-01-\(id)_019e0000-0000-7000-8000-000000000012.jsonl").hasSuffix(id),
+              "The file a long thread is carried on in")
     }
 
     static func starters() throws {
@@ -153,7 +160,7 @@ enum SessionListChecks {
                         SessionRetention.broughtBackKey] { defaults.removeObject(forKey: key) }
         }
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        check(SessionRetention.listedAfter(now: now) == now.addingTimeInterval(-24 * 3600), "A day unless set")
+        check(SessionRetention.listedAfter(now: now) == now.addingTimeInterval(-12 * 3600), "12 hours unless set")
         check(SessionRetention.listedAfter(automated: true, now: now) == now.addingTimeInterval(-30 * 60),
               "A finished schedule's or program's session: half an hour")
         defaults.set(0, forKey: SessionRetention.hoursKey)
@@ -166,27 +173,27 @@ enum SessionListChecks {
         check(SessionRetention.listedAfter(automated: true, now: now) == now.addingTimeInterval(-30 * 60),
               "The shorter time still holds after it")
 
-        let boot = now
-        let previous = now.addingTimeInterval(-86_400)
-        check(SessionRetention.clears(previousBoot: previous, boot: boot, shutdowns: [boot.addingTimeInterval(-3 * 3600)], boots: []),
-              "Off for hours: the list starts clear")
-        check(SessionRetention.clears(previousBoot: previous, boot: boot, shutdowns: [boot.addingTimeInterval(-600)], boots: []),
-              "Ten minutes counts")
-        check(!SessionRetention.clears(previousBoot: previous, boot: boot, shutdowns: [boot.addingTimeInterval(-18)], boots: []),
-              "A restart doesn't")
-        check(!SessionRetention.clears(previousBoot: previous, boot: boot, shutdowns: [], boots: []),
-              "Nor a start after a crash: no shutdown was recorded")
-        check(!SessionRetention.clears(previousBoot: previous, boot: boot,
-                                       shutdowns: [previous.addingTimeInterval(-7200), boot.addingTimeInterval(-30)], boots: []),
-              "One before the last start doesn't count")
-        // Two starts since the app last ran: each shutdown is measured to the start after it.
-        let quickRestart = boot.addingTimeInterval(-5 * 3600)
-        check(!SessionRetention.clears(previousBoot: previous, boot: boot, shutdowns: [quickRestart],
-                                       boots: [quickRestart.addingTimeInterval(60)]),
-              "A restart, then a start after a crash hours later: off for a minute, not hours")
-        check(SessionRetention.clears(previousBoot: previous, boot: boot, shutdowns: [quickRestart, boot.addingTimeInterval(-30)],
-                                      boots: [quickRestart.addingTimeInterval(3600)]),
-              "Off for an hour, then a restart: the hour counts")
+        // A shutdown, by the reason the system's quit event gives.
+        func quit(for reason: OSType?) -> NSAppleEventDescriptor {
+            let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEQuitApplication),
+                                               targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID),
+                                               transactionID: AETransactionID(kAnyTransactionID))
+            if let reason {
+                event.setAttribute(NSAppleEventDescriptor(typeCode: reason), forKeyword: AEKeyword(kAEQuitReason))
+            }
+            return event
+        }
+        func cleared(by event: NSAppleEventDescriptor?) -> Date {
+            defaults.removeObject(forKey: SessionRetention.clearedKey)
+            SessionRetention.noteQuit(event, at: now)
+            return SessionRetention.clearedAt
+        }
+        // Not up to the next start: the app may miss one, and what was said since stays listed (Codex, 2026-12-19).
+        check(cleared(by: quit(for: kAEShutDown)) == now, "Shut down: every row as it stood then is off, and none after it")
+        check(cleared(by: quit(for: kAERestart)) == .distantPast, "A restart takes nothing off")
+        check(cleared(by: quit(for: kAEReallyLogOut)) == .distantPast, "Nor does a logout")
+        check(cleared(by: quit(for: nil)) == .distantPast, "Nor does quitting the app")
+        check(cleared(by: nil) == .distantPast, "Nor does an update, which sends no quit event")
 
         SessionRetention.close(["old"], at: now.addingTimeInterval(-73 * 3600))
         SessionRetention.close(["new"], at: now)

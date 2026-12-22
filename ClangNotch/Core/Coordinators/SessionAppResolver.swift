@@ -33,51 +33,61 @@ enum SessionAppResolver {
 
     // MARK: - Claude desktop app
 
-    /// The Claude desktop app's id (`local_…`) for the session that holds a conversation, from
-    /// its session store: one JSON per session, named by that id, with the conversation in
-    /// `cliSessionId`. nil for an archived session, which the app's link can't reach.
-    /// For a click only: it looks through every record (hundreds).
-    static func claudeDesktopSession(conversationId: String) -> String? {
-        let store = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
-        guard UUID(uuidString: conversationId) != nil,
-              let files = FileManager.default.enumerator(at: store, includingPropertiesForKeys: nil) else { return nil }
-        let needle = Data(conversationId.utf8)
-        for case let file as URL in files where file.pathExtension == "json" && file.lastPathComponent.hasPrefix("local_") {
-            guard let data = try? Data(contentsOf: file, options: .mappedIfSafe), data.range(of: needle) != nil,
-                  let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  record["cliSessionId"] as? String == conversationId,
-                  record["isArchived"] as? Bool != true else { continue }
-            return file.deletingPathExtension().lastPathComponent
-        }
-        return nil
+    /// What the Claude desktop app's record of one of its sessions says, as far as the notch asks.
+    struct ClaudeDesktopRecord: Equatable, Sendable {
+        var title: String?
+        var archived: Bool
+        /// The conversation it holds: its transcript's name.
+        var conversation: String?
+        /// When the user last brought it up on screen, written about a second after.
+        var lastFocused: Date?
+    }
+
+    /// The Claude desktop app's id (`local_…`) for the session that holds a conversation. nil for
+    /// an archived session, which the app's link can't reach, unless `orArchived`.
+    static func claudeDesktopSession(conversationId: String, orArchived: Bool = false) -> String? {
+        claudeDesktopRecords().first { $0.value.conversation == conversationId && (orArchived || !$0.value.archived) }?.key
     }
 
     /// Whether the Claude desktop app still has one of its sessions (`local_…`) to go to: it
     /// has a record in the session store and isn't archived.
     static func claudeDesktopSessionIsOpen(_ session: String) -> Bool {
-        guard session.hasPrefix("local_"), let files = FileManager.default.enumerator(at: claudeSessionStore, includingPropertiesForKeys: nil)
-        else { return false }
-        for case let file as URL in files where file.lastPathComponent == session + ".json" {
-            return claudeDesktopRecord(file).map { !$0.archived } ?? false
-        }
-        return false
+        claudeDesktopRecord(session: session).map { !$0.archived } ?? false
     }
 
     /// The name the Claude desktop app shows for one of its sessions (`local_…`), from its
     /// record in the session store. nil without one, or when another session that isn't
     /// archived has the same name: the app's window then can't say which one it shows.
     static func claudeDesktopTitle(session: String) -> String? {
-        guard session.hasPrefix("local_"),
-              let files = FileManager.default.enumerator(at: claudeSessionStore, includingPropertiesForKeys: nil) else { return nil }
-        var titles: [String: String] = [:]   // session id → title, for sessions not archived
-        for case let file as URL in files where file.pathExtension == "json" && file.lastPathComponent.hasPrefix("local_") {
-            guard let record = claudeDesktopRecord(file), !record.archived,
-                  let title = record.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { continue }
-            titles[file.deletingPathExtension().lastPathComponent] = title
-        }
+        guard session.hasPrefix("local_") else { return nil }
+        let titles = claudeDesktopTitles()
         guard let title = titles[session], titles.values.filter({ $0 == title }).count == 1 else { return nil }
         return title
+    }
+
+    /// The names of all its sessions that aren't archived, by session id.
+    static func claudeDesktopTitles() -> [String: String] {
+        claudeDesktopRecords().compactMapValues { record in
+            guard !record.archived, let title = record.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty else { return nil }
+            return title
+        }
+    }
+
+    /// One session's record; nil once the app has none.
+    static func claudeDesktopRecord(session: String) -> ClaudeDesktopRecord? {
+        claudeDesktopFile(of: session).flatMap(claudeDesktopRecord)
+    }
+
+    /// The session a side chat was opened from and is shown beside, until it is made a session of
+    /// its own; nil for any other. That part of a record comes some 400 KB into it.
+    static func claudeSideChatParent(session: String) -> String? {
+        guard let file = claudeDesktopFile(of: session), let data = try? Data(contentsOf: file),
+              data.range(of: Data(#""btw":true"#.utf8)) != nil,
+              let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              record["lineageDetached"] as? Bool != true,
+              let origin = record["spawnedFrom"] as? [String: Any], origin["btw"] as? Bool == true else { return nil }
+        return origin["sessionId"] as? String
     }
 
     private static var claudeSessionStore: URL {
@@ -85,22 +95,47 @@ enum SessionAppResolver {
             .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
     }
 
-    /// A session record's `title` and `isArchived`. Both sit in the first kilobyte of a record
-    /// that runs to half a megabyte (its connector settings), and there are hundreds of
-    /// records: parsing them all took most of a second (measured 2026-11-30: 561 records,
-    /// 232 MB), too long to ask before every dropdown. The start of the file is read first and
-    /// the whole record only when the two aren't both there.
-    static func claudeDesktopRecord(_ file: URL) -> (title: String?, archived: Bool)? {
+    /// One JSON per session, named by its id, in a folder per organisation inside one per account.
+    private static func claudeDesktopFile(of session: String) -> URL? {
+        guard session.hasPrefix("local_") else { return nil }
+        let fm = FileManager.default
+        func folders(_ url: URL) -> [URL] { (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? [] }
+        return folders(claudeSessionStore).lazy.flatMap(folders)
+            .map { $0.appendingPathComponent(session + ".json") }
+            .first { fm.fileExists(atPath: $0.path) }
+    }
+
+    /// Every session's record, by its id: hundreds, about 30 ms.
+    private static func claudeDesktopRecords() -> [String: ClaudeDesktopRecord] {
+        guard let files = FileManager.default.enumerator(at: claudeSessionStore, includingPropertiesForKeys: nil) else { return [:] }
+        var records: [String: ClaudeDesktopRecord] = [:]
+        for case let file as URL in files where file.pathExtension == "json" && file.lastPathComponent.hasPrefix("local_") {
+            records[file.deletingPathExtension().lastPathComponent] = claudeDesktopRecord(file)
+        }
+        return records
+    }
+
+    /// What is asked of a record sits in its first kilobyte, and the record runs to half a
+    /// megabyte (its connector settings); there are hundreds of them: parsing them all took most
+    /// of a second (measured 2026-11-30: 561 records, 232 MB), too long to ask before every
+    /// dropdown. The start of the file is read first, and the whole record only when the name and
+    /// `isArchived` aren't both there: every record has these two.
+    static func claudeDesktopRecord(_ file: URL) -> ClaudeDesktopRecord? {
+        func record(_ found: [String: Any]) -> ClaudeDesktopRecord {
+            ClaudeDesktopRecord(title: found["title"] as? String, archived: found["isArchived"] as? Bool == true,
+                                conversation: found["cliSessionId"] as? String,
+                                lastFocused: (found["lastFocusedAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) })
+        }
         if let handle = try? FileHandle(forReadingFrom: file) {
             defer { try? handle.close() }
-            if let head = try? handle.read(upToCount: 8192), let found = topLevel(["title", "isArchived"], inStartOf: head),
-               found.count == 2 {
-                return (found["title"] as? String, found["isArchived"] as? Bool == true)
+            if let head = try? handle.read(upToCount: 8192),
+               let found = topLevel(["title", "isArchived", "cliSessionId", "lastFocusedAt"], inStartOf: head),
+               found["title"] != nil, found["isArchived"] != nil {
+                return record(found)
             }
         }
-        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe),
-              let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return (record["title"] as? String, record["isArchived"] as? Bool == true)
+        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]).map(record)
     }
 
     /// The values of `keys` among the top-level members of the JSON object `head` starts,
@@ -296,7 +331,7 @@ enum SessionAppResolver {
         return location
     }
 
-    /// The terminal of a Codex session, or nil when no terminal opened it. When the rollout's
+    /// The terminal of a Codex session, or nil when no terminal has it (any more). When the rollout's
     /// writer runs in a terminal, that is exact. Current Codex CLIs instead attach to a shared
     /// `codex app-server` that writes every rollout, so: the client whose arguments name the
     /// session (`resume <id>`), else the client that opened the session's server connection
@@ -320,6 +355,7 @@ enum SessionAppResolver {
         let inFolder = clients.filter {
             processDirectory(pid: $0).map { URL(fileURLWithPath: $0).standardizedFileURL.path } == folder
         }
+        guard !inFolder.isEmpty else { return nil }
         if let connected = codexConnectionDate(sessionId: sessionId) {
             if let client = lastStarted(inFolder, before: connected) { return terminal(pid: client) ?? TerminalLocation() }
         } else if inFolder.count == 1 {

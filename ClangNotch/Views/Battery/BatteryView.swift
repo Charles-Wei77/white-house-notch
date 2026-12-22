@@ -450,8 +450,9 @@ private struct MacEnergyPanel: View {
                 if manager.energyHelper != .installed {
                     // Changing the mode needs root: the optional helper, installed from here.
                     Button { manager.installEnergyHelper() } label: {
-                        Text(manager.energyHelper == .needsApproval
-                             ? L("시스템 설정 -> 로그인 항목에서 ClangNotch 허용", "Allow ClangNotch in System Settings -> Login Items", "请在「系统设置 -> 登录项」中允许 ClangNotch")
+                        Text(!LoginItem.mayAsk ? LoginItem.whereItWorks
+                             : manager.energyHelper == .needsApproval
+                             ? L("시스템 설정 -> 로그인 항목에서 白宫刘海 허용", "Allow 白宫刘海 in System Settings -> Login Items", "请在「系统设置 -> 登录项」中允许白宫刘海")
                              : L("에너지 모드를 바꾸려면 헬퍼 설치", "Install the helper to change the energy mode", "安装辅助程序才能切换能耗模式"))
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(NotchPalette.ink.opacity(0.85))
@@ -460,6 +461,7 @@ private struct MacEnergyPanel: View {
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .disabled(!LoginItem.mayAsk)
                 }
             }
         }

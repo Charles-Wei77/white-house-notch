@@ -86,6 +86,7 @@ checks = [
     ("ClaudeNotificationHookChecks", ["ClangNotch/Core/ClaudeCode/ClaudeNotificationHooks.swift"], ""),
     ("GeminiChecks", ["ClangNotch/Core/Gemini/GeminiHooks.swift", "ClangNotch/Core/Gemini/GeminiTranscript.swift",
                       "ClangNotch/Core/Gemini/GeminiTurns.swift", "ClangNotch/Core/Gemini/GeminiSummaries.swift",
+                      "ClangNotch/Core/Helpers/ReadOnlyDatabase.swift",
                       "ClangNotch/Models/GeminiModels.swift", "ClangNotch/Models/ClaudeCodeModels.swift",
                       "ClangNotch/Models/AgentInputModels.swift"], L),
     ("NextStepHookChecks", ["ClangNotch/Core/Permission/NextStepHooks.swift"], ""),
@@ -115,11 +116,15 @@ enum SessionAppLauncher {
     ("PlanCardChecks", ["ClangNotch/Core/Autoloop/PlanCard.swift"], ""),
     ("CodexAnswerRouteChecks", ["ClangNotch/Core/Codex/CodexAnswerRoute.swift", "ClangNotch/Core/Codex/CodexAppIPC.swift"], ""),
     ("AttentionChecks", ["ClangNotch/Core/Attention/AttentionGate.swift", "ClangNotch/Core/Attention/NewestFirst.swift"], ""),
+    ("UnseenFinishesChecks", ["ClangNotch/Core/Attention/UnseenFinishes.swift", "ClangNotch/Core/Attention/AttentionGate.swift",
+                              "ClangNotch/Core/Settings/SessionRetention.swift", "ClangNotch/Models/JSONLLineBuffer.swift",
+                              "ClangNotch/Models/ClaudeCodeModels.swift", "ClangNotch/Models/AgentInputModels.swift"], L),
     ("CodexActivityScanChecks", ["ClangNotch/Models/CodexActivityScan.swift", "ClangNotch/Models/JSONLLineBuffer.swift"], stream),
     ("BriefLedgerChecks", ["ClangNotch/Core/WhiteHouse/BriefLedger.swift", "ClangNotch/Core/WhiteHouse/Overnight.swift",
                            "ClangNotch/Models/CodexModels.swift",
                            "ClangNotch/Core/Gemini/GeminiTranscript.swift",
-                           "ClangNotch/Core/Gemini/GeminiSummaries.swift", "ClangNotch/Models/GeminiModels.swift",
+                           "ClangNotch/Core/Gemini/GeminiSummaries.swift", "ClangNotch/Core/Helpers/ReadOnlyDatabase.swift",
+                           "ClangNotch/Models/GeminiModels.swift",
                            "ClangNotch/Models/ClaudeCodeModels.swift", "ClangNotch/Models/AgentInputModels.swift"], L + """
 enum ClaudeCodeManager {
     struct Transcript {
@@ -139,7 +144,8 @@ enum ClaudeCodeManager {
                            "ClangNotch/Models/CodexModels.swift", "ClangNotch/Models/JSONLLineBuffer.swift",
                            "ClangNotch/Models/CodexActivityScan.swift", "ClangNotch/Core/Codex/CodexAppIPC.swift",
                            "ClangNotch/Core/Codex/CodexAnswerRoute.swift", "ClangNotch/Core/Settings/SessionRetention.swift",
-                           "ClangNotch/Core/Sessions/SessionFolder.swift", "ClangNotch/Core/Sessions/SessionSearch.swift"],
+                           "ClangNotch/Core/Sessions/SessionFolder.swift", "ClangNotch/Core/Sessions/SessionSearch.swift",
+                           "ClangNotch/Core/Helpers/ReadOnlyDatabase.swift"],
      sessions_stand_ins),
     ("ReadingsChecks", ["ClangNotch/Core/WhiteHouse/Readings.swift", "ClangNotch/Core/WhiteHouse/BriefConfig.swift"], DEMO),
     ("OvernightChecks", ["ClangNotch/Core/WhiteHouse/Overnight.swift"], ""),
@@ -188,6 +194,11 @@ enum SessionAsk {
 @MainActor final class CodexManager {
     static let shared = CodexManager()
     func setInputRequest(id: String, withdrawn: Bool) {}
+}
+@MainActor final class UnseenFinishes {
+    static let shared = UnseenFinishes()
+    var seen: [String] = []
+    func see(_ ids: [String], _ why: String) { seen += ids }
 }
 """),
     ("FuzzChecks", ["ClangNotch/Core/Hooks/HookHTTPServer.swift", "ClangNotch/Core/Permission/PermissionText.swift",

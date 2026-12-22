@@ -159,7 +159,7 @@ final class CodexManager: ObservableObject {
         PermissionRequestCenter.shared.note(refused
             ? "没送到：\(app) 没接收刘海发的回答。回答已复制，到那场对话里按 ⌘V 发送"
             : "可能没送到：\(app) 没有回音。回答已复制，到那场对话里看一眼")
-        if let session = availableSessions.first(where: { $0.id == sessionId }) { focusApp(for: session) }
+        Task { await SessionWhereabouts.open(.codex, sessionId) }
     }
 
     /// The 질문 드롭다운's answer to a Codex question. `answers` maps each question's text to
@@ -217,6 +217,11 @@ final class CodexManager: ObservableObject {
     /// 等你 (`SessionStanding.waitsOnYou`).
     var sessionsWaitingOnYou: [CodexSession] {
         availableSessions.filter { sessionStates[$0.id]?.standing.waitsOnYou == true }
+    }
+
+    /// 在办: how many are at work, those stopped for the user left out.
+    var workingCount: Int {
+        availableSessions.filter { sessionStates[$0.id]?.standing == .working }.count
     }
 
     /// True if any session has activity
@@ -296,15 +301,6 @@ final class CodexManager: ObservableObject {
     private let idleCheckDelay: TimeInterval = 3.0
     private let staleLineAfter: TimeInterval = 120
 
-    // MARK: - Date Formatters
-
-    private static let iso8601Formatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-    private static let plainISO8601Formatter = ISO8601DateFormatter()
-
     // MARK: - Initialization
 
     private init() {
@@ -378,10 +374,8 @@ final class CodexManager: ObservableObject {
             return
         }
 
-        var handle: OpaquePointer?
+        guard let handle = ReadOnlyDatabase.open(db) else { return }
         defer { sqlite3_close(handle) }
-        guard sqlite3_open_v2(db.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return }
-        sqlite3_busy_timeout(handle, 100)
         let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
         let sql = "SELECT id, name, title FROM threads WHERE id IN (\(placeholders))"
         var statement: OpaquePointer?
@@ -437,7 +431,7 @@ final class CodexManager: ObservableObject {
         clearEndedSessions()
 
         // Codex stores sessions as: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
-        // Find recent session files (the keep time, a day unless set), pinned ones and those
+        // Find recent session files (the keep time, 12 hours unless set), pinned ones and those
         // 搜索会话 brought back (`SessionRetention`).
         let now = Date()
         let listedAfter = SessionRetention.listedAfter(now: now)
@@ -445,6 +439,9 @@ final class CodexManager: ObservableObject {
         let pinned = SessionRetention.pinned
         let closed = SessionRetention.closed
         let broughtBack = SessionRetention.broughtBack
+        // One that finished and wasn't looked at stays as a pinned one does.
+        let kept = pinned.union(SessionRetention.unseen)
+        var listedRollouts: [String: (modDate: Date, isRemote: Bool)] = [:]
         let retainedFiles = Set(availableSessions.compactMap { session -> URL? in
             guard sessionStates[session.id]?.standing.isUnderway == true else { return nil }
             return session.jsonlFile
@@ -472,10 +469,10 @@ final class CodexManager: ObservableObject {
                 if needsRateLimits, !isRemote, modDate > rateLimitThreshold { rateLimitFiles.append(fileURL) }
 
                 // A quiet working session or unanswered question must not expire, nor a pinned
-                // one: a rollout's name ends with its thread id, which finds it after a relaunch
-                // too. (Codex later packs old rollouts as .jsonl.zst, which are not read, so a
-                // pin holds only until then.)
-                let name = fileName.dropLast(6)
+                // one: a rollout's name ends with its thread id, the page of a long thread's next
+                // file left off, which finds it after a relaunch too. (Codex later packs old
+                // rollouts as .jsonl.zst, which are not read, so a pin holds only until then.)
+                let name = CodexSession.rolloutStem(fileName)
                 // Closed by hand: off the list until Codex works in it again.
                 func isClosed() -> Bool {
                     guard let shut = closed.first(where: { name.hasSuffix($0.key) })?.value else { return false }
@@ -487,17 +484,24 @@ final class CodexManager: ObservableObject {
                     max(latestCodexActivityDate(in: fileURL, modifiedAt: modDate) ?? .distantPast, back ?? .distantPast)
                 }
                 let working = retainedFiles.contains(fileURL)
-                let isPinned = pinned.contains(where: { name.hasSuffix($0) })
+                let isKept = kept.contains(where: { name.hasSuffix($0) })
                 guard working
-                    || ((isPinned || ((modDate > listedAfter || back != nil) && lastWork() > listedAfter)) && !isClosed())
+                    || ((isKept || ((modDate > listedAfter || back != nil) && lastWork() > listedAfter)) && !isClosed())
                 else { continue }
-                // The same thread here and on a host (a synced home folder): this Mac's wins.
-                guard let session = parseSessionFromFile(fileURL), !sessions.contains(where: { $0.id == session.id }) else { continue }
+                guard let session = parseSessionFromFile(fileURL) else { continue }
+                // One thread in two files: the same thread here and on a host (a synced home
+                // folder), where this Mac's wins, or a long thread Codex carried on in a new
+                // file, where the one written last is the thread now (seen 2026-12-14).
+                if let earlier = listedRollouts[session.id] {
+                    guard !(isRemote && !earlier.isRemote), modDate > earlier.modDate else { continue }
+                    sessions.removeAll { $0.id == session.id }
+                }
                 // Finished, a thread a program or an automation started goes after half an hour.
                 // One not read yet stays until it is: it may still wait on the user.
-                if !working, !isPinned {
+                if !working, !isKept {
                     if let gone = automatedGone[session.id], lastWork() <= gone { continue }
-                    if session.isProgram || automationThreads.contains(session.id),
+                    // So does an automation's an error stopped: nothing else would tell of it.
+                    if session.isProgram || automationThreads.contains(session.id) && sessionStates[session.id]?.ended?.failed != true,
                        sessionStates[session.id]?.standing == .done, lastWork() <= automatedAfter {
                         automatedGone[session.id] = lastWork()
                         continue
@@ -505,6 +509,7 @@ final class CodexManager: ObservableObject {
                 }
                 debugLog("[Codex] Found session: \(session.displayName) (id: \(session.id.prefix(8))...)")
                 sessions.append(session)
+                listedRollouts[session.id] = (modDate, isRemote)
             }
         }
         // A listed rollout keeps its entry however old: one 搜索会话 brought back would otherwise
@@ -528,6 +533,11 @@ final class CodexManager: ObservableObject {
         sessions.sort { $0.timestamp > $1.timestamp }
 
         debugLog("[Codex] Total sessions found: \(sessions.count)")
+        // A listed thread Codex carried on in a new file is followed there from now on.
+        let moved = sessions.filter { session in
+            availableSessions.contains { $0.id == session.id && $0.jsonlFile != session.jsonlFile }
+        }
+        for session in moved { stopWatchingSession(id: session.id) }
         // A rescan that found the same sessions must not publish and rebuild the notch.
         if availableSessions != sessions { availableSessions = sessions }
 
@@ -550,6 +560,9 @@ final class CodexManager: ObservableObject {
             if sessionWatchers[session.id] == nil {
                 startWatchingSession(session)
             }
+        }
+        if let selected = selectedSession, let now = moved.first(where: { $0.id == selected.id }) {
+            selectSession(now)
         }
 
         // Stop watching sessions that are no longer active
@@ -672,34 +685,35 @@ final class CodexManager: ObservableObject {
         return sessionAppDestinations[session.id] ?? .codex(originator: session.originator, source: session.source)
     }
 
-    func focusApp(for session: CodexSession) {
-        resolveApp(for: session, open: true)
-    }
-
-    private func resolveApp(for session: CodexSession, open: Bool = false) {
+    /// As `ClaudeCodeManager.focusIDE`.
+    @discardableResult
+    func focusApp(for session: CodexSession, onlyIfFound: Bool = false) async -> Bool {
         // Runs on an SSH host: which terminal holds that connection isn't known, so a terminal
         // that is open comes forward.
-        if session.remoteHost != nil {
-            if open { SessionAppLauncher.open(.ssh) }
-            return
-        }
-        Task {
-            let (destination, terminal) = await Task.detached(priority: .userInitiated) { () -> (SessionAppDestination, TerminalLocation?) in
-                if let terminal = SessionAppResolver.codexTerminal(file: session.jsonlFile, sessionId: session.id, cwd: session.cwd) {
-                    return (.terminal, terminal)
-                }
-                return (SessionAppResolver.codexOwner(of: session.jsonlFile)
-                    ?? .codex(originator: session.originator, source: session.source), nil)
-            }.value
-            // The server's log drops old connections, so a later look can know less than the first.
-            let known = terminal?.tab == nil ? sessionTerminals[session.id] ?? terminal : terminal
-            if sessionStates[session.id] != nil {
-                sessionAppDestinations[session.id] = destination
-                sessionTerminals[session.id] = known
+        if session.remoteHost != nil { return !onlyIfFound && SessionAppLauncher.open(.ssh) }
+        let place = await findApp(for: session, onlyIfRunning: onlyIfFound)
+        guard !onlyIfFound || SessionAppLauncher.finds(place) else { return false }
+        return SessionAppLauncher.open(place.destination, in: place.terminal, at: place.link)
+    }
+
+    /// `onlyIfRunning`: with no Codex in its terminal any more, the tab known from then may be closed.
+    private func findApp(for session: CodexSession, onlyIfRunning: Bool = false) async -> SessionPlace {
+        let (destination, terminal) = await Task.detached(priority: .userInitiated) { () -> (SessionAppDestination, TerminalLocation?) in
+            if let terminal = SessionAppResolver.codexTerminal(file: session.jsonlFile, sessionId: session.id, cwd: session.cwd) {
+                return (.terminal, terminal)
             }
-            guard open else { return }
-            SessionAppLauncher.open(destination, in: known, at: destination == .codex ? SessionAppLauncher.codexLink(thread: session.id) : nil)
+            return (SessionAppResolver.codexOwner(of: session.jsonlFile)
+                ?? .codex(originator: session.originator, source: session.source), nil)
+        }.value
+        // The server's log drops old connections, so a later look can know less than the first.
+        let known = terminal?.tab == nil && !(terminal == nil && onlyIfRunning)
+            ? sessionTerminals[session.id] ?? terminal : terminal
+        if sessionStates[session.id] != nil {
+            sessionAppDestinations[session.id] = destination
+            sessionTerminals[session.id] = known
         }
+        return SessionPlace(destination: destination, terminal: known,
+                            link: destination == .codex ? SessionAppLauncher.codexLink(thread: session.id) : nil)
     }
 
     /// Manually refresh state
@@ -732,7 +746,7 @@ final class CodexManager: ObservableObject {
 
     private func startSessionScanning() {
         guard sessionScanTimer == nil, !DemoMode.isActive else { return }
-        if let port = UInt16(exactly: AppSettings.shared.hookPort) {
+        if let port = HookInstall.port {
             do {
                 try PermissionHooks.install(in: codexDir.appendingPathComponent("hooks.json"), port: port, maxTime: 35)
             } catch {
@@ -993,9 +1007,7 @@ final class CodexManager: ObservableObject {
         if CodexSession.isAutomaticReview(payload) { return nil }
         if let source = payload["source"] as? [String: Any], source["subagent"] != nil { return nil }
 
-        let timestamp = (json["timestamp"] as? String ?? payload["timestamp"] as? String).flatMap {
-            Self.iso8601Formatter.date(from: $0) ?? Self.plainISO8601Formatter.date(from: $0)
-        } ?? Date()
+        let timestamp = (json["timestamp"] as? String ?? payload["timestamp"] as? String).flatMap(JSONLDate.parse) ?? Date()
 
         return CodexSession(
             id: sessionId,
@@ -1073,7 +1085,7 @@ final class CodexManager: ObservableObject {
         source.resume()
         sessionWatchers[session.id] = source
         readNewSessionData(sessionId: session.id)
-        resolveApp(for: session)
+        if session.remoteHost == nil { Task { _ = await findApp(for: session) } }
     }
 
     private func stopWatchingSession(id sessionId: String) {
@@ -1161,7 +1173,8 @@ final class CodexManager: ObservableObject {
     private func markAllSessionsIdle() {
         let now = Date()
         var nextCheck: TimeInterval?
-        objectWillChange.send()
+        // With nothing at work any more, this look ends the grace period (`hasAnySessionActivity`).
+        if !sessionStates.values.contains(where: \.isActive) { objectWillChange.send() }
         for sessionId in sessionStates.keys {
             guard var sessionState = sessionStates[sessionId], sessionState.isActive,
                   sessionState.activeTools.isEmpty, sessionState.pendingInputRequest == nil else { continue }
@@ -1197,9 +1210,7 @@ final class CodexManager: ObservableObject {
 
         let type = json["type"] as? String ?? ""
         let isLoadingHistory = isLoadingHistoryBySession[sessionId] == true
-        let eventTimestamp = (json["timestamp"] as? String).flatMap {
-            Self.iso8601Formatter.date(from: $0) ?? Self.plainISO8601Formatter.date(from: $0)
-        } ?? (isLoadingHistory ? .distantPast : Date())
+        let eventTimestamp = (json["timestamp"] as? String).flatMap(JSONLDate.parse) ?? (isLoadingHistory ? .distantPast : Date())
         // Resume/sync may append old records to a file being watched already.
         let ignoreActivity = (!isLoadingHistory && Date().timeIntervalSince(eventTimestamp) > staleLineAfter)
             || eventTimestamp < (sessionState.lastUpdateTime ?? .distantPast)
@@ -1219,7 +1230,13 @@ final class CodexManager: ObservableObject {
         case "event_msg":
             if let payload = json["payload"] as? [String: Any] {
                 if ignoreActivity, let eventType = payload["type"] as? String,
-                   ["task_started", "task_complete", "turn_aborted", "agent_reasoning"].contains(eventType) { return }
+                   ["task_started", "task_complete", "turn_aborted", "agent_reasoning"].contains(eventType) {
+                    // A new one read late (the Mac slept just then) still says how its turn ended.
+                    if eventTimestamp >= sessionState.lastUpdateTime ?? .distantPast {
+                        sessionStates[sessionId]?.ended = TurnEnd.codex(payload, at: eventTimestamp)
+                    }
+                    return
+                }
                 parseEventMsg(
                     payload,
                     sessionState: &sessionState,
@@ -1241,8 +1258,9 @@ final class CodexManager: ObservableObject {
         // When this run of work began, for the 세션 줄's tracing outline: kept while it works.
         if !sessionState.isActive {
             sessionState.turnStartTime = nil
-        } else if sessionState.turnStartTime == nil, eventTimestamp != .distantPast {
-            sessionState.turnStartTime = eventTimestamp
+        } else {
+            if sessionState.turnStartTime == nil, eventTimestamp != .distantPast { sessionState.turnStartTime = eventTimestamp }
+            if !ignoreActivity { sessionState.ended = nil }
         }
 
         sessionStates[sessionId] = sessionState
@@ -1312,8 +1330,9 @@ final class CodexManager: ObservableObject {
                error["codex_error_info"] as? String == "usage_limit_exceeded", !isRemote(sessionId) {
                 markUsageLimitExceeded(at: rateLimitTimestamp)
             }
+            sessionState.ended = TurnEnd.codex(payload, at: rateLimitTimestamp)
             // Aborted or rejected turns aren't done; replayed history isn't news.
-            if eventType == "task_complete", payload["error"] == nil,
+            if sessionState.ended?.failed == false,
                isLoadingHistoryBySession[sessionId] != true {
                 let started = payload["started_at"] as? Double, completed = payload["completed_at"] as? Double
                 lastCompletedTurn = CompletedTurn(sessionId: sessionId, answer: sessionState.lastAgentMessage ?? "",
@@ -1646,9 +1665,7 @@ final class CodexManager: ObservableObject {
                   let json = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
                   json["type"] as? String == "event_msg",
                   let payload = json["payload"] as? [String: Any] else { continue }
-            let timestamp = (json["timestamp"] as? String).flatMap {
-                Self.iso8601Formatter.date(from: $0) ?? Self.plainISO8601Formatter.date(from: $0)
-            } ?? .distantPast
+            let timestamp = (json["timestamp"] as? String).flatMap(JSONLDate.parse) ?? .distantPast
 
             if payload["type"] as? String == "task_complete",
                let error = payload["error"] as? [String: Any],

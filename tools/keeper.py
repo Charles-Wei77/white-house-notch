@@ -2,6 +2,8 @@
 
 - 刘海没按正常步骤退出（崩了、被强杀）：重新打开，提醒一次。你点 ⏻ 关掉的不算，
   刘海正常退出时会收走 running 这个标记。
+- 关机、重启、注销时，开了「登录时启动」的刘海把标记改成 login。登录以后系统会自己打开它，
+  没打开就由这里打开，只记日志不提醒。
 - 刘海开着但 4318 端口不通，或 Claude 的设置里没有它的钩子：提醒一次。
 - 夜间执行器（AUTOLOOP，3350 端口）装了却没在运行：提醒一次。
 同一件事好了再坏才会再提醒。正在装新版时什么都不做。
@@ -35,9 +37,14 @@ RELAUNCH_LIMIT = 3
 RELAUNCH_WINDOW = 600
 # A port closed on one look may be the thing starting up: two looks running count.
 LOOKS_BEFORE_TELLING = 2
+# With a mark left for the login, macOS is about to open the app itself: this many looks running
+# find it missing first. Looks, one a minute and only while someone is logged in, and not the
+# mark's age: it was left when the Mac went down, maybe the evening before.
+LOGIN_LOOKS = 3
 
 MESSAGES = {
     "gone": "白宫刘海意外退出，已重新打开",
+    "login": "登录以后白宫刘海没开着，已打开",
     "loop": "白宫刘海连着退出了 3 次，不再自动打开。手动打开看看",
     "port": "白宫刘海开着，但 4318 端口不通，收不到 Claude 的授权和提问",
     "hooks": "Claude 的设置里没有白宫刘海的钩子，授权和提问到不了刘海",
@@ -48,7 +55,7 @@ MESSAGES = {
 def decide(seen, memory, now):
     """What to do about what was seen. Pure: `seen` is this look, `memory` what earlier looks left.
 
-    seen: marked, alive, installing, port, hooks, executor_expected, executor (booleans)
+    seen: marked, login, alive, installing, port, hooks, executor_expected, executor (booleans)
     Returns (relaunch, tell, memory): whether to open the app, the MESSAGES keys to tell now,
     and the memory to keep.
     """
@@ -56,9 +63,11 @@ def decide(seen, memory, now):
         "told": list(memory.get("told", [])),
         "bad": dict(memory.get("bad", {})),
         "relaunched": [t for t in memory.get("relaunched", []) if now - t < RELAUNCH_WINDOW],
+        "login": memory.get("login", 0),
     }
     if seen["installing"]:
         return False, [], memory
+    memory["login"] = memory["login"] + 1 if seen["login"] and not seen["alive"] else 0
     tell = []
 
     def standing(key, wrong):
@@ -74,11 +83,11 @@ def decide(seen, memory, now):
             tell.append(key)
 
     relaunch = False
-    if seen["marked"] and not seen["alive"]:
+    if seen["marked"] and not seen["alive"] and not 0 < memory["login"] < LOGIN_LOOKS:
         if len(memory["relaunched"]) < RELAUNCH_LIMIT:
             relaunch = True
             memory["relaunched"].append(now)
-            tell.append("gone")
+            tell.append("login" if seen["login"] else "gone")
         elif "loop" not in memory["told"]:
             memory["told"].append("loop")
             tell.append("loop")
@@ -113,6 +122,14 @@ def installing(state):
     return False
 
 
+def mark(state):
+    """(marked, login): whether the app should be open, and whether that is since a login (`RunningMark`)."""
+    try:
+        return True, (state / "running").read_text(encoding="utf-8") == "login"
+    except OSError:
+        return False, False
+
+
 def look(state=STATE, app=APP):
     binary = str(app / "Contents/MacOS") + "/"
     alive = subprocess.run(["/usr/bin/pgrep", "-f", "^" + binary], capture_output=True, check=False).returncode == 0
@@ -132,8 +149,10 @@ def look(state=STATE, app=APP):
         hooks = False
     except OSError:
         hooks = True  # No settings to read is not this one's finding.
+    marked, login = mark(state)
     return {
-        "marked": (state / "running").exists(),
+        "marked": marked,
+        "login": login,
         "alive": alive,
         "installing": installing(state),
         "port": port_open(4318),
@@ -157,13 +176,14 @@ def run(state=STATE, app=APP):
         memory = {}
     relaunch, tell, memory = decide(look(state, app), memory, time.time())
     if relaunch and subprocess.run(["/usr/bin/open", str(app)], check=False).returncode != 0:
-        tell.remove("gone")
+        tell = [key for key in tell if key not in ("gone", "login")]
     if tell:
         LOG.parent.mkdir(parents=True, exist_ok=True)
         with LOG.open("a", encoding="utf-8") as log:
             for key in tell:
                 log.write("{} {}\n".format(time.strftime("%Y-%m-%dT%H:%M:%S"), MESSAGES[key]))
-                notify(MESSAGES[key])
+                if key != "login":
+                    notify(MESSAGES[key])
     memory_file.write_text(json.dumps(memory), encoding="utf-8")
 
 

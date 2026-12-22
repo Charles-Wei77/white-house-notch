@@ -68,6 +68,11 @@ final class GeminiManager: ObservableObject {
 
     var workingCount: Int { sessionStates.values.filter(\.isActive).count }
 
+    /// 等你 (`SessionStanding.waitsOnYou`).
+    var sessionsWaitingOnYou: [GeminiSession] {
+        availableSessions.filter { sessionStates[$0.id]?.standing.waitsOnYou == true }
+    }
+
     /// The working session with a plan, for the Current Tasks 카드; the latest one.
     var planSession: (name: String, steps: [ClaudeTodoItem])? {
         availableSessions
@@ -79,7 +84,7 @@ final class GeminiManager: ObservableObject {
     func setTrackingEnabled(_ enabled: Bool) {
         guard !DemoMode.isActive else { return }
         if enabled {
-            if let file = GeminiHooks.configFile, let port = UInt16(exactly: AppSettings.shared.hookPort) {
+            if let file = GeminiHooks.configFile, let port = HookInstall.port {
                 do { try GeminiHooks.install(in: file, port: port) } catch {
                     debugLog("[Gemini] Could not install hooks: \(error.localizedDescription)")
                 }
@@ -91,7 +96,7 @@ final class GeminiManager: ObservableObject {
                 }
             }
         } else {
-            if let file = GeminiHooks.configFile {
+            if HookInstall.allowed, let file = GeminiHooks.configFile {
                 do { try GeminiHooks.remove(from: file) } catch {
                     debugLog("[Gemini] Could not remove hooks: \(error.localizedDescription)")
                 }
@@ -131,14 +136,16 @@ final class GeminiManager: ObservableObject {
         updatePolling()
     }
 
-    /// Turns that ended normally: a Done with the transcript's answer.
+    /// Turns that closed with an answer, read from the transcript now: whether it asks something
+    /// decides how the conversation stands. A Done for those heard from their start.
     private func finish(_ finishes: [GeminiTurns.Finish]) {
         guard !finishes.isEmpty else { return }
-        lastActivityTime = Date()
-        scheduleGraceRedraw()
         for finish in finishes {
             refreshTranscript(finish.id, force: true)
             updateTasks(finish.id)
+            guard finish.elapsed != nil else { continue }
+            lastActivityTime = Date()
+            scheduleGraceRedraw()
             lastCompletedTurn = CompletedTurn(sessionId: finish.id, answer: turns.states[finish.id]?.lastAnswer ?? "",
                                               elapsed: finish.elapsed)
         }
@@ -201,7 +208,7 @@ final class GeminiManager: ObservableObject {
     private func ensureSession(id: String, host: GeminiHost, transcript: URL, at date: Date) {
         if !terminalLooked.contains(id) {
             terminalLooked.insert(id)
-            resolveTerminal(id, host: host)
+            Task { _ = await findTerminal(id, host: host) }
         }
         refreshSummaries()
         let session = makeSession(id: id, host: host, transcript: transcript, at: date)
@@ -224,23 +231,27 @@ final class GeminiManager: ObservableObject {
         availableSessions.first { $0.id == id }?.host ?? .app
     }
 
-    private func resolveTerminal(_ id: String, host: GeminiHost, thenOpen open: Bool = false) {
-        Task {
-            let (pid, terminal) = await Task.detached(priority: .userInitiated) { () -> (pid_t?, TerminalLocation?) in
-                let pid = SessionAppResolver.geminiProcess(conversationId: id, host: host)
-                // `.antigravity` lists the IDE too, which isn't it.
-                guard host == .cli else { return (pid, TerminalLocation(bundleIdentifier: GeminiHost.appBundleIdentifier)) }
-                return (pid, pid.flatMap(SessionAppResolver.terminal(pid:)))
-            }.value
-            if let pid { pids[id] = pid }
-            if let terminal { terminals[id] = terminal }
-            if open { SessionAppLauncher.open(host == .app ? .antigravity : .terminal, in: terminal ?? terminals[id]) }
-        }
+    /// `onlyIfRunning`: with its `agy` gone, the terminal known from then may be closed.
+    private func findTerminal(_ id: String, host: GeminiHost, onlyIfRunning: Bool = false) async -> SessionPlace {
+        let (pid, terminal) = await Task.detached(priority: .userInitiated) { () -> (pid_t?, TerminalLocation?) in
+            let pid = SessionAppResolver.geminiProcess(conversationId: id, host: host)
+            // `.antigravity` lists the IDE too, which isn't it.
+            guard host == .cli else { return (pid, TerminalLocation(bundleIdentifier: GeminiHost.appBundleIdentifier)) }
+            return (pid, pid.flatMap(SessionAppResolver.terminal(pid:)))
+        }.value
+        if let pid { pids[id] = pid }
+        if let terminal { terminals[id] = terminal }
+        let known = pid == nil && onlyIfRunning ? nil : terminals[id]
+        return SessionPlace(destination: host == .app ? .antigravity : .terminal, terminal: terminal ?? known)
     }
 
-    /// The terminal the conversation's `agy` runs in, or the Antigravity app.
-    func focusApp(for sessionId: String) {
-        resolveTerminal(sessionId, host: host(of: sessionId), thenOpen: true)
+    /// The terminal the conversation's `agy` runs in, or the Antigravity app; as
+    /// `ClaudeCodeManager.focusIDE`.
+    @discardableResult
+    func focusApp(for sessionId: String, onlyIfFound: Bool = false) async -> Bool {
+        let place = await findTerminal(sessionId, host: host(of: sessionId), onlyIfRunning: onlyIfFound)
+        guard !onlyIfFound || SessionAppLauncher.finds(place) else { return false }
+        return SessionAppLauncher.open(place.destination, in: place.terminal)
     }
 
     // MARK: - While a turn runs
@@ -366,14 +377,14 @@ final class GeminiManager: ObservableObject {
     }
 
     /// The listed conversations: those written within the keep time and since the Mac last
-    /// started after a shutdown (`SessionRetention`), pinned ones and any with a turn running,
-    /// after a relaunch too: rows stay a day (2026-12-14). Only those a process still held used to
+    /// started after a shutdown (`SessionRetention`), pinned and unseen ones and any with a turn running,
+    /// after a relaunch too (2026-12-14). Only those a process still held used to
     /// come back, so a relaunch dropped the ones that had ended. Subagents are left out.
     func scanForSessions() {
         guard AppSettings.shared.showSourceGemini, !DemoMode.isActive, !scanning else { return }
         refreshSummaries()
         let listedAfter = SessionRetention.listedAfter()
-        let pinned = SessionRetention.pinned
+        let kept = SessionRetention.pinned.union(SessionRetention.unseen)
         let closed = SessionRetention.closed
         let seen = Set(availableSessions.map(\.id))
         var candidates: [Candidate] = []
@@ -383,7 +394,7 @@ final class GeminiManager: ObservableObject {
                 let transcript = Self.transcript(id, in: host)
                 guard let modified = Self.modified(transcript) else { continue }
                 let working = turns.states[id]?.isTurnInProgress == true
-                guard working || pinned.contains(id) || modified > listedAfter else { continue }
+                guard working || kept.contains(id) || modified > listedAfter else { continue }
                 // Closed by hand: off the list until it is written to again.
                 if !working, let shut = closed[id], modified <= shut { continue }
                 candidates.append(Candidate(id: id, host: host, transcript: transcript, modified: modified))
@@ -392,7 +403,7 @@ final class GeminiManager: ObservableObject {
         // One not listed yet is looked for among the running processes first: tasks left running
         // from before a relaunch go on under theirs (`updateTasks`).
         func known(_ candidate: Candidate) -> Bool {
-            seen.contains(candidate.id) || pinned.contains(candidate.id)
+            seen.contains(candidate.id) || kept.contains(candidate.id)
                 || turns.states[candidate.id]?.isTurnInProgress == true
         }
         let hosts = Set(candidates.filter { !known($0) }.map(\.host))
@@ -428,6 +439,7 @@ final class GeminiManager: ObservableObject {
                 let summary = GeminiTranscript.read(candidate.transcript)
                 if let summary { transcripts[id] = summary }
                 Self.apply(summary, to: &state, refreshTool: false)
+                state.ended = summary?.endedAt.map { TurnEnd(at: $0) }
                 state.lastUpdateTime = candidate.modified
                 turns.add(id, state)
                 added.append(id)

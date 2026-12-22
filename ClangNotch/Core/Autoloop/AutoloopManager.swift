@@ -190,8 +190,8 @@ final class AutoloopManager: ObservableObject {
     private var findingOrigins = false
     /// When each answered card leaves the desk.
     private var leaving: [Int: Task<Void, Never>] = [:]
-    /// How long a signed card stays, offering 以后都这样: as long as a done card does
-    /// (설정 › 노치 › 드롭다운 머무는 시간 › 완료).
+    /// How long a signed card stays, offering 以后都这样: as long as a 等你回应 card does
+    /// (설정 › 노치 › 드롭다운 머무는 시간).
     /// Read from the defaults `AppSettings.foldSecondsDone` writes: this file also compiles
     /// alone, in the standalone checks.
     static var rememberWindow: TimeInterval {

@@ -78,6 +78,9 @@ struct ClangNotchContentView: View {
     @State var hatClock = 0
     @StateObject var permissionCenter = PermissionRequestCenter.shared
     @StateObject var attention = AttentionGate.shared
+    @StateObject var unseen = UnseenFinishes.shared
+    /// The rows a badge of the 요약 줄 points out (`pointOut`).
+    @State var pointedOut: PointedOutRows?
     @State var showPermissionNotice = false
     /// White House: agent-autoloop's open cards. An ask card drops the 待签法案 dropdown.
     @StateObject var autoloop = AutoloopManager.shared
@@ -144,22 +147,19 @@ struct ClangNotchContentView: View {
     /// Whether the current resize started from the closed notch.
     @State private var glowExpandsFromClosed = false
 
-    private let animationSpring = Animation.interactiveSpring(response: 0.38, dampingFraction: 0.8, blendDuration: 0)
-    private var sizeAnimation: Animation {
-        guard notchVM.notchState == .closed else { return reduceMotion ? animationSpring : notchOpenSpring }
-        // A collapse keeps its own curve until it lands; after that the size only changes
-        // for the wings, which must match `closedWingResizeAnimation` on the wing content.
-        return notchVM.isSettlingClosed ? notchVM.closeAnimation : closedWingResizeAnimation
-    }
     var modeSwitchAnimation: Animation {
         reduceMotion ? .easeOut(duration: 0.12) : .interactiveSpring(response: 0.3, dampingFraction: 0.86)
     }
+    /// How the notch changes size in place; coming out and folding away it moves in `NotchShell`.
     /// The open panel re-fitting itself, to another tab or to what its tab now shows, moves on
     /// the curve the content inside changes on. On the opening spring it was still swinging a
     /// point or two wider and narrower for 0.3 s after the content had landed, and every point
     /// re-wrapped the text in it (recorded 2026-12-13: the picture moved until 590 ms).
     private var resizeAnimation: Animation {
-        notchVM.notchState == .open && !reduceMotion ? modeSwitchAnimation : sizeAnimation
+        // Closed, only the wings change it, and their content moves on this curve.
+        if notchVM.notchState == .closed { return closedWingResizeAnimation }
+        if reduceMotion { return .interactiveSpring(response: 0.38, dampingFraction: 0.8, blendDuration: 0) }
+        return notchVM.notchState == .open ? modeSwitchAnimation : notchOpenSpring
     }
 
     private var modeContentTransition: AnyTransition {
@@ -200,6 +200,8 @@ struct ClangNotchContentView: View {
         let turn: CompletedTurn
         let projectName: String
         let at = Date()
+        /// For the gate (`observeWaiting`).
+        var id: String { turn.id.uuidString }
     }
 
     private var isExpanded: Bool {
@@ -331,16 +333,7 @@ struct ClangNotchContentView: View {
     /// Whether to draw the notch chrome at all. When fully idle (no AI, not
     /// expanded) the notch is invisible — no black bar under the physical notch.
     private var baseNotchActive: Bool {
-        notchVM.notchState != .closed
-            || anyAIActive
-            || keyboardLockManager.isLocked
-            || tetherMonitor.activePlaceName != nil
-            || !claudeCodeManager.sessionsNeedingPermission.isEmpty
-            || !claudeCodeManager.sessionsAwaitingInput.isEmpty
-            || (settings.showSourceCodex && !codexManager.pendingInputRequests.isEmpty)
-            || batteryManager.closedNotchLowBattery != nil
-            || doneFlash != nil
-            || nowPlayingMonitor.isShowing
+        notchVM.notchState != .closed || closedNotchShows
     }
 
     private var notchActive: Bool {
@@ -352,12 +345,10 @@ struct ClangNotchContentView: View {
         anyAIActive
             || keyboardLockManager.isLocked
             || tetherMonitor.activePlaceName != nil
-            || !claudeCodeManager.sessionsNeedingPermission.isEmpty
-            || !claudeCodeManager.sessionsAwaitingInput.isEmpty
-            || (settings.showSourceCodex && !codexManager.pendingInputRequests.isEmpty)
             || batteryManager.closedNotchLowBattery != nil
             || doneFlash != nil
             || nowPlayingMonitor.isShowing
+            || !closedTally.isEmpty
     }
 
     /// Activity-glow border condition (extracted to keep the body type-checkable).
@@ -514,7 +505,7 @@ struct ClangNotchContentView: View {
                 // shouldn't dismiss the notch (closing is handled by the cursor leaving the
                 // notch region).
                 if notchVM.notchState == .closed {
-                    if let doneFlash, let turn = doneFlash.turn {
+                    if showsDone, let doneFlash, let turn = doneFlash.turn {
                         focusSession(doneFlash.source, turn.sessionId)
                         return
                     }
@@ -653,6 +644,11 @@ struct ClangNotchContentView: View {
                 sessionDetail = nil
                 notchVM.resizeOpen(to: openPanelSize(for: mode))
             }
+            // Its turn ended with its 세션 화면 open right here.
+            .onChange(of: unseen.rows) { _, rows in
+                guard notchVM.notchState == .open, let shown = sessionDetail?.sessionId, rows[shown] != nil else { return }
+                unseen.see([shown], "its page is open in the notch")
+            }
             // Sessions, titles or the 요약 줄 changed what the panel needs: re-fit its width,
             // with the same spring as everything else the open notch resizes with.
             .onChange(of: openPanelSize) { _, size in
@@ -781,9 +777,12 @@ struct ClangNotchContentView: View {
                     }
                 }
                 // Every waiting question goes past the gate first; the dropdown follows only the
-                // ones it lets through (`noticeClaudeRequests`, `noticeCodexRequests`).
-                .onChange(of: claudeCodeManager.pendingInputRequests, initial: true) { _, _ in observeQuestions() }
-                .onChange(of: codexManager.pendingInputRequests, initial: true) { _, _ in observeQuestions() }
+                // ones it lets through (`noticeClaudeRequests`, `noticeCodexRequests`). A finish
+                // that is down or waits its turn is watched there too.
+                .onChange(of: claudeCodeManager.pendingInputRequests, initial: true) { _, _ in observeWaiting() }
+                .onChange(of: codexManager.pendingInputRequests, initial: true) { _, _ in observeWaiting() }
+                .onChange(of: [doneNotice].compactMap(\.self) + pendingDoneNotices) { _, _ in observeWaiting() }
+                .onChange(of: attention.seen) { _, seen in handleOpenedConversation(seen) }
                 .onChange(of: noticeClaudeRequests, initial: true) { old, requests in
                     handleClaudeQuestions(old: old, requests)
                 }
@@ -804,7 +803,6 @@ struct ClangNotchContentView: View {
                     color: isExpanded ? .black.opacity(0.6) : .clear,
                     radius: 8
                 )
-                .animation(sizeAnimation, value: notchVM.notchState)
                 .animation(resizeAnimation, value: notchVM.notchSize)
         }
     }
@@ -875,13 +873,15 @@ struct ClangNotchContentView: View {
                   visibleModes.indices.contains(index) else { return }
             withAnimation(modeSwitchAnimation) { expandedMode = visibleModes[index] }
         }
-        // `--motion-bench`: opens and closes the panel whatever dropdown is down meanwhile, and
-        // goes to the next of the tabs it shows.
+        // `--motion-bench`: opens and closes the panel whatever dropdown is down meanwhile, goes
+        // to the next of the tabs it shows, and lets a made-up card down and folds it.
         .onReceive(NotificationCenter.default.publisher(for: .motionBenchNotch)) { note in
             if note.userInfo?["nextTab"] as? Bool == true {
                 guard notchVM.notchState == .open, visibleModes.count > 1 else { return }
                 let next = ((visibleModes.firstIndex(of: activeMode) ?? 0) + 1) % visibleModes.count
                 withAnimation(modeSwitchAnimation) { expandedMode = visibleModes[next] }
+            } else if let shown = note.userInfo?["card"] as? Bool {
+                if shown, let card = MotionBench.card { triggerClaudeInputNotice(card) } else { dismissQuestionNotice() }
             } else if note.userInfo?["open"] as? Bool == true {
                 openSelectedMode()
             } else {
@@ -965,11 +965,9 @@ struct ClangNotchContentView: View {
             if notchVM.notchState == .open {
                 expandedContent
                     .frame(height: max(0, notchVM.notchSize.height - headerHeight - 12))
-                    .transition(reduceMotion ? .opacity : .blurFade(radius: 10))
             } else if notchVM.notchState == .peeking {
                 peekContent
                     .frame(height: max(0, notchVM.notchSize.height - notchVM.closedNotchSize.height - 12))
-                    .transition(.opacity)
             }
         }
     }
@@ -1029,7 +1027,7 @@ struct ClangNotchContentView: View {
                 NotchControlButton(systemName: "gearshape") { openSettings() }
                     .help(L("설정", "Settings", "设置"))
                 NotchControlButton(systemName: "power", tint: NotchPalette.ink.opacity(0.5)) { confirmQuit() }
-                    .help(L("ClangNotch 종료", "Quit ClangNotch", "退出 ClangNotch"))
+                    .help(L("白宫刘海 종료", "Quit 白宫刘海", "退出白宫刘海"))
             }
             .frame(height: openHeaderHeight)
         }
@@ -1111,7 +1109,6 @@ struct ClangNotchContentView: View {
         HStack(spacing: 4) {
             ForEach(visibleModes) { mode in
                 NotchNavigationButton(mode: mode, selected: activeMode == mode,
-                                      needsAttention: mode == .ai && attentionCount > 0,
                                       namespace: chipNamespace, matchID: matchID) {
                     withAnimation(modeSwitchAnimation) {
                         expandedMode = mode
@@ -1123,9 +1120,10 @@ struct ClangNotchContentView: View {
     }
 
     /// 等你: sessions with a permission, a question, a next step, or a reply that ended on 没收尾.
-    var attentionCount: Int {
-        (settings.showSourceClaudeCode ? claudeCodeManager.sessionsWaitingOnYou.count : 0)
-            + (settings.showSourceCodex ? codexManager.sessionsWaitingOnYou.count : 0)
+    var waitingOnYou: [SessionDetailTarget] {
+        (settings.showSourceClaudeCode ? claudeCodeManager.sessionsWaitingOnYou.map { SessionDetailTarget(agent: .claude, sessionId: $0.id) } : [])
+            + (settings.showSourceCodex ? codexManager.sessionsWaitingOnYou.map { SessionDetailTarget(agent: .codex, sessionId: $0.id) } : [])
+            + (settings.showSourceGemini ? geminiManager.sessionsWaitingOnYou.map { SessionDetailTarget(agent: .gemini, sessionId: $0.id) } : [])
     }
 
     /// Sessions stopped mid-turn, on a permission or a question (`SessionStanding.blocked`): what
@@ -1292,6 +1290,7 @@ struct ClangNotchContentView: View {
         // The resize moves the edges under a cursor that may sit near one; don't let that
         // read as leaving the notch.
         hoverExitNotBefore = Date().addingTimeInterval(0.55)
+        if let target { unseen.see([target.sessionId], "its page was opened in the notch") }
         withAnimation(modeSwitchAnimation) { sessionDetail = target }
         notchVM.resizeOpen(to: target == nil ? openPanelSize : sessionDetailNotchSize)
     }
@@ -1358,7 +1357,7 @@ struct ClangNotchContentView: View {
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(notchCloseDuration))
             let alert = NSAlert()
-            alert.messageText = L("ClangNotch를 종료할까요?", "Quit ClangNotch?", "退出 ClangNotch？")
+            alert.messageText = L("白宫刘海를 종료할까요?", "Quit 白宫刘海?", "退出白宫刘海？")
             alert.addButton(withTitle: L("종료", "Quit", "退出"))
             alert.addButton(withTitle: L("취소", "Cancel", "取消"))
             NSApp.activate(ignoringOtherApps: true)

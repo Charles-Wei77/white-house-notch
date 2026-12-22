@@ -20,6 +20,8 @@ final class NotchPanel: NSPanel {
         isMovable = false
         isReleasedWhenClosed = false
         appearance = NSAppearance(named: .darkAqua)
+        // Its hover texts too: another app is in front whenever the notch is used.
+        allowsToolTipsWhenApplicationIsInactive = true
         // Above the menu bar, so the notch can cover it.
         level = .mainMenu + 3
         // On every Space and fixed in place while Spaces slide. Not on full-screen Spaces:

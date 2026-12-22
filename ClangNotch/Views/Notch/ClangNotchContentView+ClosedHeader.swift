@@ -3,8 +3,9 @@ import AppKit
 
 /// The closed notch: the two wings beside the camera housing. Which agent each wing speaks
 /// for, what it shows (the agents' icons and their hats, the running tool's name and time, the
-/// working counts, Done, Answer, Needs OK, the keyboard lock, tethering, the low-battery badge
-/// and what plays), how wide each wing gets, and the hand-over from one tool name to the next.
+/// working counts, Done, Answer, Needs OK, the keyboard lock, tethering, the message box of what
+/// waits or finished unseen, the low-battery badge and what plays), how wide each wing gets, and
+/// the hand-over from one tool name to the next.
 extension ClangNotchContentView {
     /// Widest a wing's tool name may get. Both wings take the wider one's width, so a long name
     /// comes back twice: 124 made a bar across the menu bar with a long command running (user,
@@ -85,6 +86,26 @@ extension ClangNotchContentView {
             .min()
     }
 
+    // What the full wings say in words; the compact ones leave it to the message box.
+    private var isClaudeQuestionWait: Bool {
+        !settings.compactWings && settings.showSourceClaudeCode && !claudeCodeManager.pendingInputRequests.isEmpty
+    }
+
+    private var isCodexQuestionWait: Bool {
+        !settings.compactWings && settings.showSourceCodex && !codexManager.pendingInputRequests.isEmpty
+    }
+
+    private var hasPermissionNeeded: Bool {
+        !settings.compactWings && settings.showPermissionIndicator
+            && (!claudeCodeManager.sessionsNeedingPermission.isEmpty || !codexManager.pendingInputRequests.isEmpty)
+    }
+
+    /// A finished turn takes both wings for a moment, and a click on the notch goes to it, but
+    /// never over something that waits on the user (Locked, Answer, Needs OK).
+    var showsDone: Bool {
+        doneFlash != nil && !keyboardLockManager.isLocked && !isClaudeQuestionWait && !isCodexQuestionWait && !hasPermissionNeeded
+    }
+
     @ViewBuilder
     var closedHeader: some View {
         // Claude Code active tool (from JSONL parsing) - check all sessions
@@ -121,8 +142,11 @@ extension ClangNotchContentView {
                   Date().timeIntervalSince(endTime) < 5.0 else { return nil }
             return recent
         }()
-        let isClaudeQuestionWait = settings.showSourceClaudeCode && !claudeCodeManager.pendingInputRequests.isEmpty
-        let isCodexQuestionWait = settings.showSourceCodex && !codexManager.pendingInputRequests.isEmpty
+        // 紧凑侧翼 (설정 › 노치): one icon on the left, the working count (or a ✓, lock) on the
+        // right; no tool name, "Done" or elapsed time. Both agents at once: each wing its own icon
+        // with its count beside it. What waits on the user is the message box's alone, at the
+        // right edge; the full wings say it in words too.
+        let compact = settings.compactWings
         // Each wing has a place: the left one is Codex's, the right one Claude's while both
         // work. Antigravity takes whichever is free: the left beside Claude or alone, the
         // right beside Codex. With all three it is a small icon on Claude's wing.
@@ -138,8 +162,6 @@ extension ClangNotchContentView {
         let isTrailActive = geminiTrails || isClaudeActive
         let isSimultaneous = (claudeReal || geminiTrails) && (codexReal || (geminiLeads && geminiHasRealActivity))
 
-        let hasPermissionNeeded = settings.showPermissionIndicator
-            && (!claudeCodeManager.sessionsNeedingPermission.isEmpty || !codexManager.pendingInputRequests.isEmpty)
         // A system-wide keyboard block has to stay visible without opening anything.
         let isKeyboardLocked = keyboardLockManager.isLocked
 
@@ -176,10 +198,6 @@ extension ClangNotchContentView {
         let showsQuestionOnRight = showsClaudeQuestionOnRight || (isQuestionWait && !isSimultaneous)
         let showsQuestionWaitOnLeft = isQuestionWait && !isSimultaneous
 
-        // A finished turn takes both wings for a moment, but never over something that
-        // waits on the user (Locked, Answer, Needs OK).
-        let showsDone = doneFlash != nil && !isKeyboardLocked && !isQuestionWait && !hasPermissionNeeded
-
         // When fully idle (no tool/thinking), the closed notch shows nothing.
         let showLeftWing = showsDone
             || ((hasCurrentTool || isThinking) && (!isQuestionWait || isSimultaneous))
@@ -213,29 +231,30 @@ extension ClangNotchContentView {
         let showsLeadIcon = (hasCurrentTool || isThinking) && isLeadActive
         // Working sessions per agent, counted like the 요약 줄's "작업 중 N"; the wing icon
         // gets one zigzag copy behind it per extra session.
-        let trailWorkingCount = geminiTrails ? geminiManager.workingCount : claudeCodeManager.availableSessions
-            .filter { claudeCodeManager.sessionStates[$0.id]?.isActive == true }.count
-        let leadWorkingCount = geminiLeads ? geminiManager.workingCount : codexManager.availableSessions
-            .filter { codexManager.sessionStates[$0.id]?.isActive == true }.count
+        let trailWorkingCount = geminiTrails ? geminiManager.workingCount : claudeCodeManager.workingCount
+        let leadWorkingCount = geminiLeads ? geminiManager.workingCount : codexManager.workingCount
         // The closed wing's GPT icon glow keeps the original Codex blue.
         let leadColor = geminiLeads ? NotchPalette.antigravity : codexIndicatorColor
         let trailColor = glow(of: trailAgent).glow
         let leftIconWidth: CGFloat = showsLeadIcon ? ClosedAgentIconStack.width(for: leadWorkingCount)
             : showsTrailIcon ? ClosedAgentIconStack.width(for: trailWorkingCount)
             : 8
-        // 紧凑侧翼 (설정 › 노치): one icon on the left, the working count (or a ✓, ?, dot, lock)
-        // on the right; no tool name, "Done" or elapsed time. Both agents at once: each wing
-        // its own icon with its count beside it.
-        let compact = settings.compactWings
+        // 紧凑侧翼's numbers. None for an agent whose every turn stands still for the user; in
+        // the second after the last one ended (`hasAnySessionActivity`) it stays 1.
+        let trailNumber: Int? = trailWorkingCount > 0 ? trailWorkingCount
+            : trailAgent == .claude && claudeCodeManager.sessionStates.values.contains { $0.standing == .blocked } ? nil : 1
+        let leadNumber: Int? = leadWorkingCount > 0 ? leadWorkingCount
+            : leadAgent == .codex && !codexManager.pendingInputRequests.isEmpty ? nil : 1
         let compactIcon = ClosedAgentIconStack.iconSize
-        let countWidth: (Int) -> CGFloat = { Self.wingCountWidth($0) }
+        let numberWidth: (Int?) -> CGFloat = { $0.map(Self.wingCountWidth) ?? 0 }
+        let besideNumber: (Int?) -> CGFloat = { $0 == nil ? 0 : 6 + numberWidth($0) }
+        let answerWidth = measuredTextWidth(L("Answer", "Answer", "回答"), 9, .medium)
         let leftWingWidth: CGFloat = compact
-            ? (showsDone || showsCodexQuestionOnLeft || showsQuestionWaitOnLeft ? compactIcon
-               : !showLeftWing ? 0
-               : isSimultaneous && showsLeadIcon ? compactIcon + 6 + countWidth(leadWorkingCount)
+            ? (!showLeftWing ? 0
+               : !showsDone && isSimultaneous && showsLeadIcon ? compactIcon + besideNumber(leadNumber)
                : compactIcon)
             : showsDone ? 12 + 6 + measuredTextWidth(L("Done", "Done", "完成"), 10, .medium)
-            : showsCodexQuestionOnLeft ? 58
+            : showsCodexQuestionOnLeft ? answerWidth
             : showsQuestionWaitOnLeft ? 12 + 6 + labelCapsuleWidth
             : (showLeftWing ? leftIconWidth + 6 + labelCapsuleWidth : 0)
         let trailLabel = trailTool?.name ?? L("Thinking", "Thinking", "思考中")
@@ -244,8 +263,8 @@ extension ClangNotchContentView {
 
         // A locked keyboard owns the right wing — while input is blocked, nothing else
         // there is worth reading.
-        // "Answer" plus its dot is all the right wing carries while a question waits,
-        // so it claims only that much rather than a tool row's full 120.
+        // "Answer" is all the full right wing carries while a question waits, so it claims
+        // only that much rather than a tool row's full 120.
         // 경과 시간: the turn the wing speaks for is the shown session's, else the working
         // session's that started last.
         let trailTurnStart = geminiTrails ? geminiManager.wingState?.turnStartTime
@@ -258,17 +277,14 @@ extension ClangNotchContentView {
         // The spinner alone, or the time, a gap and the spinner.
         let runningWidth: (Date?) -> CGFloat = { $0 == nil ? 8 : ClosedElapsedLabel.width + 4 + 8 }
         let leadToolShown = leadTool != nil && (isLeadActive || codexActiveTool != nil)
+        let wingNumber = leadToolShown || isLeadActive ? leadNumber : trailNumber
         let besideWidth: CGFloat = geminiBeside ? Self.besideIconSize + 6 : 0
         let agentRightWingWidth: CGFloat = {
             if compact {
                 if isKeyboardLocked { return 14 }
                 if showsDone { return DoneCheckmarkView.size }
-                if showsTrailWing { return countWidth(trailWorkingCount) + 6 + compactIcon + besideWidth }
-                if showsQuestionOnRight || hasPermissionNeeded { return compactIcon }
-                if leadToolShown { return countWidth(leadWorkingCount) }
-                if trailTool != nil || isThinking {
-                    return countWidth(isLeadActive ? leadWorkingCount : trailWorkingCount)
-                }
+                if showsTrailWing { return compactIcon + besideNumber(trailNumber) + besideWidth }
+                if leadToolShown || trailTool != nil || isThinking { return numberWidth(wingNumber) }
                 return 0
             }
             if isKeyboardLocked {
@@ -279,7 +295,8 @@ extension ClangNotchContentView {
                 return min(Self.wingLabelCap, measuredTextWidth(trailLabel, 10, .medium) + 12) + 6
                     + ClosedAgentIconStack.width(for: trailWorkingCount) + besideWidth
             }
-            if showsQuestionOnRight || hasPermissionNeeded { return 58 }
+            if showsQuestionOnRight { return answerWidth }
+            if hasPermissionNeeded { return measuredTextWidth(L("Needs OK", "Needs OK", "待确认"), 9, .medium) }
             if let leadTool, isLeadActive || codexActiveTool != nil {
                 if leadTool.isRunning { return runningWidth(leadTurnStart) }
                 return measuredMonoTextWidth(leadTool.duration, 9)
@@ -312,16 +329,23 @@ extension ClangNotchContentView {
         let mediaMiniWidth: CGFloat = showsMediaMini
             ? MediaWaveform.Style.mini.width + (baseRightWingWidth > 0 || showsTetherIcon ? 6 : 0) : 0
 
+        // What the sessions have for the user stands at the right edge whatever the wings show.
+        let tally = closedTally
+        let signWidth: CGFloat = tally.isEmpty ? 0
+            : Self.signWidth(tally) + (baseRightWingWidth > 0 || showsTetherIcon || showsMediaMini || showsMediaWings ? 6 : 0)
+
         // A low priority battery rides at the outer edge of the right wing and stays there
         // whatever else the wing is showing, until it recovers or is switched off. With nothing
         // else on the wings it takes both: the device on the left, its battery on the right.
         let lowBattery = batteryManager.closedNotchLowBattery
         let showsBatteryWings = lowBattery != nil && !showLeftWing && agentRightWingWidth == 0
-            && tetherPlace == nil && !nowPlayingMonitor.isShowing
+            && tetherPlace == nil && !nowPlayingMonitor.isShowing && tally.isEmpty
         let batteryBadgeWidth: CGFloat = lowBattery == nil ? 0
             : ClosedLowBatteryBadge.width(showsIcon: !showsBatteryWings)
-                + (baseRightWingWidth > 0 || showsTetherIcon || showsMediaMini || showsMediaWings ? 6 : 0)
-        let rightWingWidth = baseRightWingWidth + mediaWingWidth + tetherIconWidth + mediaMiniWidth + batteryBadgeWidth
+                + (baseRightWingWidth > 0 || showsTetherIcon || showsMediaMini || showsMediaWings || !tally.isEmpty ? 6 : 0)
+        let hasOuterBadge = lowBattery != nil || !tally.isEmpty
+        let rightWingWidth = baseRightWingWidth + mediaWingWidth + tetherIconWidth + mediaMiniWidth
+            + signWidth + batteryBadgeWidth
 
         // Both wings have to claim the same width, otherwise this centred row slides
         // sideways by half the difference and the shorter side's content ends up under
@@ -337,7 +361,7 @@ extension ClangNotchContentView {
         // from the top and bottom, so 10 pt from the side, where the old 8 left it 16 pt in.
         let wingEdgePadding: CGFloat = 2
         let leftEdgePadding: CGFloat = showsMediaWings ? -2 : wingEdgePadding
-        let rightEdgePadding: CGFloat = showsMediaWings && lowBattery == nil ? -1 : wingEdgePadding
+        let rightEdgePadding: CGFloat = showsMediaWings && !hasOuterBadge ? -1 : wingEdgePadding
         let leftSlot: CGFloat = hasLeftWing ? leftContentWidth + leftEdgePadding : 0
         let rightSlot: CGFloat = rightWingWidth > 0 ? rightWingWidth + rightEdgePadding : 0
         let wingWidth = max(leftSlot, rightSlot)
@@ -384,19 +408,8 @@ extension ClangNotchContentView {
                                 .font(.system(size: 10, weight: .semibold))
                                 .lineLimit(1)
                                 .fixedSize()
-                        } else if showsCodexQuestionOnLeft && compact {
-                            Image(systemName: "bubble.left.and.bubble.right")
-                                .font(.system(size: 9))
-                                .foregroundColor(.blue)
-                                .frame(width: compactIcon)
                         } else if showsCodexQuestionOnLeft {
-                            HStack(spacing: 4) {
-                                Image(systemName: "bubble.left.and.bubble.right")
-                                    .font(.system(size: 8))
-                                Text(L("Answer", "Answer", "回答"))
-                                    .font(.system(size: 9, weight: .medium))
-                            }
-                            .foregroundColor(.blue)
+                            wingWord(L("Answer", "Answer", "回答"), .blue)
                         } else if showsQuestionWaitOnLeft {
                             let waitColor = isCodexQuestionWait ? codexIndicatorColor : claudeGlowColor
                             Group {
@@ -410,14 +423,12 @@ extension ClangNotchContentView {
                                 }
                             }
                             .frame(width: 12, height: 12)
-                            if !compact {
-                                ClosedToolTransitionLabel(
-                                    label: closedLabel,
-                                    foregroundOpacity: 0.7,
-                                    glowColor: waitColor,
-                                    isPaused: true
-                                )
-                            }
+                            ClosedToolTransitionLabel(
+                                label: closedLabel,
+                                foregroundOpacity: 0.7,
+                                glowColor: waitColor,
+                                isPaused: true
+                            )
                         } else if showsDone, let doneFlash {
                             switch doneFlash.source {
                             case .claude:
@@ -464,8 +475,8 @@ extension ClangNotchContentView {
 
                             if compact {
                                 // Two agents at once: the left one's count beside its icon here.
-                                if isSimultaneous && showsLeadIcon {
-                                    wingCount(leadWorkingCount, color: indicatorColor)
+                                if isSimultaneous, showsLeadIcon, let leadNumber {
+                                    wingCount(leadNumber, color: indicatorColor)
                                 }
                             } else if hasCurrentTool || isThinking {
                                 // Single Text so content changes crossfade instead of popping.
@@ -510,20 +521,11 @@ extension ClangNotchContentView {
                             } else if showsTrailWing {
                                 HStack(spacing: 6) {
                                     if geminiBeside { besideIcon }
-                                    wingCount(trailWorkingCount, color: trailColor)
+                                    if let trailNumber { wingCount(trailNumber, color: trailColor) }
                                     trailWingIcons(trailAgent, count: 1, spreadsLeading: false, glowColor: trailColor)
                                 }
-                            } else if showsQuestionOnRight {
-                                Image(systemName: "bubble.left.and.bubble.right")
-                                    .font(.system(size: 9))
-                                    .foregroundColor(showsClaudeQuestionOnRight || !isCodexQuestionWait ? .orange : .blue)
-                            } else if hasPermissionNeeded {
-                                NeedsOKDot()
-                            } else if leadToolShown {
-                                wingCount(leadWorkingCount, color: leadColor)
-                            } else {
-                                wingCount(isLeadActive ? leadWorkingCount : trailWorkingCount,
-                                          color: isLeadActive ? leadColor : trailColor)
+                            } else if let wingNumber {
+                                wingCount(wingNumber, color: leadToolShown || isLeadActive ? leadColor : trailColor)
                             }
                         } else if isKeyboardLocked {
                             HStack(spacing: 4) {
@@ -539,13 +541,8 @@ extension ClangNotchContentView {
                             DoneCheckmarkView(color: doneBlue)
                                 .id(doneFlash.id)
                         } else if showsQuestionOnRight {
-                            HStack(spacing: 4) {
-                                Image(systemName: "bubble.left.and.bubble.right")
-                                    .font(.system(size: 8))
-                                Text(L("Answer", "Answer", "回答"))
-                                    .font(.system(size: 9, weight: .medium))
-                            }
-                            .foregroundColor(showsClaudeQuestionOnRight || !isCodexQuestionWait ? .orange : .blue)
+                            wingWord(L("Answer", "Answer", "回答"),
+                                     showsClaudeQuestionOnRight || !isCodexQuestionWait ? .orange : .blue)
                         } else if showsTrailWing {
                             // Mirror of the left wing: label, then the dot at the outer edge.
                             HStack(spacing: 6) {
@@ -557,6 +554,8 @@ extension ClangNotchContentView {
                                 )
                                 trailWingIcons(trailAgent, count: trailWorkingCount, spreadsLeading: false, glowColor: trailColor)
                             }
+                        } else if hasPermissionNeeded {
+                            wingWord(L("Needs OK", "Needs OK", "待确认"), .orange)
                         } else if let leadTool, isLeadActive || codexActiveTool != nil {
                             // Left place's tool info
                             HStack(spacing: 4) {
@@ -573,7 +572,7 @@ extension ClangNotchContentView {
                                         .fixedSize(horizontal: true, vertical: false)
                                 }
                             }
-                        } else if let trailTool, !hasPermissionNeeded {
+                        } else if let trailTool {
                             // Right place's tool info
                             HStack(spacing: 4) {
                                 if trailTool.isRunning {
@@ -596,13 +595,6 @@ extension ClangNotchContentView {
                                     .scaleEffect(0.3)
                                     .frame(width: 8, height: 8)
                             }
-                        } else if hasPermissionNeeded {
-                            HStack(spacing: 4) {
-                                NeedsOKDot()
-                                Text(L("Needs OK", "Needs OK", "待确认"))
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundColor(.orange)
-                            }
                         } else if showsTetherWings {
                             Text(tetherRightLabel)
                                 .font(.system(size: 10, weight: .medium))
@@ -612,7 +604,7 @@ extension ClangNotchContentView {
                         }
                     }
                     .frame(width: baseRightWingWidth, alignment: .trailing)
-                    .padding(.trailing, lowBattery == nil && !showsTetherIcon && !showsMediaMini ? wingEdgePadding : 6)
+                    .padding(.trailing, !hasOuterBadge && !showsTetherIcon && !showsMediaMini ? wingEdgePadding : 6)
                 }
                 if showsMediaWings {
                     MediaWaveform(style: .wing, playing: nowPlayingMonitor.nowPlaying?.isPlaying ?? false,
@@ -620,7 +612,7 @@ extension ClangNotchContentView {
                         .frame(width: mediaWingWidth, height: MediaWaveform.Style.wing.height)
                         .opacity(rightWingLayerOpacity)
                         .animation(WingFade.animation, value: rightWingLayerOpacity)
-                        .padding(.trailing, lowBattery == nil ? rightEdgePadding : 6)
+                        .padding(.trailing, hasOuterBadge ? 6 : rightEdgePadding)
                         .transition(.opacity)
                 }
                 if showsTetherIcon {
@@ -628,7 +620,7 @@ extension ClangNotchContentView {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(errorBrightColor)
                         .frame(width: 14)
-                        .padding(.trailing, lowBattery == nil && !showsMediaMini ? wingEdgePadding : 6)
+                        .padding(.trailing, !hasOuterBadge && !showsMediaMini ? wingEdgePadding : 6)
                 }
                 if showsMediaMini {
                     MediaWaveform(style: .mini, playing: nowPlayingMonitor.nowPlaying?.isPlaying ?? false,
@@ -636,8 +628,17 @@ extension ClangNotchContentView {
                         .frame(width: MediaWaveform.Style.mini.width, height: MediaWaveform.Style.mini.height)
                         .opacity(rightWingLayerOpacity)
                         .animation(WingFade.animation, value: rightWingLayerOpacity)
-                        .padding(.trailing, lowBattery == nil ? wingEdgePadding : 6)
+                        .padding(.trailing, hasOuterBadge ? 6 : wingEdgePadding)
                         .transition(.opacity.combined(with: .scale(scale: 0.5, anchor: .trailing)))
+                }
+                if !tally.isEmpty {
+                    HStack(spacing: 3) {
+                        AttentionSign(tally: tally, place: .closedNotch)
+                        if tally.count > 1 { wingCount(tally.count, color: tally.tint) }
+                    }
+                    .frame(width: Self.signWidth(tally), alignment: .trailing)
+                    .padding(.trailing, lowBattery == nil ? wingEdgePadding : 6)
+                    .transition(.opacity)
                 }
                 if let lowBattery {
                     ClosedLowBatteryBadge(device: lowBattery, showsIcon: !showsBatteryWings)
@@ -675,6 +676,7 @@ extension ClangNotchContentView {
             .animation(.easeOut(duration: 0.28), value: showsMediaMini)
             .animation(.easeOut(duration: 0.28), value: showsMediaWings)
             .animation(.easeOut(duration: 0.28), value: showsBatteryWings)
+            .animation(.easeOut(duration: 0.28), value: tally)
         }
     }
 
@@ -693,6 +695,20 @@ extension ClangNotchContentView {
         ceil(("\(max(count, 1))" as NSString).size(withAttributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
         ]).width) + 1
+    }
+
+    /// The message box, and how many from two on.
+    private static func signWidth(_ tally: AttentionTally) -> CGFloat {
+        AttentionSign.Place.closedNotch.width + (tally.count > 1 ? 3 + wingCountWidth(tally.count) : 0)
+    }
+
+    /// Answer and Needs OK in the full wings.
+    private func wingWord(_ word: String, _ color: Color) -> some View {
+        Text(word)
+            .font(.system(size: 9, weight: .medium))
+            .foregroundColor(color)
+            .lineLimit(1)
+            .fixedSize()
     }
 
     /// Let each wipe finish. Events arriving during it are coalesced to the newest

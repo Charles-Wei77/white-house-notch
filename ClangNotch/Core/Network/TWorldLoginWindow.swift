@@ -25,7 +25,7 @@ final class TWorldLoginWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavig
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760),
                           styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         super.init()
-        window.title = "ClangNotch · T world 로그인"
+        window.title = "白宫刘海 · T world 로그인"
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()

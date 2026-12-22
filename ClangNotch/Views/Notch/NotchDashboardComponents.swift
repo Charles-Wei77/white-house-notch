@@ -21,6 +21,63 @@ enum NotchPalette {
     }
 }
 
+/// What the sessions have for the user: how many wait on them, and how many finished while they
+/// looked elsewhere (`UnseenFinishes`).
+struct AttentionTally: Equatable {
+    var waiting = 0
+    var finished = 0
+
+    var isEmpty: Bool { waiting + finished == 0 }
+    /// The number beside the message box: those that wait, else those that finished.
+    var count: Int { waiting > 0 ? waiting : finished }
+    var tint: Color { waiting > 0 ? .red : AttentionSign.quiet }
+}
+
+/// That, as one message box everywhere: at the right edge of the closed notch, in the 요약 줄, before
+/// a session's name and on the 완료 드롭다운. Red while something waits; a green dot at its corner for
+/// what finished (the user, 2026-12-21: 收尾的不弹出, a green dot in the notch instead). The dot never
+/// stands by itself: next to the camera it reads as the camera's own light.
+struct AttentionSign: View {
+    static let quiet = NotchPalette.ink.opacity(0.62)
+
+    /// The type size it is drawn at, by place, and the width that comes to.
+    enum Place: CGFloat {
+        case row = 9.5, closedNotch = 10.5, overview = 13, card = 20
+        var width: CGFloat {
+            switch self {
+            case .row: 16
+            case .closedNotch: 18
+            case .overview: 23
+            case .card: 35
+            }
+        }
+    }
+
+    let tally: AttentionTally
+    var place = Place.row
+
+    var body: some View {
+        let dot = place.rawValue * 0.52
+        let corner = CGSize(width: dot * 0.18, height: -dot * 0.3)
+        Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
+            .font(.system(size: place.rawValue, weight: .semibold))
+            .foregroundColor(tally.tint)
+            .overlay(alignment: .topTrailing) {
+                if tally.finished > 0 {
+                    // A gap between the box's outline and the dot, whatever is behind them.
+                    Circle().inset(by: -1).frame(width: dot, height: dot).offset(corner).blendMode(.destinationOut)
+                }
+            }
+            .compositingGroup()
+            .overlay(alignment: .topTrailing) {
+                if tally.finished > 0 {
+                    Circle().fill(.green).frame(width: dot, height: dot).offset(corner)
+                }
+            }
+            .frame(width: place.width)
+    }
+}
+
 extension View {
     /// The open notch's one card style, the way most notch apps draw it: a dim white
     /// fill and a hairline, no hue. `rail` adds a 3pt bar on the left edge — the only
@@ -118,7 +175,6 @@ struct NotchNavigationButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let mode: NotchMode
     let selected: Bool
-    let needsAttention: Bool
     /// Shared by all chips so the selected capsule slides from tab to tab.
     let namespace: Namespace.ID
     var matchID = "selectedChip"
@@ -138,9 +194,6 @@ struct NotchNavigationButton: View {
                         .lineLimit(1)
                         .fixedSize()
                         .transition(.opacity.combined(with: .move(edge: .leading)))
-                }
-                if needsAttention {
-                    Circle().fill(.red).frame(width: 5, height: 5)
                 }
             }
             .foregroundStyle(selected ? NotchPalette.ink : NotchPalette.ink.opacity(hovering ? 0.85 : 0.5))

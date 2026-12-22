@@ -6,6 +6,18 @@ import SwiftUI
 extension ClangNotchContentView {
     @ViewBuilder
     var aiExpandedContent: some View {
+        ScrollViewReader { proxy in
+            agentsTab
+                .task(id: pointedOut) {
+                    guard pointedOut != nil else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(Self.sessionsCardID, anchor: .top) }
+                }
+        }
+    }
+
+    private static let sessionsCardID = "sessions"
+
+    private var agentsTab: some View {
         ScrollView(.vertical) {
             VStack(spacing: 12) {
                 if settings.showSourceCodex, let request = codexManager.pendingInputRequests.first {
@@ -16,7 +28,7 @@ extension ClangNotchContentView {
                                             openTitle: sessionId.map { openTitle(.codex, $0) },
                                             onOpen: sessionId.map { id in {
                                                 if acknowledgesOnly(.codex, id) {
-                                                    codexManager.dismissInputRequest(id: request.id)
+                                                    acknowledgeCodex(request.id, sessionId: id)
                                                 } else {
                                                     focusSession(.codex, id)
                                                     notchVM.close()
@@ -82,7 +94,7 @@ extension ClangNotchContentView {
                                             } })
                             .id(request.id)
                         if request.isWrapUp, let reply = nextStepReply(for: request, sessionId: sessionId) {
-                            NextStepReplyField(onSend: reply)
+                            NextStepReplyField(requestId: request.id, onSend: reply)
                                 .id(request.id)
                         }
                     }
@@ -115,8 +127,10 @@ extension ClangNotchContentView {
                 }
 
                 // The outer AI scroll view owns scrolling, so the session list renders all rows.
-                SessionsCard(manager: claudeCodeManager, codexManager: codexManager,
+                SessionsCard(manager: claudeCodeManager, codexManager: codexManager, pointedOut: pointedOut,
+                             onOpen: { session in open(session) { showSessionDetail(session) } },
                              onSelect: { showSessionDetail($0) })
+                    .id(Self.sessionsCardID)
 
             }
             .padding(.horizontal, 1)

@@ -19,7 +19,7 @@ enum SessionFolder: Equatable {
         }
         while path.count > 1, path.hasSuffix("/") { path.removeLast() }
         if let worktrees = path.range(of: "/.claude/worktrees/") {
-            let project = URL(fileURLWithPath: String(path[..<worktrees.lowerBound])).lastPathComponent
+            let project = (String(path[..<worktrees.lowerBound]) as NSString).lastPathComponent
             self = project.isEmpty ? .none : .copy(of: project)
             return
         }
@@ -32,7 +32,7 @@ enum SessionFolder: Equatable {
         let scratch = [home + "/Library/Application Support/Claude/scratch-workspaces/",
                        home + "/.claude/scheduled-tasks/", home + "/Documents/Codex/",
                        home + "/.local/state/codex-dispatch/", "/tmp/", "/var/folders/"]
-        let name = URL(fileURLWithPath: path).lastPathComponent
+        let name = (path as NSString).lastPathComponent
         if path.isEmpty || path == "/" || path == "/tmp" || path == home || name.isEmpty
             || scratch.contains(where: path.hasPrefix) {
             self = .none
@@ -160,15 +160,8 @@ enum StartingSession {
         var end = start
         while end < line.count, line[end] != UInt8(ascii: "\"") { end += 1 }
         guard let text = String(bytes: line[start..<end], encoding: .utf8) else { return nil }
-        return fractional.date(from: text) ?? plain.date(from: text)
+        return JSONLDate.parse(text)
     }
-
-    private static let fractional: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-    private static let plain = ISO8601DateFormatter()
 
     /// What the row calls the starter: its name, else the first line it was asked, else its folder.
     static func name(of transcript: URL) -> String? {

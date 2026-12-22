@@ -219,7 +219,7 @@ public final class AppSettings: ObservableObject {
     @AppStorage("notchSoundsVolume") public var notchSoundsVolume: Double = 0.7
     /// Newline-separated session IDs muted from the 세션 줄's context menu.
     @AppStorage("mutedSoundSessionIDs") public var mutedSoundSessionIDs: String = ""
-    /// Minutes a quiet session stays in the Sessions 카드 (`SessionRetention`, 1–240).
+    /// Hours a quiet session stays in the Sessions 카드 (`SessionRetention`, 1–72).
     @AppStorage(SessionRetention.hoursKey) public var sessionKeepHours: Int = SessionRetention.defaultHours
     /// Newline-separated session IDs pinned from the 세션 줄's context menu: they stay listed
     /// whatever the time.

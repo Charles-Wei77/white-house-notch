@@ -11,7 +11,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import keeper
 
-FINE = {"marked": True, "alive": True, "installing": False, "port": True, "hooks": True,
+FINE = {"marked": True, "login": False, "alive": True, "installing": False, "port": True, "hooks": True,
         "executor_expected": True, "executor": True}
 
 
@@ -24,13 +24,25 @@ class Decisions(unittest.TestCase):
         self.assertEqual(keeper.decide(FINE, {}, 0)[:2], (False, []))
 
     def test_quit_in_order_is_left_alone(self):
-        # ⏻ and a logout take the mark away: not running and not marked is the user's own doing.
+        # ⏻ takes the mark away: not running and not marked is the user's own doing.
         self.assertEqual(keeper.decide(seen(marked=False, alive=False, port=False), {}, 0)[:2], (False, []))
 
     def test_gone_without_quitting_is_reopened_and_told(self):
         relaunch, tell, _ = keeper.decide(seen(alive=False, port=False), {}, 0)
         self.assertTrue(relaunch)
         self.assertEqual(tell, ["gone"])
+
+    def test_not_open_after_a_login_is_opened(self):
+        # 2026-12-20: the login item led to a deleted test build, and no notch came for a day.
+        # macOS has its time first, counted from the login however old the mark is.
+        memory, opened = {}, []
+        for look in range(keeper.LOGIN_LOOKS):
+            relaunch, tell, memory = keeper.decide(seen(login=True, alive=False, port=False), memory, look * 60)
+            opened.append((relaunch, tell))
+        self.assertEqual(opened, [(False, [])] * (keeper.LOGIN_LOOKS - 1) + [(True, ["login"])])
+        self.assertEqual(keeper.decide(seen(login=True), {}, 0)[:2], (False, []))
+        # One that macOS did open starts the count again.
+        self.assertEqual(keeper.decide(FINE, memory, 0)[2]["login"], 0)
 
     def test_install_under_way_is_left_alone(self):
         self.assertEqual(keeper.decide(seen(alive=False, port=False, installing=True), {}, 0)[:2], (False, []))
@@ -85,6 +97,29 @@ class OneLook(unittest.TestCase):
             self.assertTrue(any(cmd[0] == "/usr/bin/osascript" for cmd in calls))
             self.assertIn(keeper.MESSAGES["gone"], (Path(folder) / "keeper.log").read_text(encoding="utf-8"))
             self.assertEqual(len(keeper.json.loads((state / "keeper.json").read_text())["relaunched"]), 1)
+
+    def test_the_mark_says_whether_it_was_left_for_a_login(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            self.assertEqual(keeper.mark(state), (False, False))
+            (state / "running").write_text("4242")
+            self.assertEqual(keeper.mark(state), (True, False))
+            (state / "running").write_text("login")
+            self.assertEqual(keeper.mark(state), (True, True))
+
+    def test_opened_after_a_login_is_logged_without_a_notification(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            (state / "keeper.json").write_text(keeper.json.dumps({"login": keeper.LOGIN_LOOKS - 1}))
+            calls = []
+            with patch.object(keeper, "look", return_value=seen(login=True, alive=False, port=False)), \
+                 patch.object(keeper, "LOG", state / "keeper.log"), \
+                 patch.object(keeper, "notify") as notify, \
+                 patch.object(keeper.subprocess, "run", side_effect=lambda cmd, **_: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0)):
+                keeper.run(state, state / "installed.app")
+            self.assertEqual(calls, [["/usr/bin/open", str(state / "installed.app")]])
+            notify.assert_not_called()
+            self.assertIn(keeper.MESSAGES["login"], (state / "keeper.log").read_text(encoding="utf-8"))
 
     def test_status_line_and_notifications_are_not_decision_hooks(self):
         with tempfile.TemporaryDirectory() as folder:

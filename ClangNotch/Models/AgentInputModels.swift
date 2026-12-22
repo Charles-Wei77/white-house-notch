@@ -37,8 +37,6 @@ struct AgentInputQuestion: Equatable {
     var multiSelect = false
 }
 
-
-/// A turn that just finished normally; the 완료 드롭다운 shows it and the Done wing opens its session.
 /// 等你 / 在办 / 已收尾: how a session stands, read in one place. The notch's count, the list's
 /// order and wording, the reminder, the scan's pace, what holds an update back and the brief's
 /// 待签 all go by it, so none of them can read the same session differently.
@@ -61,9 +59,9 @@ enum SessionStanding: Equatable {
     /// `~/.claude/CLAUDE.md`): 收尾了 when it is all done and checked, 没收尾：… with what is left
     /// and who it waits for when it isn't.
     enum Ending: Equatable {
-        /// 收尾了.
+        /// 收尾了, also when it goes on to ask about something further: 收尾的不弹出 (the user, 2026-12-21).
         case finished
-        /// 没收尾：…, or a last line that is a question: the turn is over but the matter isn't.
+        /// 没收尾：…, or a last line that asks something: the turn is over but the matter isn't.
         case open(String)
         /// Neither: an answer, an explanation.
         case plain
@@ -81,11 +79,20 @@ enum SessionStanding: Equatable {
         let text = withoutTrailingCitations(reply)
         let start = text.lastIndex(where: \.isNewline).map { text.index(after: $0) } ?? text.startIndex
         let line = text[start...].trimmingCharacters(in: CharacterSet(charactersIn: "#*>-`_ \t"))
-        if line.hasPrefix("没收尾") { return .open(line) }
-        if line.hasSuffix("？") || line.hasSuffix("?") { return .open(line) }
         if line.hasPrefix("收尾了") { return .finished }
-        return .plain
+        return line.hasPrefix("没收尾") || asks(line) ? .open(line) : .plain
     }
+
+    /// Whether a closing line asks the user something, anywhere in it: four closing questions in
+    /// ten go on with how to answer (「要上线吗？回「上线」或「先不上线」。」; 450 of 1093 in three
+    /// weeks, 2026-12-21). A question that is only quoted, a link's title or address isn't one.
+    private static func asks(_ line: String) -> Bool {
+        guard line.contains("？") || line.contains("?") else { return false }
+        return line.replacing(quotationOrLink, with: "").contains(questionMark)
+    }
+
+    private static let quotationOrLink = #/\[[^\]]*\]\([^)]*\)|「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"/#
+    private static let questionMark = #/？|\?(?![A-Za-z0-9=&%/_-])/#
 
     /// A reply's first line that has words in it, with Markdown markers stripped and a link
     /// down to its words.
@@ -101,15 +108,47 @@ enum SessionStanding: Equatable {
     }
 }
 
+/// How a session's last turn ended. Its state has none while a turn runs, nor after one the user
+/// stopped. Read from the transcript, so it is there after a relaunch too (`UnseenFinishes`).
+struct TurnEnd: Codable, Equatable, Sendable {
+    /// Its last line's own time.
+    let at: Date
+    /// An error stopped it.
+    var failed = false
+    /// Codex's id for the turn, which its own read marks go by.
+    var turn: String?
+
+    /// The Claude message that ends its turn: the reply, out in full. Claude Code's own "No
+    /// response requested." ends none: nothing was answered.
+    static func claude(_ message: [String: Any], at date: Date) -> TurnEnd? {
+        guard let stop = message["stop_reason"] as? String, ["end_turn", "max_tokens"].contains(stop),
+              message["model"] as? String != "<synthetic>",
+              (message["content"] as? [[String: Any]])?.contains(where: { $0["type"] as? String == "text" }) == true
+        else { return nil }
+        return TurnEnd(at: date)
+    }
+
+    /// A Codex turn's last event; none for one the user stopped (`turn_aborted`).
+    static func codex(_ event: [String: Any], at date: Date) -> TurnEnd? {
+        guard event["type"] as? String == "task_complete" else { return nil }
+        return TurnEnd(at: date, failed: event["error"].map { !($0 is NSNull) } ?? false, turn: event["turn_id"] as? String)
+    }
+}
+
+/// A turn that just finished normally: the 완료 드롭다운 shows it when it leaves something to the
+/// user, else the wing's tick, whose click opens its session.
 struct CompletedTurn: Equatable {
     let id = UUID()
     let sessionId: String
-    /// The final answer text as written; `headline` is what the dropdown shows.
+    /// The final answer text as written.
     let answer: String
     let elapsed: TimeInterval?
 
-    /// First line of the answer that has words in it, with Markdown markers stripped.
-    var headline: String? { SessionStanding.headline(of: answer) }
+    /// What the dropdown says: the answer's 没收尾：…, or the question it closes on.
+    var leftOpen: String? {
+        guard case .open(let line) = SessionStanding.ending(of: answer) else { return nil }
+        return SessionStanding.headline(of: line)
+    }
 }
 
 /// What an editing tool changed, for the 세션 화면's diff: the removed and added lines,

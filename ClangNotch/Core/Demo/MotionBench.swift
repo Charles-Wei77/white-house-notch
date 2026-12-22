@@ -74,6 +74,13 @@ enum MotionBench {
             if parts.contains("notch") {
                 await measure("closed-idle-after", seconds: 6) {}
             }
+            // A card let down onto the closed notch and folded away: what the notch does most.
+            if parts.contains("card") {
+                for _ in 0..<8 {
+                    await measure("card-down", seconds: 1.5) { showCard(true) }
+                    await measure("card-fold", seconds: 1.2) { showCard(false) }
+                }
+            }
             // The brief: opened, scrolled down and back a wheel step a frame, as a trackpad flick
             // would, then closed (its window is kept and its page goes back to how it starts).
             if parts.contains("brief") {
@@ -147,7 +154,7 @@ enum MotionBench {
     }
 
     /// `--bench-parts notch,brief,expand`: which of them to run; those three by default.
-    /// `idle` and `tab` (the tabs without the twenty openings before them) are asked for by name.
+    /// `idle`, `card` and `tab` (the tabs without the twenty openings before them) are asked for by name.
     private static var parts: Set<String> {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: "--bench-parts"), i + 1 < args.count else { return ["notch", "brief", "expand"] }
@@ -157,6 +164,17 @@ enum MotionBench {
     private static func notch(open: Bool) {
         NotificationCenter.default.post(name: .motionBenchNotch, object: nil, userInfo: ["open": open])
     }
+
+    private static func showCard(_ shown: Bool) {
+        NotificationCenter.default.post(name: .motionBenchNotch, object: nil, userInfo: ["card": shown])
+    }
+
+    /// The kind of card that comes down most, a finished turn's next step, at its usual length.
+    static let card = ClaudeInputRequest.wrapUp(id: "motion-bench", input: [
+        "recap": "登录页的错位修好了，桌面和手机两种宽度都看过。改动还没提交，深色主题没有检查。",
+        "ask": "现在提交并推送吗？",
+        "actions": [["label": "提交并推送"], ["label": "先看深色主题"]],
+    ])
 
     private static func briefScrollOffset() -> Double {
         guard let content = NSApp.windows.first(where: { $0.title.hasPrefix("白宫") && $0.isVisible })?.contentView

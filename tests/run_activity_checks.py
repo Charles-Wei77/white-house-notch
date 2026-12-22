@@ -14,10 +14,9 @@ def method(source, name):
     end = source.index('\n    }', start) + len('\n    }')
     return source[start:end].replace('private func', 'func', 1)
 
-def formatter(source, name):
-    start = source.index('    private static let ' + name + ':')
-    end = source.index('\n    }()', start) + len('\n    }()')
-    return source[start:end].replace('private static let', 'static let', 1)
+def computed(source, name):
+    start = source.index('    var ' + name + ':')
+    return source[start:source.index('\n    }', start) + len('\n    }')]
 
 claude = (root/'ClangNotch/Core/ClaudeCode/ClaudeCodeManager.swift').read_text()
 codex = (root/'ClangNotch/Core/Codex/CodexManager.swift').read_text()
@@ -48,11 +47,6 @@ final class BillWithdrawals {
     var hidden: Set<String> = []
     func hidesRequest(_ id: String) -> Bool { hidden.contains(id) }
 }
-final class PermissionRequestCenter {
-    static let shared = PermissionRequestCenter()
-    var live: String?
-    func hasClaudeApproval(sessionId: String) -> Bool { live == sessionId }
-}
 final class ClaudeFixture {
 ''' + common + '''
     var state = ClaudeCodeState()
@@ -78,20 +72,32 @@ final class ClaudeFixture {
     let questionWaitStaleAfter: TimeInterval = 300
     let staleLineAfter: TimeInterval = 120
     let turnSafetyTimeout: TimeInterval = 300
+    let idleStatusGrace: TimeInterval = 10
+    let endedSessionGrace: TimeInterval = 30
+    struct LiveSessionRecord { let isIdle: Bool; let statusChangedAt: Date? }
     func holdsWrapUpForStopHook(_ sessionId: String) -> Bool { false }
     func updateSessionsNeedingPermission() {}
+    var sessionsNeedingPermission: [ClaudeSession] = []
+    var lastActivityTime = Date.distantPast
+    let activityGracePeriod: TimeInterval = 1
+    var dismissedPermissions: [String: Date] = [:]
+    var looks = 0
+    func scan(within delay: TimeInterval) { looks += 1 }
     func scanForSessions() { availableSessions = Array(remoteSessions.values) }
+    func listFolder(of transcript: String) {}
 '''
-swift += formatter(claude, 'lineTimestampFormatters') + '\n'
+start = claude.index('    nonisolated private static let interruptionMark')
+swift += claude[start:claude.index('\n', start)].replace('nonisolated private static', 'static', 1) + '\n'
 start = claude.index('    private static let attentionNotificationTypes:')
 end = claude.index('\n    ]', start) + len('\n    ]')
 swift += claude[start:end].replace('private static let', 'static let', 1) + '\n'
 start = claude.index('    nonisolated private static func sessionTitle(')
 swift += claude[start:claude.index('\n    }', start) + len('\n    }')].replace('nonisolated private static', 'static', 1) + '\n'
-start = claude.index('    private static func newestLineTimestamp(')
-swift += claude[start:claude.index('\n    }', start) + len('\n    }')].replace('private static', 'static', 1) + '\n'
-for name in ['captureConversation','displayableUserPrompt','appendConversationMessage','parseMessageForSession','parseJSONLLineForSession','syncStateIfSelected','clearPermissionCheckForSession','handleLocalQuestionHook','handleNotificationHook','handleRemoteHook','loadRecentHistoryForSession','readNewSessionDataForSession','markAllSessionsIdle','dismissInputRequest','setInputRequest','marked','dismissPermission','applyTodoTool','endContinuedSession']:
+start = claude.index('    nonisolated private static func newestLineTimestamp(')
+swift += claude[start:claude.index('\n    }', start) + len('\n    }')].replace('nonisolated private static', 'static', 1) + '\n'
+for name in ['captureConversation','displayableUserPrompt','appendConversationMessage','parseMessageForSession','parseJSONLLineForSession','syncStateIfSelected','handleLocalQuestionHook','handleNotificationHook','handleRemoteHook','loadRecentHistoryForSession','readNewSessionDataForSession','markAllSessionsIdle','dismissInputRequest','setInputRequest','marked','dismissPermission','applyTodoTool','endContinuedSession','settleErrors']:
     swift += method(claude, name) + '\n'
+swift += computed(claude, 'workingCount') + '\n' + computed(claude, 'hasAnySessionActivity') + '\n'
 swift += '}\nfinal class CodexFixture {\n' + common + '''
     var state = CodexState()
     var sessionStates = ["s": CodexState()]
@@ -120,13 +126,11 @@ swift += '}\nfinal class CodexFixture {\n' + common + '''
     }
     func stopWatchingSession(id: String) { sessionWatchers.removeValue(forKey: id); sessionStates.removeValue(forKey: id) }
     let staleLineAfter: TimeInterval = 120
-    static let plainISO8601Formatter = ISO8601DateFormatter()
     func markUsageLimitExceeded(at: Date) {}
 
     func mergeRateLimits(_ limits: CodexRateLimits, at time: Date) { rateLimits = limits; quotaTime = time }
     func isRemote(_ sessionId: String) -> Bool { false }
 '''
-swift += formatter(codex, 'iso8601Formatter') + '\n'
 for name in ['loadLatestRateLimits','parseRateLimits','parseRateLimitWindow','scanForSessions','parseSessionFromFile','readFirstJSONLRecord','parseResponseItem','parseInputRequest','parseEventMsg','parseJSONLLine','loadRecentHistoryForSession','readNewSessionData','markAllSessionsIdle','setInputRequest']:
     swift += method(codex, name) + '\n'
 if '    private func latestCodexActivityDate(' in codex:
@@ -179,8 +183,13 @@ swift += '''
         try Data(bookkept.joined(separator: "\\n").utf8).write(to: quotaFile)
         let milliseconds = ISO8601DateFormatter()
         milliseconds.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        precondition(ClaudeFixture.newestLineTimestamp(in: quotaFile) == milliseconds.date(from: "2026-11-04T03:20:41.103Z"),
+        let written = milliseconds.date(from: "2026-11-04T03:20:41.103Z")!
+        precondition(abs(ClaudeFixture.newestLineTimestamp(in: quotaFile)!.timeIntervalSince(written)) < 0.001,
                      "Bookkeeping appended to an old conversation is not activity")
+        for text in ["2026-12-13T10:10:10+08:00", "2026-12-13T10:10:10Z"] {
+            precondition(JSONLDate.parse(text) == ISO8601DateFormatter().date(from: text), "Whole seconds, any offset: \\(text)")
+        }
+        precondition(JSONLDate.parse("2026-12-13") == nil && JSONLDate.parse("") == nil, "Not a line's date")
         let replay = ClaudeFixture()
         replay.isLoadingHistoryBySession["s"] = true
         for line in compacted { replay.parseJSONLLineForSession(line, sessionId: "s") }
@@ -237,6 +246,33 @@ swift += '''
         precondition(plain.state.standing == .done && !plain.state.isSettled, "A plain answer is at rest, but nothing says it is done: 关闭所有已收尾的 leaves it")
         plain.state.recentMessages = [ClaudeMessage(role: .assistant, text: "有两种做法。\\n要我用第一种吗？")]
         precondition(plain.state.standing == .asked, "A closing question waits on the user")
+        for asking in ["要上线吗？回「上线」或「先不上线」。", "预览还是旧版在跑。现在重启吗（重启 / 先不用）？不重启就看不到新按钮。",
+                       "Should I commit this? Reply \\"commit\\" or \\"not yet\\".", "要现在改吗?回“现在改”就行。"] {
+            plain.state.recentMessages = [ClaudeMessage(role: .assistant, text: "都核对过了。\\n" + asking)]
+            precondition(plain.state.standing == .asked && plain.state.ending == .open(asking), "...also one that goes on with how to answer: \\(asking)")
+        }
+        plain.state.recentMessages = [ClaudeMessage(role: .assistant, text: "都改好了。\\n收尾了：已推送。要不要顺手清掉旧版？")]
+        precondition(plain.state.standing == .done && plain.state.isSettled, "收尾了 is done, whatever it asks after: 收尾的不弹出")
+        for said in ["用户可能会问：“这个按钮怎么用？”说明里写一句：点一下就行。", "地址是 https://example.com/?fps 和 https://a.com/s?q=1&b=2。",
+                     "来源：[早睡不如早起？](https://a.com/b.html)"] {
+            plain.state.recentMessages = [ClaudeMessage(role: .assistant, text: said)]
+            precondition(plain.state.standing == .done, "A question only quoted, a link's title or an address asks nothing: \\(said)")
+        }
+        // At work or not, for the closed notch. Until 2026-12-21 a 没收尾 kept its glow going round.
+        let listed = ClaudeSession(pid: 1, workspaceFolders: ["/x#1"], ideName: "Terminal")
+        func atWork(_ set: (inout ClaudeCodeState) -> Void) -> (Bool, Int) {
+            let fixture = ClaudeFixture()
+            fixture.availableSessions = [listed]
+            var state = ClaudeCodeState()
+            state.recentMessages = [ClaudeMessage(role: .assistant, text: "没收尾：等你扫码登录后继续。")]
+            set(&state)
+            fixture.sessionStates = [listed.id: state]
+            return (fixture.hasAnySessionActivity, fixture.workingCount)
+        }
+        precondition(atWork { _ in } == (false, 0), "One that ended and left something to the user isn't at work")
+        precondition(atWork { $0.turnStartTime = Date() } == (true, 1))
+        precondition(atWork { $0.turnStartTime = Date(); $0.needsPermission = true } == (true, 0),
+                     "Stopped for the user its turn goes on, but it isn't one of those working")
         var thread = CodexState()
         thread.lastAgentMessage = "登录页已在侧边打开。\\n\\n没收尾：等你扫码登录后继续。"
         precondition(thread.standing == .asked && !thread.isSettled && thread.result == "没收尾：等你扫码登录后继续。", "The same for a Codex thread")
@@ -258,9 +294,14 @@ swift += '''
         thread.lastAgentMessage = "收尾了" + citations
         precondition(thread.isSettled, "Citations must not keep a finished thread out of 关闭所有已收尾的")
         thread.lastAgentMessage = "收尾了，还要继续吗？"
-        precondition(thread.standing == .asked && !thread.isSettled, "A closing question still needs the user")
+        precondition(thread.standing == .done && thread.isSettled, "The same for a Codex thread")
         precondition(BriefText.lastQuestion("是否继续？" + citations) == "是否继续？", "The brief must see a question above citations")
         precondition(BriefText.lastQuestion("是否继续？\\n收尾了") == nil, "A finished status line closes the earlier question")
+        for (reply, asked) in [("都核对过了。\\n预览还是旧版在跑。要上线吗？回「上线」或「先不上线」。", "要上线吗？回「上线」或「先不上线」。"),
+                               ("都改好了。\\n收尾了：已推送。要清掉旧版吗？", nil), ("没收尾：等你定。先做哪个？定了我就接着做。", nil),
+                               ("有人会问：「怎么用？」说明里写一句：点一下就行。", nil)] {
+            precondition(BriefText.lastQuestion(reply) == asked, "The brief takes for a question what the notch does: \\(reply), got \\(BriefText.lastQuestion(reply) ?? "nil")")
+        }
         // Current Tasks: TaskCreate adds a task, its result names it, TaskUpdate moves it.
         let tasks = ClaudeFixture()
         tasks.parseMessageForSession(["role":"assistant", "content":[["type":"tool_use", "id":"c1", "name":"TaskCreate", "input":["subject":"첫 작업"]],
@@ -387,6 +428,19 @@ swift += '''
         c.parseJSONLLineForSession(#"{"type":"ai-title","aiTitle":"자동 이름","sessionId":"s"}"#, sessionId:"s")
         c.parseJSONLLineForSession(#"{"type":"custom-title","customTitle":"내 이름","sessionId":"s"}"#, sessionId:"s")
         precondition(c.sessionStates["s"]?.title == "내 이름" && !c.state.isActive, "A title line names the session and nothing else")
+        // Esc: Claude Code writes the mark in the user's name. The same words in a tool's output,
+        // or in a reply about them, stop nothing: a session reading such a log was taken for one
+        // that was stopped, and its tool, its question and its turn went with it (2026-12-21).
+        let stopped = ClaudeFixture()
+        stopped.parseMessageForSession(["role":"assistant", "content":[["type":"tool_use", "id":"grep", "name":"Bash"], ["type":"tool_use", "id":"test", "name":"Bash"]]], sessionId:"s")
+        stopped.parseJSONLLineForSession(#"{"type":"user","toolUseResult":{"stdout":"[Request interrupted by user]"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"grep","content":"[Request interrupted by user]"}]}}"#, sessionId:"s")
+        precondition(stopped.state.isActive && stopped.state.activeTools.map(\\.id) == ["test"], "A tool that printed the words was not interrupted")
+        stopped.parseMessageForSession(["role":"assistant", "content":[["type":"text", "text":"标记是“[Request interrupted by user]”。"]]], sessionId:"s")
+        precondition(stopped.state.isActive && stopped.state.recentMessages.last?.text.contains("[Request interrupted") == true,
+                     "Nor was a turn whose reply quotes them, and the reply is kept")
+        stopped.parseJSONLLineForSession(#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#, sessionId:"s")
+        precondition(!stopped.state.isActive && stopped.state.activeTools.isEmpty, "Esc ends the turn")
+        precondition(stopped.state.recentMessages.last?.role == .assistant, "The mark is not something the user said")
         c.parseMessageForSession(["role":"assistant", "content":[["type":"tool_use", "id":"q", "name":"AskUserQuestion"]]], sessionId:"s")
         precondition(!c.state.needsPermission, "Questions must not be classified as tool approvals")
         c.sessionStates["s"]?.lastUpdateTime = Date(timeIntervalSinceNow: -600)
@@ -409,13 +463,9 @@ swift += '''
         precondition(!c.state.isAwaitingInput && !c.state.needsPermission)
         c.parseMessageForSession(["role":"assistant", "content":[["type":"tool_use", "id":"approval", "name":"Bash"]]], sessionId:"s")
         c.handleNotificationHook(transcriptPath: "/test.jsonl", notificationType: "permission_prompt")
-        precondition(!c.state.needsPermission, "A notification alone cannot revive a handed-back request")
-        PermissionRequestCenter.shared.live = "s"
-        c.handleNotificationHook(transcriptPath: "/test.jsonl", notificationType: "permission_prompt")
-        precondition(c.state.needsPermission && !c.state.isAwaitingInput, "Real tool approvals must stay separate")
-        PermissionRequestCenter.shared.live = nil
+        precondition(!c.state.needsPermission && !c.state.isAwaitingInput && c.looks == 1,
+                     "A notification only asks for a look: a late one must not revive an answered request")
         c.parseMessageForSession(["role":"user", "content":[["type":"tool_result", "tool_use_id":"approval"]]], sessionId:"s")
-        precondition(!c.state.needsPermission)
         c.handleNotificationHook(transcriptPath: "/test.jsonl", notificationType: "elicitation_dialog")
         precondition(c.state.isAwaitingInput && !c.state.needsPermission, "MCP input is a question rather than an approval")
         precondition(c.state.pendingInputRequests.first?.questions.isEmpty == true, "A notification without question text must not invent content")
@@ -487,7 +537,7 @@ swift += '''
         let approval = CodexFixture()
         func reviewRecord(_ type: String, _ payload: [String: Any]) {
             let record: [String: Any] = ["type": type, "payload": payload,
-                "timestamp": CodexFixture.iso8601Formatter.string(from: Date())]
+                "timestamp": milliseconds.string(from: Date())]
             let line = try! JSONSerialization.data(withJSONObject: record)
             approval.parseJSONLLine(String(decoding: line, as: UTF8.self), sessionId: "s")
         }
@@ -565,7 +615,10 @@ swift += '''
             sessionState:&multipart, sessionId:"s", eventTimestamp:Date())
         x.parseEventMsg(["type":"task_complete","last_agent_message":""], sessionState:&multipart, sessionId:"s", rateLimitTimestamp:Date())
         precondition(multipart.result == "没收尾：等你登录。")
-        precondition(x.lastCompletedTurn?.headline == multipart.result, "A completion with no repeated text must use this turn's answer")
+        precondition(x.lastCompletedTurn?.leftOpen == multipart.result, "A completion with no repeated text must use this turn's answer")
+        func card(_ answer: String) -> String? { CompletedTurn(sessionId: "s", answer: answer, elapsed: nil).leftOpen }
+        precondition(card("两处都改好了。\\n\\n收尾了：两处都改好。") == nil && card("原因是端口被占了。") == nil, "Nothing left to the user, nothing for a card")
+        precondition(card("改好了。\\n\\n**没收尾：等你看 [样稿](a.png)**") == "没收尾：等你看 样稿" && card("两种都行。\\n用第一种吗？") == "用第一种吗？")
         x.lastCompletedTurn = nil
         var aborted = CodexState()
         x.parseEventMsg(["type":"turn_aborted"], sessionState:&aborted, sessionId:"s", rateLimitTimestamp:Date())
@@ -734,10 +787,24 @@ swift += '''
         precondition(discovery.availableSessions.contains { $0.id == "exec-thread" }, "New work brings it back")
         try FileManager.default.removeItem(at: execFile)
         discovery.scanForSessions()
+        // An automation's thread goes the same way, unless an error stopped it: nothing else would tell of that.
+        discovery.automationThreads = ["auto-done", "auto-failed"]
+        let autoFiles = try discovery.automationThreads.map { id in
+            let end = execTurn.replacingOccurrences(of: "task_started", with: "task_complete")
+            return try sessionFile(id, execTurn + "\\n" + (id == "auto-failed" ? end.replacingOccurrences(of: "\\"turn_id\\"", with: "\\"error\\":{\\"message\\":\\"x\\"},\\"turn_id\\"") : end))
+        }
+        discovery.scanForSessions()
+        precondition(discovery.sessionStates["auto-failed"]?.ended?.failed == true && discovery.sessionStates["auto-done"]?.ended?.failed == false)
+        discovery.scanForSessions()
+        precondition(discovery.availableSessions.contains { $0.id == "auto-failed" } && !discovery.availableSessions.contains { $0.id == "auto-done" },
+                     "Half an hour later a run that went wrong is still listed")
+        for file in autoFiles { try FileManager.default.removeItem(at: file) }
+        discovery.automationThreads = []
+        discovery.scanForSessions()
         // The keep time and pins (`SessionRetention`): "opened-old" last worked an hour ago.
         UserDefaults.standard.removeObject(forKey: SessionRetention.hoursKey)
         discovery.scanForSessions()
-        precondition(discovery.availableSessions.contains { $0.id == "opened-old" }, "The default day lists a session that went quiet an hour ago")
+        precondition(discovery.availableSessions.contains { $0.id == "opened-old" }, "The default keep time lists a session that went quiet an hour ago")
         UserDefaults.standard.set(1, forKey: SessionRetention.hoursKey)
         discovery.scanForSessions()
         precondition(!discovery.availableSessions.contains { $0.id == "opened-old" }, "An hour's keep time drops it")
@@ -787,6 +854,23 @@ swift += '''
         try FileManager.default.removeItem(at: reopened)
         UserDefaults.standard.removeObject(forKey: SessionRetention.closedKey)
         discovery.sessionStates["closed-then-worked"] = nil
+        discovery.scanForSessions()
+        // A long thread Codex carried on in a new file, "rollout-<thread>_<page>.jsonl" (2026-12-14):
+        // listed once, from the file written last, and closed by its id like any other.
+        let firstPage = try sessionFile("paged", realStart)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -600)], ofItemAtPath: firstPage.path)
+        let nextPage = discoveryFolder.appendingPathComponent("rollout-paged_next-page.jsonl")
+        try FileManager.default.copyItem(at: firstPage, to: nextPage)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -300)], ofItemAtPath: nextPage.path)
+        discovery.scanForSessions()
+        precondition(discovery.availableSessions.filter { $0.id == "paged" }.map(\\.jsonlFile.lastPathComponent) == [nextPage.lastPathComponent],
+                     "A thread in two files is listed once, from the one written last")
+        SessionRetention.close(["paged"])
+        discovery.scanForSessions()
+        precondition(!discovery.availableSessions.contains { $0.id == "paged" }, "Closing it takes its next file off too")
+        try FileManager.default.removeItem(at: firstPage)
+        try FileManager.default.removeItem(at: nextPage)
+        UserDefaults.standard.removeObject(forKey: SessionRetention.closedKey)
         discovery.scanForSessions()
         let retained = discovery.availableSessions.first { $0.id == "real" }!
         var running = CodexState()
@@ -864,6 +948,79 @@ swift += '''
                 precondition(!stale.state.isActive)
             }
         }
+        // How the last turn ended, which 没看 goes by: read past what the app writes after a reply,
+        // after a relaunch, and from lines that come late.
+        let ends = folder.appendingPathComponent("ends.jsonl")
+        let repliedAt = JSONLDate.parse("2026-12-21T10:00:05.000Z")!
+        let asks = #"{"type":"user","timestamp":"2026-12-21T10:00:00.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"改一下"}}"#
+        let replies = #"{"type":"assistant","timestamp":"2026-12-21T10:00:05.000Z","message":{"role":"assistant","model":"claude-opus-5-6","stop_reason":"end_turn","content":[{"type":"text","text":"好了"}]}}"#
+        let bookkeeping = (0...100).map { #"{"type":"agent-name","agentName":"\\#($0)","sessionId":"s"}"# }
+        try Data(([asks, replies] + bookkeeping + [""]).joined(separator: "\\n").utf8).write(to: ends)
+        let relaunchedAfter = ClaudeFixture()
+        relaunchedAfter.loadRecentHistoryForSession(from: ends, sessionId: "s")
+        precondition(relaunchedAfter.state.ended == TurnEnd(at: repliedAt), "101 lines of the app's own after a reply don't hide it")
+        let slept = ClaudeFixture()
+        slept.parseJSONLLineForSession(replies, sessionId: "s")
+        precondition(slept.sessionStates["s"]?.ended == TurnEnd(at: repliedAt), "A reply read long after it was written ended its turn all the same")
+        slept.sessionStates["s"]?.lastUpdateTime = Date(timeIntervalSinceNow: -1)
+        slept.parseJSONLLineForSession(asks, sessionId: "s")
+        precondition(slept.sessionStates["s"]?.ended != nil, "A replayed line sets no turn going")
+        func live(_ line: String) -> String {
+            line.replacingOccurrences(of: #"2026-12-21T10:00:\\d\\d.000Z"#, with: milliseconds.string(from: Date()), options: .regularExpression)
+        }
+        slept.parseJSONLLineForSession(live(asks), sessionId: "s")
+        precondition(slept.sessionStates["s"]?.ended == nil, "The next message does")
+        slept.parseJSONLLineForSession(live(replies), sessionId: "s")
+        precondition(slept.sessionStates["s"]?.ended?.failed == false)
+        slept.parseJSONLLineForSession(live(asks).replacingOccurrences(of: "改一下", with: "[Request interrupted by user]"), sessionId: "s")
+        precondition(slept.sessionStates["s"]?.ended == nil, "One the user stopped has no finish")
+
+        // An error ends the turn only once the session stands still after it.
+        let failing = ClaudeFixture()
+        let erroredAt = Date(timeIntervalSinceNow: -20)
+        failing.sessionStates["s"]?.erroredAt = erroredAt
+        failing.settleErrors(["test": .init(isIdle: false, statusChangedAt: Date())])
+        failing.settleErrors(["test": .init(isIdle: true, statusChangedAt: erroredAt.addingTimeInterval(-60))])
+        failing.settleErrors([:])
+        precondition(failing.sessionStates["s"]?.ended == nil, "Still trying; its status not written anew; its process gone only just now")
+        failing.settleErrors(["test": .init(isIdle: true, statusChangedAt: erroredAt.addingTimeInterval(1))])
+        precondition(failing.sessionStates["s"]?.ended == TurnEnd(at: erroredAt, failed: true) && failing.sessionStates["s"]?.erroredAt == nil)
+
+        let ssh = ClaudeFixture()
+        func hook(_ event: String, _ more: [String: Any] = [:]) {
+            ssh.handleRemoteHook(host: "fixture", json: ["session_id": "ssh", "cwd": "/example", "hook_event_name": event].merging(more) { $1 })
+        }
+        hook("UserPromptSubmit", ["prompt": "改一下"])
+        hook("Stop", ["clangnotch_history": true])
+        let sshRow = ssh.remoteSessions["ssh"]!.id
+        precondition(ssh.sessionStates[sshRow]?.ended == nil, "A host's turn from before this Mac listened is no finish")
+        hook("UserPromptSubmit", ["prompt": "再改一下"])
+        hook("Stop")
+        precondition(ssh.sessionStates[sshRow]?.ended != nil)
+        hook("UserPromptSubmit", ["prompt": "好"])
+        precondition(ssh.sessionStates[sshRow]?.ended == nil)
+
+        let finishing = CodexFixture()
+        func event(_ type: String, _ more: String = "", at date: Date = Date()) {
+            finishing.parseJSONLLine(#"{"timestamp":"\\#(milliseconds.string(from: date))","type":"event_msg","payload":{"type":"\\#(type)"\\#(more)}}"#, sessionId: "s")
+        }
+        var threadEnd: TurnEnd? { finishing.sessionStates["s"]?.ended }
+        event("task_started", #","turn_id":"t1""#)
+        event("task_complete", #","turn_id":"t1","last_agent_message":"好了""#)
+        precondition(threadEnd?.turn == "t1" && threadEnd?.failed == false)
+        event("task_started", #","turn_id":"t2""#)
+        precondition(threadEnd == nil)
+        event("task_complete", #","turn_id":"t2","error":{"message":"x"}"#)
+        precondition(threadEnd?.turn == "t2" && threadEnd?.failed == true)
+        event("task_started", #","turn_id":"t3""#)
+        event("turn_aborted", #","turn_id":"t3""#)
+        precondition(threadEnd == nil, "Stopped by the user")
+        finishing.sessionStates["s"]?.lastUpdateTime = Date(timeIntervalSinceNow: -900)
+        event("task_complete", #","turn_id":"t4""#, at: Date(timeIntervalSinceNow: -600))
+        precondition(threadEnd?.turn == "t4", "Read ten minutes late it ended all the same")
+        event("task_complete", #","turn_id":"t0""#, at: Date(timeIntervalSinceNow: -1800))
+        precondition(threadEnd?.turn == "t4", "...but nothing older than what is known counts")
+
         for path in CommandLine.arguments.dropFirst() {
             let file = URL(fileURLWithPath: path)
             if file.lastPathComponent.hasPrefix("rollout-") {

@@ -20,6 +20,7 @@ struct BillWithdrawalsChecks {
         precondition(store.hidesRequest("box") && store.hidesSession("claude:a", fingerprint: "req:box"),
                      "One record has to hide it in the notch and in the brief")
         precondition(relaunched().hidesRequest("box"), "A cleared request must not come back with a relaunch: save the record")
+        precondition(UnseenFinishes.shared.seen == ["a"], "Whoever puts its question away knows the conversation finished")
         precondition(!store.hidesRequest("box2") && !store.hidesSession("claude:a", fingerprint: "req:box2"),
                      "The same session's next question has to show")
 

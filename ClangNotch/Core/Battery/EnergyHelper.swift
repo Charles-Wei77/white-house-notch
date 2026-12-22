@@ -18,6 +18,7 @@ enum EnergyHelper {
 
     /// An XPC round trip to the system: read it when the row opens, not on every redraw.
     static var state: State {
+        guard LoginItem.mayAsk else { return .notInstalled }
         switch service.status {
         case .enabled: return .installed
         case .requiresApproval: return .needsApproval

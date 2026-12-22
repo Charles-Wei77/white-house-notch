@@ -2,17 +2,18 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-/// The open panel's outline opens and closes in Core Animation, on the render server, not in
-/// SwiftUI frame by frame.
+/// The outline of the open panel and of the dropdowns comes out and folds away in Core Animation,
+/// on the render server, not in SwiftUI frame by frame.
 ///
-/// Opening, the outline starts growing first (`CATransaction.flush`), and only then does SwiftUI
-/// switch to the open panel, laid out once at its final size; the outline cuts it out as it grows,
-/// so no line of text wraps again on the way and the main thread doesn't draw the motion. It
-/// springs with `notchOpenSpring`, overshoot and all. Closing, the outline starts shrinking on
-/// `notchCloseAnimation`'s curve, a picture of the open panel goes over it, and SwiftUI switches
-/// to the closed notch at once, as it did before; the picture fades out inside the outline. A
-/// click or a dropdown coming while it folds turns the outline round where it is. Other dropdowns
-/// and the open panel's own resizes stay in SwiftUI.
+/// Coming out, the outline starts growing first (`CATransaction.flush`), and only then does SwiftUI
+/// switch to the panel or the dropdown, laid out once at its final size; the outline cuts it out as
+/// it grows, so no line of text wraps again on the way and the main thread doesn't draw the motion:
+/// a dropdown comes down by itself, whatever the agents keep the main thread busy with. It springs
+/// with `notchOpenSpring`, overshoot and all. Going, the outline starts shrinking (`Fold`), a
+/// picture of what was out goes over it, and SwiftUI switches to the closed notch at once; the
+/// picture fades out inside the outline. A click or a dropdown coming while it folds turns the
+/// outline round where it is. A dropdown taking another's place and the open panel's own resizes
+/// stay in SwiftUI.
 @MainActor
 final class NotchShell {
     static let shared = NotchShell()
@@ -49,6 +50,8 @@ final class NotchShell {
     /// started with, as a fraction of its travel per second).
     private var current: (start: CFTimeInterval, from: Outline, to: Outline, motion: Motion, velocity: Double)?
     private(set) var isAnimating = false
+    /// The move under way takes the trim and the shadow with it (`Fold.edgeFades`).
+    private var edgeFades = false
 
     // MARK: - Install
 
@@ -64,7 +67,7 @@ final class NotchShell {
         shadow.stage.addSublayer(shadowLayer)
         shadowLayer.fillColor = nil
         shadowLayer.shadowColor = NSColor.black.cgColor
-        shadowLayer.shadowOpacity = 0.6
+        shadowLayer.shadowOpacity = Self.shadowOpacity
         shadowLayer.shadowRadius = 8
         shadowLayer.shadowOffset = .zero
         shadow.isHidden = true
@@ -157,24 +160,45 @@ final class NotchShell {
     // MARK: - Curves
 
     enum Motion {
-        /// Opening: SwiftUI's `spring(response:dampingFraction:)` in CA's terms.
+        /// Coming out: SwiftUI's `spring(response:dampingFraction:)` in CA's terms.
         case spring(response: Double, damping: Double)
-        /// Closing: `notchCloseAnimation`'s curve.
+        /// Going: a `Fold`'s.
         case curve(duration: Double, c1: CGPoint, c2: CGPoint)
     }
 
-    /// `notchOpenSpring`; with Reduce Motion on, the quieter spring `NotchViewModel` opens
+    /// How something out goes away.
+    struct Fold {
+        let duration: Double
+        let motion: Motion
+        /// How the picture of it fades out inside the outline; the closed notch shows through as it goes.
+        let picture: Motion
+        /// Whether the gold trim and the shadow fade along, or stay until the outline is there.
+        let edgeFades: Bool
+
+        /// The open panel: `notchCloseAnimation`'s curve over the 0.25 s SwiftUI's 0.3 s collapse
+        /// took on screen: it started late and caught up. On the render server the curve runs from
+        /// the first frame.
+        static let panel = Fold(
+            duration: 0.25,
+            motion: .curve(duration: 0.25, c1: CGPoint(x: 0.25, y: 0.8), c2: CGPoint(x: 0.35, y: 1)),
+            picture: .curve(duration: 0.1, c1: .zero, c2: CGPoint(x: 1, y: 1)),
+            edgeFades: false)
+        /// A dropdown: slower and eased at both ends, everything on it fading all the way. On the
+        /// panel's curve it lost 80% of its height in the first few frames and read as cut off.
+        static let dropdown = Fold(
+            duration: dropdownFoldDuration,
+            motion: .curve(duration: dropdownFoldDuration, c1: CGPoint(x: 0.4, y: 0), c2: CGPoint(x: 0.2, y: 1)),
+            picture: .curve(duration: dropdownFoldDuration, c1: CGPoint(x: 0.4, y: 0), c2: CGPoint(x: 0.2, y: 1)),
+            edgeFades: true)
+    }
+
+    /// `notchOpenSpring`; with Reduce Motion on, the quieter spring `NotchViewModel` resizes
     /// dropdowns with then.
     static var openMotion: Motion {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             ? .spring(response: 0.38, damping: 0.8)
             : .spring(response: 0.5, damping: 0.72)
     }
-    /// `notchCloseAnimation`'s curve over the 0.25 s SwiftUI's 0.3 s collapse took on screen: it
-    /// started late and caught up. On the render server the curve runs from the first frame.
-    static let closeDuration = 0.25
-    static let closeMotion = Motion.curve(duration: closeDuration,
-                                          c1: CGPoint(x: 0.25, y: 0.8), c2: CGPoint(x: 0.35, y: 1))
 
     private func animation(_ motion: Motion, keyPath: String, velocity: Double = 0) -> CABasicAnimation {
         switch motion {
@@ -244,6 +268,9 @@ final class NotchShell {
         }
     }
 
+    /// The shadow at full strength, as SwiftUI draws it.
+    private static let shadowOpacity: Float = 0.6
+
     /// Where the outline is on screen right now, mid-flight or at rest.
     private var presentedPath: CGPath? {
         maskLayer.presentation()?.path ?? maskLayer.path
@@ -255,9 +282,10 @@ final class NotchShell {
     /// `fadeAtLanding`: the closed notch will be idle, so the surface melts away over its last
     /// `IdleLandingFade.reach` points instead of leaving a black rim around the camera.
     /// `dropdown`: the outline is a dropdown's, whose surface is one colour.
+    /// `edgeFades`: the trim and the shadow fade out on the way (`Fold`).
     /// `done` runs once the outline is (visually) there, unless another move came first.
     func move(from: Outline, to: Outline, motion: Motion, fadeAtLanding: Bool = false, dropdown: Bool = false,
-              done: @escaping @MainActor () -> Void) {
+              edgeFades: Bool = false, done: @escaping @MainActor () -> Void) {
         guard let clip = clipView else { done(); return }
         generation += 1
         let mine = generation
@@ -281,8 +309,11 @@ final class NotchShell {
             // less when the outline is moving away from where it now goes.
             if abs(span) > 1 { velocity = min(max(speed / span, -2), 6) }
         }
+        // How much of the trim and the shadow is left: all of it at rest.
+        let edge = isAnimating ? trimLayer.presentation()?.opacity ?? trimLayer.opacity : 1
         current = (now, from, to, motion, velocity)
         isAnimating = true
+        self.edgeFades = edgeFades
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -323,6 +354,19 @@ final class NotchShell {
         shadow.toValue = toPath
         shadowLayer.add(shadow, forKey: "outline")
 
+        // Turned round, the trim and the shadow come back from where they had got to.
+        let edgeEnd: Float = edgeFades ? 0 : 1
+        trimLayer.opacity = edgeEnd
+        shadowLayer.shadowOpacity = edgeEnd * Self.shadowOpacity
+        if edge != edgeEnd {
+            for (layer, keyPath, full) in [(trimLayer, "opacity", Float(1)), (shadowLayer, "shadowOpacity", Self.shadowOpacity)] {
+                let fade = animation(motion, keyPath: keyPath)
+                fade.fromValue = edge * full
+                fade.toValue = edgeEnd * full
+                layer.add(fade, forKey: "edge")
+            }
+        }
+
         if fadeAtLanding, case let .curve(duration, c1, c2) = motion {
             let fade = landingFade(from: from.height, to: to.height, duration: duration, c1: c1, c2: c2)
             clip.layer?.add(fade, forKey: "landing")
@@ -362,13 +406,14 @@ final class NotchShell {
     /// The fold under way lands on `to` instead, when it was going to and on the rest of its curve:
     /// as a new move it would run the whole curve again.
     func reland(on to: Outline, fadeAtLanding: Bool, done: @escaping @MainActor () -> Void) {
-        var motion = Self.closeMotion
+        var motion = Fold.panel.motion
         if isAnimating, let current, case let .curve(duration, c1, c2) = current.motion {
             let elapsed = min(max((CACurrentMediaTime() - current.start) / duration, 0), 1)
             let rest = cubicBezierTail(afterX: elapsed, c1: c1, c2: c2)
             motion = .curve(duration: max(duration * (1 - elapsed), 1.0 / 120), c1: rest.c1, c2: rest.c2)
         }
-        move(from: to, to: to, motion: motion, fadeAtLanding: fadeAtLanding, dropdown: dropdownSurface, done: done)
+        move(from: to, to: to, motion: motion, fadeAtLanding: fadeAtLanding, dropdown: dropdownSurface,
+             edgeFades: edgeFades, done: done)
     }
 
     /// The idle landing's fade, following the surface's height the way `IdleLandingFade` does.
@@ -392,16 +437,12 @@ final class NotchShell {
         return fade
     }
 
-    // MARK: - The open panel's picture
+    // MARK: - The picture of what folds away
 
-    /// How long the picture of the panel takes to fade out of a collapse; the closed notch shows
-    /// through as it goes.
-    static let pictureFade = 0.1
-
-    /// A picture of the panel inside `outline`, over the SwiftUI view, fading out: SwiftUI can
-    /// switch to the closed notch at once without the panel blinking out. Drawing it keeps the
-    /// main thread 25–45 ms (`cacheDisplay` took 27–53), so call it once the outline is on its way.
-    func freezeContent(_ outline: Outline) {
+    /// A picture of the panel or the dropdown inside `outline`, as it is on screen now, over the
+    /// SwiftUI view and fading out: SwiftUI can switch to the closed notch at once without it
+    /// blinking out. The main thread draws it, so it leaves out what it can (`leftOut`).
+    func freezeContent(_ outline: Outline, fade motion: Motion) {
         guard let content = contentView, let layer = content.layer, let snapshotView else { return }
         let rect = CGRect(x: (content.bounds.width - outline.width) / 2, y: 0,
                           width: outline.width, height: outline.height)
@@ -417,21 +458,53 @@ final class NotchShell {
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -rect.minX, y: rect.maxY)
         context.scaleBy(x: 1, y: -1)
-        layer.render(in: context)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        let leftOut = leftOut(of: content).filter { !$0.isHidden }
+        for layer in leftOut { layer.isHidden = true }
+        layer.render(in: context)
+        for layer in leftOut { layer.isHidden = false }
         snapshotLayer.removeAllAnimations()
         snapshotLayer.contents = context.makeImage()
         snapshotLayer.contentsGravity = .resize
         snapshotLayer.frame = rect
         snapshotLayer.opacity = 0
-        let fade = CABasicAnimation(keyPath: "opacity")
+        let fade = animation(motion, keyPath: "opacity")
         fade.fromValue = 1
         fade.toValue = 0
-        fade.duration = Self.pictureFade
         snapshotLayer.add(fade, forKey: "fade")
         snapshotView.isHidden = false
         CATransaction.commit()
+    }
+
+    /// What the picture leaves out: the glow round the edge, which is off while the outline moves,
+    /// and what a list has scrolled out of sight. `render(in:)` draws both all the same, with
+    /// every shadow in software: 85 of 110 ms with 31 sessions in the list (2026-12-21).
+    private func leftOut(of view: NSView) -> [CALayer] {
+        if view is NotchGlowLayerView { return [view.layer].compactMap { $0 } }
+        guard let clip = view as? NSClipView, let window = clip.layer, let list = clip.documentView?.layer else {
+            return view.subviews.flatMap(leftOut)
+        }
+        var hidden: [CALayer] = []
+        // A shadow reaches in from just outside.
+        _ = shows(list, in: list.convert(window.bounds, from: window).insetBy(dx: -16, dy: -16), hidden: &hidden)
+        return hidden
+    }
+
+    /// Whether anything of `layer` lies in `sight` (in its own coordinates); what under it
+    /// doesn't goes to `hidden`.
+    private func shows(_ layer: CALayer, in sight: CGRect, hidden: inout [CALayer]) -> Bool {
+        var shown = layer.bounds.intersects(sight)
+        for sub in layer.sublayers ?? [] {
+            let before = hidden.count
+            if shows(sub, in: sub.convert(sight, from: layer), hidden: &hidden) {
+                shown = true
+            } else {
+                hidden.removeSubrange(before...)
+                hidden.append(sub)
+            }
+        }
+        return shown
     }
 
     /// Takes the picture away at once: SwiftUI is drawing the panel again.

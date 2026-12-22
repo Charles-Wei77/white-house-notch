@@ -42,6 +42,11 @@ report error 'Settings text: write menu paths with "->" and lists with commas, n
 report error 'Settings text: call it a 드롭다운 (복사 드롭다운), not 방울.' \
     "$(lines "ClangNotch/Views/Settings" 'L\("[^"]*방울')"
 
+# A test copy must leave the agents' own settings alone (its hooks on another port cut the installed
+# app off, 2026-12-19): what installs takes the port from HookInstall, which has none for a test copy.
+report error 'Hooks: take the port to install with from HookInstall.port (nil in a test copy), not from AppSettings.hookPort; that one is for the listener and the SSH tunnel.' \
+    "$(lines "ClangNotch" '\.hookPort' | grep -v -e '/HookInstall.swift:' -e '/HookReceiver.swift:' -e '/RemoteClaudeManager.swift:')"
+
 # Other sessions run test copies of the app; killing by name takes those down too.
 report error 'Scripts: kill the one instance by its pid (pgrep -f "^/Applications/ClangNotch.app/..."), never pkill or killall.' \
     "$(lines "tools" '(^|[;&|])[[:space:]]*(pkill|killall)([[:space:]]|$)')"

@@ -22,7 +22,7 @@ struct IdleLandingFadeChecks {
         precondition(opacity(closed) == 0 && opacity(closed - 2) == 0, "Gone when it lands")
         precondition(abs(opacity(closed + IdleLandingFade.reach / 2) - 0.5) < 1e-9, "Halfway through the reach, half faded")
 
-        // The panel closing (`notchCloseAnimation`) and a dropdown folding (`dropdownFoldAnimation`),
+        // The panel closing and a dropdown folding (`NotchShell.Fold`),
         // from 200pt above the closed notch: solid for as long as the surface is still large.
         for (name, x1, y1, x2, y2) in [("close", 0.25, 0.8, 0.35, 1.0), ("fold", 0.4, 0.0, 0.2, 1.0)] {
             var last = 1.0

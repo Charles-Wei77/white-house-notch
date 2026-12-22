@@ -11,7 +11,7 @@ enum MenuBarActivity: Equatable {
     @MainActor static var current: MenuBarActivity {
         let permitting = Set(ClaudeCodeManager.shared.sessionsNeedingPermission.map(\.id))
         let questions = ClaudeCodeManager.shared.sessionsWaitingOnYou.filter { !permitting.contains($0.id) }.count
-            + CodexManager.shared.sessionsWaitingOnYou.count
+            + CodexManager.shared.sessionsWaitingOnYou.count + GeminiManager.shared.sessionsWaitingOnYou.count
         if questions > 0 { return .awaitingAnswer(questions) }
         let permissions = ClaudeCodeManager.shared.sessionsNeedingPermission.count
         if permissions > 0 { return .needsPermission(permissions) }
@@ -86,7 +86,7 @@ struct AgentMenuBarContentView: View {
                     .frame(width: 28, height: 28)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("ClangNotch")
+                        Text("白宫刘海")
                             .font(.system(size: 13, weight: .semibold))
                         Text(activity.label)
                             .font(.system(size: 10))

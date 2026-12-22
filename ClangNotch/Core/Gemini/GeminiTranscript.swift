@@ -20,6 +20,8 @@ enum GeminiTranscript {
         var finishedTools: [GeminiToolExecution] = []
         /// The last planner response that called no tool since the last prompt: the turn's answer.
         var lastAnswer: String?
+        /// When that was written, as long as it is the last step: the turn ended there.
+        var endedAt: Date?
         var lastUserPrompt: String?
         /// `run_command`s that went to the background, oldest first.
         var backgroundTasks: [BackgroundTask] = []
@@ -80,8 +82,10 @@ enum GeminiTranscript {
         for line in data.split(separator: UInt8(ascii: "\n")) {
             guard let step = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let type = step["type"] as? String else { continue }
-            let created = (step["created_at"] as? String).flatMap(date) ?? Date()
+            let written = (step["created_at"] as? String).flatMap(date)
+            let created = written ?? Date()
             let content = step["content"] as? String
+            summary.endedAt = nil
             switch type {
             case "USER_INPUT":
                 summary.lastUserPrompt = content.map(userRequest) ?? summary.lastUserPrompt
@@ -103,6 +107,7 @@ enum GeminiTranscript {
                 summary.runningTool = nil
                 if calls.isEmpty, let content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     summary.lastAnswer = content
+                    summary.endedAt = written
                 }
             case "SYSTEM_MESSAGE":
                 if let content, let (id, end) = taskEnd(in: content) { summary.endedTasks[id] = end }

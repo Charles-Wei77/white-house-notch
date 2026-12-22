@@ -194,6 +194,10 @@ struct ClaudeMessage: Identifiable, Equatable {
     init(role: Role, text: String) {
         self.id = UUID()
         self.role = role
+        // Out of the JSON reader it converts itself again at every look, and a row looks at how
+        // it ends and what it opens with on each redraw: converted once here.
+        var text = text
+        text.makeContiguousUTF8()
         self.text = text
     }
 }
@@ -436,6 +440,10 @@ struct ClaudeCodeState: Equatable {
     /// its closing message, but the app draws it once the turn has ended, so it joins
     /// `inputRequests` only then.
     var stagedWrapUp: ClaudeInputRequest?
+    /// The turn ends on a next-step box that is on the desk, or about to be.
+    var endsOnNextStep: Bool {
+        stagedWrapUp?.withdrawn == false || pendingInputRequests.contains(where: \.isWrapUp)
+    }
     /// The closing box's recap of the last turn, until the user's next message.
     var recap: String?
 
@@ -443,6 +451,23 @@ struct ClaudeCodeState: Equatable {
         guard let box = stagedWrapUp else { return }
         stagedWrapUp = nil
         if !inputRequests.contains(where: { $0.id == box.id }) { inputRequests.append(box) }
+    }
+
+    var ended: TurnEnd?
+    /// An error came in place of the reply, and nothing since: whether the turn stopped there
+    /// shows later (`settleErrors`).
+    var erroredAt: Date?
+
+    /// What a transcript line says of the turn: a reply ends it, any other message goes on with
+    /// it. Meta lines and Claude Code's own ("No response requested.") say nothing.
+    mutating func noteEnd(_ line: [String: Any], at date: Date) {
+        guard let message = line["message"] as? [String: Any], line["isMeta"] as? Bool != true else { return }
+        if line["isApiErrorMessage"] as? Bool == true {
+            erroredAt = date
+        } else if message["model"] as? String != "<synthetic>" {
+            ended = TurnEnd.claude(message, at: date)
+            erroredAt = nil
+        }
     }
 
     /// True when Claude is waiting for user permission to execute a tool

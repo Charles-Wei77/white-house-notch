@@ -490,7 +490,6 @@ final class RemoteFollowerStream: @unchecked Sendable {
     private static let maxFrame = 64 * 1024 * 1024
     private static let maxState = 256 * 1024
     private static let timestampPrefix = Data(#"{"timestamp":""#.utf8)
-    private let plain = ISO8601DateFormatter()
     private let formatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -661,10 +660,6 @@ final class RemoteFollowerStream: @unchecked Sendable {
         }
     }
 
-    private func timestamp(_ text: String) -> Date? {
-        formatter.date(from: text) ?? plain.date(from: text)
-    }
-
     /// Every record starts `{"timestamp":"…"`; moved onto this Mac's clock.
     private func shifted(_ lines: Data) -> Data {
         var result = Data(capacity: lines.count)
@@ -675,7 +670,7 @@ final class RemoteFollowerStream: @unchecked Sendable {
             let prefix = Self.timestampPrefix
             if line.starts(with: prefix),
                let quote = line.dropFirst(prefix.count).prefix(40).firstIndex(of: UInt8(ascii: "\"")),
-               let date = timestamp(String(decoding: line[line.index(line.startIndex, offsetBy: prefix.count)..<quote], as: UTF8.self)) {
+               let date = JSONLDate.parse(String(decoding: line[line.index(line.startIndex, offsetBy: prefix.count)..<quote], as: UTF8.self)) {
                 result.append(prefix)
                 result.append(Data(formatter.string(from: date.addingTimeInterval(skew)).utf8))
                 result.append(line[quote...])

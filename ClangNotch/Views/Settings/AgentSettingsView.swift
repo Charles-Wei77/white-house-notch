@@ -58,26 +58,36 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Words the search field matches besides the title, in both languages.
+    /// Words the search field matches besides the title, in all three languages: what stands on the page.
     var keywords: [String] {
         switch self {
-        case .about:    return ["버전", "업데이트", "version", "updates"]
-        case .general:  return ["언어", "로그인", "메뉴 막대", "배터리 절약", "language", "login", "menu bar", "battery saver"]
+        case .about:    return ["버전", "version", "版本", "开发者"]
+        case .general:  return ["언어", "로그인", "메뉴 막대", "배터리 절약", "language", "login", "menu bar", "battery saver",
+                                "语言", "登录时启动", "开机", "菜单栏图标", "省电模式", "性能"]
         case .notch:    return ["노치 색", "라이트", "다크", "배경", "탭", "순서", "열기", "클릭", "햅틱", "전체 화면", "표시", "메뉴바",
                                 "notch color", "light", "dark", "wallpaper", "tabs", "order", "opening", "click", "hover", "haptic", "full screen", "visibility",
-                                "디스플레이", "모니터", "화면", "display", "monitor"]
+                                "디스플레이", "모니터", "화면", "display", "monitor",
+                                "刘海颜色", "浅色", "深色", "壁纸", "取色", "标签页", "顺序", "打开方式", "点击展开", "碰到展开", "悬停", "延迟",
+                                "震动", "反馈", "全屏", "显示器", "菜单栏图标", "紧凑侧翼", "下拉提示停留多久"]
         case .features: return ["클립보드", "볼륨", "믹서", "sidecar", "배터리", "속도", "키보드", "밝기",
                                 "노치 탭", "조절창", "에어팟", "드롭다운", "헤드셋", "맥 배터리",
                                 "clipboard", "volume", "mixer", "battery", "speed", "keyboard", "brightness",
                                 "notch tabs", "hud", "airpods", "headset",
-                                "미디어", "음악", "재생", "영상", "media", "music", "now playing"]
-        case .network:  return ["wi-fi", "위치", "skt", "t world", "테더링", "핫스팟", "location", "tethering", "hotspot"]
+                                "미디어", "음악", "재생", "영상", "media", "music", "now playing",
+                                "剪贴板", "复制提示", "音量", "随航", "电量", "电池", "网速测试", "测速", "键盘锁", "亮度", "提示框", "显示器",
+                                "耳机", "通知中心", "刘海标签页", "媒体", "音乐", "正在播放", "音柱", "视频"]
+        case .network:  return ["wi-fi", "위치", "skt", "t world", "테더링", "핫스팟", "location", "tethering", "hotspot",
+                                "定位服务", "位置", "网络名称", "无线", "热点"]
         case .agents:   return ["claude", "codex", "효과음", "알림", "사용량", "컨텍스트", "ssh", "원격",
-                                "sounds", "remind", "usage", "context", "remote"]
-        case .security: return ["보안", "권한", "허용", "위험", "승인", "security", "permission", "allow", "danger", "approve"]
+                                "sounds", "remind", "usage", "context", "remote",
+                                "antigravity", "声音", "音量", "提示音", "提醒", "锁屏时静音", "空闲会话", "用量", "额度", "套餐", "上下文",
+                                "权限提示", "待办列表", "远程会话"]
+        case .security: return ["보안", "권한", "허용", "위험", "승인", "security", "permission", "allow", "danger", "approve",
+                                "权限", "允许", "危险", "批准", "命令"]
         case .experimental: return ["실험", "codex", "claude", "질문", "답하기", "다음 단계", "모자", "효과음", "입력", "소리", "크기", "헤드폰", "이어폰", "블루투스", "단축키",
                                      "experimental", "question", "answer", "next step", "hat", "typing", "sound", "volume",
-                                     "headphones", "bluetooth", "shortcut"]
+                                     "headphones", "bluetooth", "shortcut",
+                                     "回答", "提问", "问题", "下一步", "帽子", "打字音效", "声音", "耳机", "蓝牙", "快捷键"]
         }
     }
 
@@ -314,7 +324,7 @@ private struct SettingsSidebar: View {
                     .frame(width: 32, height: 32)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("ClangNotch")
+                    Text("白宫刘海")
                         .font(.system(size: 13, weight: .semibold))
                     Text(L("버전 \(version)", "Version \(version)", "版本 \(version)"))
                         .font(.system(size: 11))
@@ -775,10 +785,12 @@ struct AppGeneralSettingsTab: View {
             }
 
             Section {
-                Toggle(L("로그인 시 실행", "Launch at login", "登录时启动"), isOn: $launchAtLogin)
+                SettingToggle(L("로그인 시 실행", "Launch at login", "登录时启动"),
+                              LoginItem.mayAsk ? "" : LoginItem.whereItWorks, isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, newValue in
                         LoginItem.setEnabled(newValue)
                     }
+                    .disabled(!LoginItem.mayAsk)
                 SettingToggle(L("메뉴 막대 아이콘 표시", "Show menu bar icon", "显示菜单栏图标"),
                               L("세션 수, 키보드 잠금, 설정을 메뉴 막대에서 열기", "Sessions, keyboard lock and settings from the menu bar", "在菜单栏里使用会话、键盘锁和设置"),
                               isOn: $settings.showMenuBarItem)
@@ -832,7 +844,7 @@ struct AboutSettingsTab: View {
                         // The icon file is a full square (macOS 26 masks it itself); give it
                         // the same continuous rounded corners here.
                         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    Text("ClangNotch")
+                    Text("白宫刘海")
                         .font(.title2.weight(.semibold))
                     // Click to copy, for bug reports.
                     Button {
@@ -858,113 +870,9 @@ struct AboutSettingsTab: View {
                 .padding(.vertical, 12)
             }
 
-            Section {
-                SettingToggle(L("업데이트 자동으로 받기", "Download updates automatically", "自动下载更新"),
-                              L(UpdateChecker.runningBeta
-                                    ? "새 버전을 받아 두고 알림. 베타를 쓰는 중이라 새 베타도 받음"
-                                    : "새 버전을 받아 두고 알림",
-                                UpdateChecker.runningBeta
-                                    ? "Downloads a new version and tells you. On a beta, new betas too"
-                                    : "Downloads a new version and tells you", UpdateChecker.runningBeta
-                                    ? "下载新版本并通知你。测试版用户也会收到新测试版"
-                                    : "下载新版本并通知你"),
-                              isOn: $settings.checkForUpdates)
-                    .onChange(of: settings.checkForUpdates) { _, _ in updates.syncWithSettings() }
-                if settings.checkForUpdates {
-                    SettingToggle(L("받은 업데이트 자동으로 설치", "Install downloaded updates automatically", "自动安装已下载的更新"),
-                                  L("에이전트가 쉬고 노치가 닫혀 있을 때 앱을 바꾸고 다시 켬. 끄면 재시작 버튼을 누를 때만 설치",
-                                    "Replaces the app and reopens it while your agents are idle and the notch is closed. Off, it installs only when you restart for it", "在 Agent 空闲、刘海收起时替换并重新打开 App。关闭后，只在你重启时安装"),
-                                  isOn: $settings.autoInstallUpdates)
-                        .onChange(of: settings.autoInstallUpdates) { _, _ in updates.syncAutoInstall() }
-                }
-                if let version = updates.readyVersion {
-                    HStack {
-                        Text(L("새 버전 \(version) 준비됨", "Version \(version) is ready", "版本 \(version) 已就绪"))
-                        Spacer()
-                        Button(L("재시작해서 업데이트", "Restart to Update", "重启以更新")) { updates.install() }
-                            .disabled(updates.isInstalling)
-                    }
-                } else if let version = updates.availableVersion {
-                    HStack {
-                        Text(updates.isDownloading
-                             ? L("새 버전 \(version) 받는 중…", "Downloading version \(version)…", "正在下载版本 \(version)…")
-                             : L("새 버전 \(version)", "Version \(version) available", "有新版本 \(version)"))
-                        Spacer()
-                        // Also the way when this copy can't replace itself (run from a disk image).
-                        Button(L("받기", "Download", "下载")) { NSWorkspace.shared.open(updates.releaseURL) }
-                    }
-                }
-                // What the newer version brings, folded until opened.
-                if updates.availableVersion != nil || updates.readyVersion != nil, let notes = updates.availableNotes {
-                    DisclosureGroup(L("변경 사항", "What's new", "新功能")) {
-                        ReleaseNotesText(notes: notes)
-                            .font(.callout)
-                            .padding(.vertical, 6)
-                    }
-                }
-                if updates.availableVersion == nil && updates.readyVersion == nil {
-                    HStack {
-                        Text(updates.isChecking ? L("확인 중…", "Checking…", "正在检查…")
-                             : updates.checkFailed ? L("확인하지 못함. 인터넷 연결을 확인하세요", "Couldn't check. Check your connection", "检查失败，请确认网络连接")
-                             : updates.upToDate ? L("최신 버전입니다", "You're up to date", "已是最新版本")
-                             : L("새 버전 확인", "Check for a new version", "检查新版本"))
-                        Spacer()
-                        Button(L("지금 확인", "Check Now", "立即检查")) { updates.checkNow() }
-                            .disabled(updates.isChecking)
-                    }
-                }
-                // 베타 받기: only when a newer beta is out; what it brings, then whether to install it
-                // (a user's suggestion, 2026-11-14). A release comes later as a normal update.
-                // Not when the update above is that same beta (a beta copy gets the next beta as
-                // an update): one row for it is enough.
-                if let beta = newerBeta, updates.availableVersion != beta.version, updates.readyVersion != beta.version {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L("베타 버전", "Beta", "测试版"))
-                            Text(L("\(beta.version)이 나왔습니다", "\(beta.version) is out", "\(beta.version) 已发布"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button(L("베타 받기", "Get Beta", "获取测试版")) {
-                            updates.clearOfferInstall()
-                            offer = beta
-                        }
-                        .disabled(findingStable || updates.isDownloading || updates.isInstalling)
-                    }
-                }
-                // 정식으로 되돌리기: only while a beta runs; back to the latest release.
-                if UpdateChecker.runningBeta {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L("정식 버전", "Release", "正式版"))
-                            Text(findingStable ? L("확인 중…", "Checking…", "正在检查…")
-                                 : stableMessage ?? L("베타를 그만 쓰고 최신 정식 버전으로 돌아갑니다", "Leave the beta for the latest release", "离开测试版，换回最新正式版"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button(L("정식으로 되돌리기", "Back to Release", "回到正式版")) {
-                            findingStable = true
-                            stableMessage = nil
-                            Task {
-                                let result = await updates.findStable()
-                                findingStable = false
-                                switch result {
-                                case .found(let found):
-                                    updates.clearOfferInstall()
-                                    offer = found
-                                case .none, .failed:
-                                    stableMessage = L("확인하지 못함. 인터넷 연결을 확인하세요", "Couldn't check. Check your connection", "检查失败，请确认网络连接")
-                                }
-                            }
-                        }
-                        .disabled(findingStable || updates.isDownloading || updates.isInstalling)
-                    }
-                }
-            } header: {
-                Text(L("업데이트", "Updates", "更新"))
-            }
+            // Nothing in it works in this fork (`UpdateChecker.isFork`): its releases are upstream's,
+            // another app.
+            if !UpdateChecker.isFork { updateSection }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
@@ -972,7 +880,118 @@ struct AboutSettingsTab: View {
             OfferSheet(offer: found) { offer = nil }
         }
         .task {
+            guard !UpdateChecker.isFork else { return }
             if case .found(let beta) = await updates.findBeta() { newerBeta = beta }
+        }
+    }
+
+    private var updateSection: some View {
+        Section {
+            SettingToggle(L("업데이트 자동으로 받기", "Download updates automatically", "自动下载更新"),
+                          L(UpdateChecker.runningBeta
+                                ? "새 버전을 받아 두고 알림. 베타를 쓰는 중이라 새 베타도 받음"
+                                : "새 버전을 받아 두고 알림",
+                            UpdateChecker.runningBeta
+                                ? "Downloads a new version and tells you. On a beta, new betas too"
+                                : "Downloads a new version and tells you", UpdateChecker.runningBeta
+                                ? "下载新版本并通知你。测试版用户也会收到新测试版"
+                                : "下载新版本并通知你"),
+                          isOn: $settings.checkForUpdates)
+                .onChange(of: settings.checkForUpdates) { _, _ in updates.syncWithSettings() }
+            if settings.checkForUpdates {
+                SettingToggle(L("받은 업데이트 자동으로 설치", "Install downloaded updates automatically", "自动安装已下载的更新"),
+                              L("에이전트가 쉬고 노치가 닫혀 있을 때 앱을 바꾸고 다시 켬. 끄면 재시작 버튼을 누를 때만 설치",
+                                "Replaces the app and reopens it while your agents are idle and the notch is closed. Off, it installs only when you restart for it", "在 Agent 空闲、刘海收起时替换并重新打开 App。关闭后，只在你重启时安装"),
+                              isOn: $settings.autoInstallUpdates)
+                    .onChange(of: settings.autoInstallUpdates) { _, _ in updates.syncAutoInstall() }
+            }
+            if let version = updates.readyVersion {
+                HStack {
+                    Text(L("새 버전 \(version) 준비됨", "Version \(version) is ready", "版本 \(version) 已就绪"))
+                    Spacer()
+                    Button(L("재시작해서 업데이트", "Restart to Update", "重启以更新")) { updates.install() }
+                        .disabled(updates.isInstalling)
+                }
+            } else if let version = updates.availableVersion {
+                HStack {
+                    Text(updates.isDownloading
+                         ? L("새 버전 \(version) 받는 중…", "Downloading version \(version)…", "正在下载版本 \(version)…")
+                         : L("새 버전 \(version)", "Version \(version) available", "有新版本 \(version)"))
+                    Spacer()
+                    // Also the way when this copy can't replace itself (run from a disk image).
+                    Button(L("받기", "Download", "下载")) { NSWorkspace.shared.open(updates.releaseURL) }
+                }
+            }
+            // What the newer version brings, folded until opened.
+            if updates.availableVersion != nil || updates.readyVersion != nil, let notes = updates.availableNotes {
+                DisclosureGroup(L("변경 사항", "What's new", "新功能")) {
+                    ReleaseNotesText(notes: notes)
+                        .font(.callout)
+                        .padding(.vertical, 6)
+                }
+            }
+            if updates.availableVersion == nil && updates.readyVersion == nil {
+                HStack {
+                    Text(updates.isChecking ? L("확인 중…", "Checking…", "正在检查…")
+                         : updates.checkFailed ? L("확인하지 못함. 인터넷 연결을 확인하세요", "Couldn't check. Check your connection", "检查失败，请确认网络连接")
+                         : updates.upToDate ? L("최신 버전입니다", "You're up to date", "已是最新版本")
+                         : L("새 버전 확인", "Check for a new version", "检查新版本"))
+                    Spacer()
+                    Button(L("지금 확인", "Check Now", "立即检查")) { updates.checkNow() }
+                        .disabled(updates.isChecking)
+                }
+            }
+            // 베타 받기: only when a newer beta is out; what it brings, then whether to install it
+            // (a user's suggestion, 2026-11-14). A release comes later as a normal update.
+            // Not when the update above is that same beta (a beta copy gets the next beta as
+            // an update): one row for it is enough.
+            if let beta = newerBeta, updates.availableVersion != beta.version, updates.readyVersion != beta.version {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("베타 버전", "Beta", "测试版"))
+                        Text(L("\(beta.version)이 나왔습니다", "\(beta.version) is out", "\(beta.version) 已发布"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(L("베타 받기", "Get Beta", "获取测试版")) {
+                        updates.clearOfferInstall()
+                        offer = beta
+                    }
+                    .disabled(findingStable || updates.isDownloading || updates.isInstalling)
+                }
+            }
+            // 정식으로 되돌리기: only while a beta runs; back to the latest release.
+            if UpdateChecker.runningBeta {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("정식 버전", "Release", "正式版"))
+                        Text(findingStable ? L("확인 중…", "Checking…", "正在检查…")
+                             : stableMessage ?? L("베타를 그만 쓰고 최신 정식 버전으로 돌아갑니다", "Leave the beta for the latest release", "离开测试版，换回最新正式版"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(L("정식으로 되돌리기", "Back to Release", "回到正式版")) {
+                        findingStable = true
+                        stableMessage = nil
+                        Task {
+                            let result = await updates.findStable()
+                            findingStable = false
+                            switch result {
+                            case .found(let found):
+                                updates.clearOfferInstall()
+                                offer = found
+                            case .none, .failed:
+                                stableMessage = L("확인하지 못함. 인터넷 연결을 확인하세요", "Couldn't check. Check your connection", "检查失败，请确认网络连接")
+                            }
+                        }
+                    }
+                    .disabled(findingStable || updates.isDownloading || updates.isInstalling)
+                }
+            }
+        } header: {
+            Text(L("업데이트", "Updates", "更新"))
         }
     }
 }
@@ -1210,7 +1229,7 @@ struct NotchSettingsTab: View {
             }
 
             Section {
-                foldRow(L("완료", "Done", "完成"), $settings.foldSecondsDone)
+                foldRow(L("응답 대기", "Waiting for you", "等你回应"), $settings.foldSecondsDone)
                 foldRow(L("재생 중", "Now playing", "正在播放"), $settings.foldSecondsMedia)
                 foldRow(L("에어팟", "AirPods", "AirPods"), $settings.foldSecondsAirPods)
                 foldRow(L("에어팟 맥스, 헤드셋, 뚜껑 닫힌 채 낀 에어팟", "AirPods Max, headsets, buds worn with the lid shut", "AirPods Max、头戴耳机，以及合盖时戴着的耳塞"),
@@ -1449,8 +1468,8 @@ private struct AccessibilityMissingRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(L("손쉬운 사용 권한이 없어 아래 키보드 잠금과 볼륨, 밝기 표시 바꾸기와 모니터 소리 줄이기가 동작하지 않습니다",
                        "Without Accessibility, Keyboard lock, the volume and brightness HUD and monitor volume below do nothing", "没有「辅助功能」权限时，键盘锁、音量和亮度提示框以及下面的显示器音量都不起作用"))
-                Text(L("이미 켜져 있는데도 이 줄이 보이면 목록에서 ClangNotch를 −로 지우고 다시 추가",
-                       "If ClangNotch is already on there, remove it with − and add it again", "如果列表里已有 ClangNotch，用 − 删掉后再重新添加"))
+                Text(L("이미 켜져 있는데도 이 줄이 보이면 목록에서 白宫刘海를 −로 지우고 다시 추가",
+                       "If 白宫刘海 is already on there, remove it with − and add it again", "如果列表里已有白宫刘海，用 − 删掉后再重新添加"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1628,9 +1647,9 @@ struct AgentsSettingsTab: View {
                                 .labelsHidden()
                         }
                     }
-                    Text(L("마지막 활동 뒤 이 시간이 지나면 세션이 목록에서 빠짐(1~72시간). Mac을 10분 넘게 꺼 두었다 켜면 한 번 비움. 일하는 중인 세션은 유지. 예약 작업이나 프로그램이 시작한 세션은 끝나고 30분 뒤 빠짐. 우클릭해 고정하면 계속 유지됨",
-                           "A session leaves the list this long after its last activity (1–72 h). Starting the Mac after 10 minutes or more shut down clears the list once. Working sessions stay. One a schedule or a program started leaves 30 min after it finishes. Right-click a session to pin it and it stays",
-                           "会话在最后一次活动后这么久离开列表（1–72 小时）。Mac 关机 10 分钟以上再开机，列表清空一次。工作中的会话会保留。定时任务或程序发起的会话做完 30 分钟后离开。右键点会话可以固定，固定后一直保留"))
+                    Text(L("마지막 활동 뒤 이 시간이 지나면 세션이 목록에서 빠짐(1~72시간). Mac을 시스템 종료하면 목록을 한 번 비우고, 재시동하면 그대로 둠. 일하는 중인 세션은 유지. 예약 작업이나 프로그램이 시작한 세션은 끝나고 30분 뒤 빠짐. 우클릭해 고정하면 계속 유지됨",
+                           "A session leaves the list this long after its last activity (1–72 h). Shutting the Mac down clears the list once, a restart leaves it. Working sessions stay. One a schedule or a program started leaves 30 min after it finishes. Right-click a session to pin it and it stays",
+                           "会话在最后一次活动后这么久离开列表（1–72 小时）。Mac 关机会清空一次列表，重启不清。工作中的会话会保留。定时任务或程序发起的会话做完 30 分钟后离开。右键点会话可以固定，固定后一直保留"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

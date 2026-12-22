@@ -22,6 +22,13 @@ enum BriefClickCheck {
             _ = await until(3) { window.isKeyWindow }
             if !window.isKeyWindow { lines.append("NOTE 简报窗口没成为当前窗口（另一个应用占着前台），点击可能只把它叫到前面") }
 
+            // SwiftUI makes a window's accessibility elements only once the app has been asked through
+            // the accessibility API, as another app asks: until then no button is found in here.
+            await Task.detached {
+                var windows: AnyObject?
+                AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
+            }.value
+
             // Open from the start (`--white-house-read`): its 「简报」 closes it.
             if let back = await button("简报", in: window, within: 10) {
                 click(back, in: window)

@@ -46,7 +46,9 @@ enum DemoMode {
 
 /// Plays one fixed 56-second script on a loop, so a recording can be timed against it.
 /// claude / codex: a first session starts at 2s, a second joins at 9s and asks a question
-/// (질문 드롭다운, NEEDS YOU) from 17s to 25s; they finish (완료 드롭다운) at 30s and 40s.
+/// (질문 드롭다운, NEEDS YOU) from 17s to 25s; they finish at 30–35s and 40s. claude's first leaves a
+/// next step, its second is simply done (the tick, the green dot); codex's the other way round,
+/// its second closing on a question (완료 드롭다운).
 /// both: one Claude session from 2s, one Codex session from 9s; the Claude question is up
 /// from 17s, the Codex one from 24s; they finish at 31s and 36s. A Claude question can be
 /// answered by picking an option in the notch. The last seconds are quiet, for a final look.
@@ -326,7 +328,7 @@ final class DemoDriver {
         let name: String
         var agent: Agent
         let prompt: String
-        let answer: String
+        var answer: String
         var start: TimeInterval
         var end: TimeInterval
         var steps: [Step]
@@ -397,7 +399,7 @@ final class DemoDriver {
         let prism = Script(
             name: "prism-app", agent: .codex,
             prompt: "Build the onboarding screens",
-            answer: "Three onboarding screens added, with skip and progress dots.",
+            answer: "Three onboarding screens added, with skip and progress dots. Should the last one ask to send notifications?",
             start: 9, end: 40, steps: [
                 Step(after: 2, tool: "exec", argument: "ls src/screens"),
                 Step(after: 17, tool: "apply_patch", argument: "src/screens/Onboarding.tsx"),
@@ -423,8 +425,8 @@ final class DemoDriver {
 
         case .ssh:
             // One session on this Mac and one on an SSH host: the remote one shows "SSH · host"
-            // in its row, asks from 17 s (answerable in the notch), and both end on a Done card
-            // (the remote one's button is 확인).
+            // in its row, asks from 17 s (answerable in the notch), and closes on a question, so
+            // its 완료 드롭다운 comes down with 확인 for a button.
             var local = orbit
             local.end = 37
             var remote = lumen
@@ -432,6 +434,7 @@ final class DemoDriver {
             remote.host = "build-box"
             remote.start = 6
             remote.end = 30
+            remote.answer += " Should it follow the system setting?"
             return [local, remote]
         case .many:
             let claudeNames = ["orbit-api", "lumen-web", "nova-docs", "pulse-ios", "relay-bot"]
@@ -516,6 +519,7 @@ final class DemoDriver {
         for script in scripts {
             let progress = max(0, min(t, script.end) - script.start)
             let working = t >= script.start && t < script.end
+            let ended = t >= script.end ? TurnEnd(at: time(script.end)) : nil
             let asking = script.question != nil && script.asks.contains(t) && !answered.contains(script.id)
             // Steps, absolute times: each runs until the next starts, at most 2.5s.
             var active: (Int, Step, TimeInterval)?
@@ -537,11 +541,13 @@ final class DemoDriver {
                 state.cwd = script.path
                 state.entrypoint = entrypoint
                 state.lastUpdateTime = now
+                state.ended = ended
                 state.tokenUsage = ClaudeTokenUsage(inputTokens: 2_400 + Int(progress * 180),
                                                     cacheReadInputTokens: script.nearCompaction
                                                         ? 868_000 + Int(progress * 150) : 30_000 + Int(progress * 2_600),
                                                     cacheCreationInputTokens: 3_100 + Int(progress * 420))
                 state.recentMessages = [ClaudeMessage(role: .user, text: script.prompt)]
+                    + (ended == nil ? [] : [ClaudeMessage(role: .assistant, text: script.answer)])
                 func tool(_ index: Int, _ step: Step, _ begin: TimeInterval) -> ClaudeToolExecution {
                     var tool = ClaudeToolExecution(id: "demo-\(loop)-\(script.name)-\(index)", toolName: step.tool,
                                                    argument: step.argument, startTime: time(begin))
@@ -584,7 +590,9 @@ final class DemoDriver {
                 var state = CodexState()
                 state.model = "gpt-6"
                 state.lastUpdateTime = now
+                state.ended = ended
                 state.lastUserPrompt = script.prompt
+                state.lastAgentMessage = ended.map { _ in script.answer }
                 let tokens = 24_000 + Int(progress * 1_760)
                 state.tokenUsage = CodexTokenUsage(contextTokens: tokens, modelContextWindow: 272_000)
                 func tool(_ index: Int, _ step: Step, _ begin: TimeInterval) -> CodexToolExecution {
@@ -625,7 +633,9 @@ final class DemoDriver {
                 var state = GeminiState()
                 state.model = "gemini-4-neon-high"
                 state.lastUpdateTime = now
+                state.ended = ended
                 state.lastUserPrompt = script.prompt
+                state.lastAnswer = ended.map { _ in script.answer }
                 func tool(_ index: Int, _ step: Step, _ begin: TimeInterval) -> GeminiToolExecution {
                     GeminiToolExecution(id: "demo-\(loop)-\(script.name)-\(index)", name: step.tool,
                                         argument: step.argument, startTime: time(begin))

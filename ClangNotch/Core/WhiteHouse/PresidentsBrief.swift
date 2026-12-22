@@ -149,27 +149,35 @@ enum BriefText {
         } ?? ""
     }
 
-    /// The question a session stopped on: only its last two lines count.
+    /// The question a session stopped on: only its last two lines count, and the last one alone
+    /// when the question has words after it.
     static func lastQuestion(_ text: String?) -> String? {
         guard let text, !text.isEmpty else { return nil }
         return remembered(BriefTextKey(.question, [text])) { question(in: text) }
     }
 
     private static func question(in text: String) -> String? {
-        guard SessionStanding.ending(of: text) != .finished else { return nil }
+        let ending = SessionStanding.ending(of: text)
+        guard ending != .finished else { return nil }
         var clean = replace(SessionStanding.withoutTrailingCitations(text), markdownLink, "$1")
         clean = replace(clean, webAddress, "")
         clean = replace(clean, questionMarks, "")
         let lines = clean.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        for line in lines.suffix(2).reversed() where line.hasSuffix("？") || line.hasSuffix("?") {
+        func fromSentence(before end: String.Index, of line: String) -> String {
             let stops: Set<Character> = ["。", "！", "!", "；", ";"]
-            let sentence = line.lastIndex(where: { stops.contains($0) })
+            let sentence = line[..<end].lastIndex(where: { stops.contains($0) })
                 .map { String(line[line.index(after: $0)...]).trimmingCharacters(in: .whitespaces) } ?? line
             return short(sentence.isEmpty ? line : sentence, 110)
         }
-        return nil
+        for line in lines.suffix(2).reversed() where line.hasSuffix("？") || line.hasSuffix("?") {
+            return fromSentence(before: line.endIndex, of: line)
+        }
+        // One that goes on with how to answer, as the notch counts it (`SessionStanding.ending`).
+        guard case .open(let status) = ending, !status.hasPrefix("没收尾"), let line = lines.last,
+              let mark = line.firstIndex(where: { "？?".contains($0) }) else { return nil }
+        return fromSentence(before: mark, of: line)
     }
 
     static func ago(_ date: Date?, now: Date = Date()) -> String {
@@ -1119,11 +1127,11 @@ final class PresidentsBriefModel: ObservableObject {
         if session.conversationId.hasPrefix("sample") { return }
         #endif
         if let live = session.liveClaude {
-            ClaudeCodeManager.shared.focusIDE(for: live)
+            Task { await SessionWhereabouts.open(.claude, live.id) }
         } else if let live = session.liveCodex {
-            CodexManager.shared.focusApp(for: live)
+            Task { await SessionWhereabouts.open(.codex, live.id) }
         } else if let live = session.liveGemini {
-            GeminiManager.shared.focusApp(for: live.id)
+            Task { await SessionWhereabouts.open(.gemini, live.id) }
         } else {
             switch session.source {
             case .claude:

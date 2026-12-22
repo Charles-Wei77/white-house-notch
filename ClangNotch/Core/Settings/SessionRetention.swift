@@ -1,12 +1,13 @@
 import Foundation
 
 /// Which quiet sessions stay in the Sessions 카드 (설정 › 에이전트 › "세션이 목록에 남는 시간"), as the
-/// user set it on 2026-12-14: a row stays until it is closed by hand (× or right-click), until the
-/// keep time (24 hours unless set) has passed since its last activity, or until the Mac has been
-/// shut down for ten minutes or more. Looking at a conversation takes nothing off: looked at is not
-/// done with. A finished session a schedule or a script started leaves after 30 minutes, as every
-/// row did before. Working and blocked sessions stay whatever this says; pinned ones stay whatever
-/// the time and across a shutdown. Read straight from UserDefaults, under the keys `AppSettings`
+/// user set it on 2026-12-14 and 2026-12-19: a row stays until it is closed by hand (× or
+/// right-click), until the keep time (12 hours unless set) has passed since its last activity, or
+/// until the Mac is shut down; a restart takes nothing off. Nor does looking at a conversation:
+/// looked at is not done with. A finished session a schedule or a script started leaves after 30
+/// minutes, as every row did before, unless an error stopped a schedule's. Working and blocked
+/// sessions stay whatever this says; pinned ones stay whatever the time and across a shutdown,
+/// unseen ones whatever the time. Read straight from UserDefaults, under the keys `AppSettings`
 /// stores them with, so the managers' scans compile without the settings object
 /// (`tests/run_activity_checks.py`).
 enum SessionRetention {
@@ -15,16 +16,12 @@ enum SessionRetention {
     static let closedKey = "closedSessions"
     static let broughtBackKey = "broughtBackSessions"
     static let clearedKey = "sessionsClearedAt"
-    static let bootKey = "sessionsBootTime"
-    static let defaultHours = 24
+    static let defaultHours = 12
     /// Every listed session is watched and has its history loaded, so the time is bounded; the
     /// brief's cabinet looks back as far.
     static let hoursRange = 1...72
     /// How long a finished session a schedule or a script started stays.
     static let automatedKeepSeconds: TimeInterval = 30 * 60
-    /// A shutdown counts once the Mac was off this long: a restart doesn't, nor a start after a
-    /// crash (no shutdown is recorded then).
-    static let shutdownAtLeast: TimeInterval = 10 * 60
 
     /// Seconds a session stays listed after its last activity.
     static var keepSeconds: TimeInterval {
@@ -49,6 +46,10 @@ enum SessionRetention {
     static var pinned: Set<String> {
         Set((UserDefaults.standard.string(forKey: pinnedKey) ?? "").split(separator: "\n").map(String.init))
     }
+
+    /// The conversations that finished and weren't looked at since, by their own ids (a Claude
+    /// transcript's, a Codex thread's): `UnseenFinishes` keeps them and sets this.
+    static var unseen: Set<String> = []
 
     /// Sessions closed by hand (세션 줄의 ×, 우클릭 › 세션 닫기) and when. One stays off the list,
     /// keep time and pin or not, until it has activity later than that; while it works or waits
@@ -78,7 +79,7 @@ enum SessionRetention {
         save(marks, broughtBackKey)
     }
 
-    private static var longestKeep: TimeInterval { TimeInterval(hoursRange.upperBound * 3600) }
+    static var longestKeep: TimeInterval { TimeInterval(hoursRange.upperBound * 3600) }
 
     private static func marks(_ key: String) -> [String: Date] {
         (UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:])
@@ -91,58 +92,14 @@ enum SessionRetention {
 
     // MARK: - 关机清一次
 
-    /// At launch: when the Mac has started since the last launch, and was shut down for ten minutes
-    /// or more in between, every row as it stood is taken off (the user, 2026-12-14: 关机就是没有要做的了).
-    /// The app quitting or being replaced is not the Mac starting; a restart or a start after a crash
-    /// isn't a shutdown. Only the installed copy writes this.
-    static func noteBoot() {
-        guard let boot = BootRecord.bootTime() else { return }
-        let defaults = UserDefaults.standard
-        let known = defaults.double(forKey: bootKey)
-        defaults.set(boot.timeIntervalSince1970, forKey: bootKey)
-        guard known > 0, boot.timeIntervalSince1970 > known + 1 else { return }
-        let previousBoot = Date(timeIntervalSince1970: known)
-        let records = BootRecord.records(after: previousBoot)
-        if clears(previousBoot: previousBoot, boot: boot, shutdowns: records.shutdowns, boots: records.boots) {
-            defaults.set(boot.timeIntervalSince1970, forKey: clearedKey)
-        }
-    }
-
-    /// Whether a shutdown between `previousBoot` and `boot` kept the Mac off for `shutdownAtLeast`:
-    /// until the start that followed it, `boot` itself when none is recorded in between. The app
-    /// may not have run at every start (quit with ⏻), and a start after a crash has no shutdown.
-    static func clears(previousBoot: Date, boot: Date, shutdowns: [Date], boots: [Date]) -> Bool {
-        shutdowns.contains { shutdown in
-            guard shutdown > previousBoot, shutdown < boot else { return false }
-            let next = boots.filter { $0 > shutdown && $0 < boot }.min() ?? boot
-            return next.timeIntervalSince(shutdown) >= shutdownAtLeast
-        }
-    }
-}
-
-/// When this Mac last started (`kern.boottime`) and when it was shut down, as the system's login
-/// records have them (what `last reboot` lists).
-enum BootRecord {
-    static func bootTime() -> Date? {
-        var time = timeval()
-        var size = MemoryLayout<timeval>.stride
-        guard sysctlbyname("kern.boottime", &time, &size, nil, 0) == 0, time.tv_sec > 0 else { return nil }
-        return Date(timeIntervalSince1970: TimeInterval(time.tv_sec))
-    }
-
-    /// Shutdowns and starts recorded after `date`.
-    static func records(after date: Date) -> (shutdowns: [Date], boots: [Date]) {
-        var shutdowns: [Date] = []
-        var boots: [Date] = []
-        setutxent_wtmp(0)
-        defer { endutxent_wtmp() }
-        while let entry = getutxent_wtmp() {
-            let type = Int32(entry.pointee.ut_type)
-            guard type == SHUTDOWN_TIME || type == BOOT_TIME else { continue }
-            let time = Date(timeIntervalSince1970: TimeInterval(entry.pointee.ut_tv.tv_sec))
-            guard time > date else { continue }
-            if type == SHUTDOWN_TIME { shutdowns.append(time) } else { boots.append(time) }
-        }
-        return (shutdowns, boots)
+    /// The app quits. The system says why it asks for that, when it is the one asking: at a shutdown
+    /// every row as it stands is taken off (the user, 2026-12-14: 关机就是没有要做的了; 2026-12-19:
+    /// however short). It can't be called off any more then: an app without a Dock icon is asked once
+    /// all the others have quit (the system's log, 2026-12-17). A restart and a logout take nothing
+    /// off. Nor does a shutdown the app isn't told of (a crash, a forced power-off, the app not
+    /// running): the rows then go by the keep time.
+    static func noteQuit(_ event: NSAppleEventDescriptor?, at now: Date = Date()) {
+        guard event?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.typeCodeValue == OSType(kAEShutDown) else { return }
+        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: clearedKey)
     }
 }

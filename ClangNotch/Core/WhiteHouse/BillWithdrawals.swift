@@ -167,6 +167,10 @@ final class BillWithdrawals: ObservableObject {
         records.removeAll { $0.id == record.id }
         records.append(record)
         save()
+        // "claude:<conversation>", as the brief names its sessions.
+        if let conversation = billId.split(separator: ":", maxSplits: 1).last {
+            UnseenFinishes.shared.see([String(conversation)], "its question was put away")
+        }
         guard let requestId = record.requestId else { return record }
         guard canUndo else {
             undoable[requestId] = nil

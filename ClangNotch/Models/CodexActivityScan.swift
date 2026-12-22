@@ -76,7 +76,7 @@ enum CodexActivityScan {
               counts(type: type, eventType: eventType, turnID: payload["turn_id"] as? String ?? "",
                      assistant: payload["role"] as? String == "assistant", phase: payload["phase"] as? String ?? ""),
               let timestamp = json["timestamp"] as? String else { return nil }
-        return date(timestamp)
+        return JSONLDate.parse(timestamp)
     }
 
     /// A line too long to parse: its start reads `{"timestamp":"…","type":"…","payload":{"type":"…"`.
@@ -90,7 +90,7 @@ enum CodexActivityScan {
         guard counts(type: type, eventType: eventType,
                      turnID: head.contains("\"turn_id\":\"external-import-turn-") ? "external-import-turn-" : "",
                      assistant: head.contains("\"role\":\"assistant\""), phase: phase) else { return nil }
-        return date(timestamp)
+        return JSONLDate.parse(timestamp)
     }
 
     /// A record too long to parse, as a small one with what its start carries: the timestamp,
@@ -131,13 +131,4 @@ enum CodexActivityScan {
               let close = text[open.upperBound...].firstIndex(of: "\"") else { return nil }
         return String(text[open.upperBound..<close])
     }
-
-    private static let fractional: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-    private static let plain = ISO8601DateFormatter()
-
-    private static func date(_ text: String) -> Date? { fractional.date(from: text) ?? plain.date(from: text) }
 }

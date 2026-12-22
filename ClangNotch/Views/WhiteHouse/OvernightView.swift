@@ -89,7 +89,7 @@ struct OvernightList: View {
                         .foregroundStyle(BriefPalette.muted)
                         .padding(.horizontal, 6)
                 } else {
-                    Button { Overnight.shared.markSeen(item.id, at: item.when) } label: { Label("已阅", systemImage: "checkmark") }
+                    Button { markSeen(item) } label: { Label("已阅", systemImage: "checkmark") }
                         .buttonStyle(BriefButtonStyle(kind: .sign, compact: true))
                         .help("看过了：它移到下面的已阅里")
                 }
@@ -102,6 +102,16 @@ struct OvernightList: View {
             Rectangle().fill(BriefPalette.ruleSoft).frame(height: 1)
         }
         .transition(.opacity)
+    }
+
+    /// Read here is read in the notch too.
+    private func markSeen(_ item: OvernightItem) {
+        Overnight.shared.markSeen(item.id, at: item.when)
+        switch item.kind {
+        case .session(let session), .routine(let session, _):
+            UnseenFinishes.shared.see([session.conversationId], "marked read in the brief")
+        default: break
+        }
     }
 
     @ViewBuilder

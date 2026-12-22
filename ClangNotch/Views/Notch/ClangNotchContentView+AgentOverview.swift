@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// The 요약 줄 at the head of the open panel: whether the agents work and how many sessions
-/// do, the sessions per agent, and how many wait on the user. A view of its own, handed the
-/// managers it counts from and the glow the notch's border has.
+/// do, the sessions per agent, and the message box: how many wait on the user, else how many
+/// finished unseen, and a click goes there. A view of its own, handed the managers it counts from
+/// and the glow the notch's border has.
 extension ClangNotchContentView {
     private var overviewHasActivity: Bool {
         (settings.showSourceClaudeCode && claudeHasRealActivity)
@@ -13,7 +14,15 @@ extension ClangNotchContentView {
     var agentOverview: some View {
         AgentOverview(settings: settings, claudeCodeManager: claudeCodeManager, codexManager: codexManager,
                       geminiManager: geminiManager, overviewHasActivity: overviewHasActivity,
-                      overviewGlow: overviewGlow, attentionCount: attentionCount)
+                      overviewGlow: overviewGlow, attention: attentionBadge)
+    }
+
+    private var attentionBadge: AgentOverview.Badge? {
+        let (waiting, finished) = sessionsForYou
+        guard !waiting.isEmpty || !finished.isEmpty else { return nil }
+        let help = (waiting + finished).map { "\(shortName($0))\(L(": ", ": ", "："))\(news(of: $0))" }
+        return AgentOverview.Badge(tally: AttentionTally(waiting: waiting.count, finished: finished.count),
+                                   help: help.joined(separator: "\n")) { go(to: waiting.isEmpty ? finished : waiting) }
     }
 
     /// The 요약 줄 as drawn.
@@ -24,15 +33,52 @@ extension ClangNotchContentView {
         @ObservedObject var geminiManager: GeminiManager
         let overviewHasActivity: Bool
         let overviewGlow: GlowSweepText
-        let attentionCount: Int
+        let attention: Badge?
+
+        /// The message box: what it counts, who they are, and the way there.
+        struct Badge {
+            let tally: AttentionTally
+            let help: String
+            let open: () -> Void
+        }
 
         var body: some View {
             HStack(spacing: 12) {
+                counts
+                    .accessibilityElement(children: .combine)
+                if let attention {
+                    button(attention)
+                        .modifier(Breathing(active: attention.tally.waiting > 0))
+                        .help(attention.help)
+                }
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+        }
+
+        private func button(_ badge: Badge) -> some View {
+            Button(action: badge.open) {
+                HStack(spacing: 5) {
+                    AttentionSign(tally: badge.tally, place: .overview)
+                    Text("\(badge.tally.count)")
+                        .foregroundStyle(badge.tally.tint)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(Capsule().fill(badge.tally.waiting > 0 ? .red.opacity(0.18) : NotchPalette.ink.opacity(0.08)))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(NotchPressButtonStyle())
+            .accessibilityLabel(badge.help)
+        }
+
+        private var counts: some View {
+            HStack(spacing: 12) {
                 // How many sessions are working right now.
-                let working = (settings.showSourceClaudeCode
-                               ? claudeCodeManager.availableSessions.filter { claudeCodeManager.sessionStates[$0.id]?.isActive == true }.count : 0)
-                    + (settings.showSourceCodex
-                       ? codexManager.availableSessions.filter { codexManager.sessionStates[$0.id]?.isActive == true }.count : 0)
+                let working = (settings.showSourceClaudeCode ? claudeCodeManager.workingCount : 0)
+                    + (settings.showSourceCodex ? codexManager.workingCount : 0)
                     + (settings.showSourceGemini ? geminiManager.workingCount : 0)
                 let glow = overviewGlow
                 HStack(spacing: 6) {
@@ -65,21 +111,7 @@ extension ClangNotchContentView {
                     overviewAgentCount(Image("GeminiIcon").resizable(), count)
                         .help(L("Antigravity 세션 \(count)", "Antigravity sessions: \(count)", "Antigravity 会话：\(count)"))
                 }
-                if attentionCount > 0 {
-                    Label("\(attentionCount)", systemImage: "bubble.left.and.exclamationmark.bubble.right")
-                        .foregroundStyle(.red)
-                        .padding(.horizontal, 10)
-                        .frame(height: 24)
-                        .background(Capsule().fill(Color.red.opacity(0.18)))
-                        .modifier(Breathing(active: true))
-                        .help(L("답변·승인 대기", "Waiting for your response", "等你回应"))
-                }
             }
-            .font(.system(size: 13, weight: .semibold))
-            .monospacedDigit()
-            .lineLimit(1)
-            .fixedSize()
-            .accessibilityElement(children: .combine)
         }
 
         private func overviewAgentCount(_ logo: some View, _ count: Int) -> some View {

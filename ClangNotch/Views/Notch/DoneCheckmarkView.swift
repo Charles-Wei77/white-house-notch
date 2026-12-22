@@ -6,7 +6,7 @@ struct DoneCheckmarkView: View {
     static let size: CGFloat = 14
 
     let color: Color
-    /// Wing size by default; the 완료 드롭다운 draws it larger. Strokes scale with it.
+    /// Wing size by default; the copy orb draws it its own size. Strokes scale with it.
     var size: CGFloat = Self.size
     private var unit: CGFloat { size / Self.size }
 

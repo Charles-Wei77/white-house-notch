@@ -8,8 +8,15 @@ private struct UnifiedWorkspaceGroup: Identifiable {
     var gemini: [GeminiSession] = []
 
     var id: String { path }
+    var sessionIDs: [String] { claude.map(\.id) + codex.map(\.id) + gemini.map(\.id) }
     /// One row per session (a folder can hold several).
     var rowID: String { claude.first?.id ?? codex.first.map { "codex-\($0.id)" } ?? gemini.first.map { "gemini-\($0.id)" } ?? path }
+}
+
+/// The rows the 요약 줄's message box means: the list comes to its top and they light up, once.
+struct PointedOutRows: Equatable {
+    let id = UUID()
+    let rows: Set<String>
 }
 
 struct ClaudeSessionListView: View {
@@ -18,7 +25,10 @@ struct ClaudeSessionListView: View {
     @ObservedObject private var geminiManager = GeminiManager.shared
     /// What the sessions have handed to Codex and Gemini, hung under each like its subagents.
     @ObservedObject private var handoffs = HandoffManager.shared
-    /// A row opens its 세션 화면.
+    @ObservedObject private var unseen = UnseenFinishes.shared
+    let pointedOut: PointedOutRows?
+    /// A row opens its 세션 화면; one that finished unseen, the conversation itself.
+    let onOpen: (SessionDetailTarget) -> Void
     let onSelect: (SessionDetailTarget) -> Void
     @State private var listAppearedAt = Date()
     /// The rows the list had when it opened: those that join later are not new.
@@ -44,8 +54,11 @@ struct ClaudeSessionListView: View {
         let chrome: CGFloat = 8 + 26 + 8 + 8 + 16
         // The app capsule ("Terminal", "Cursor", "SSH · host"): icon, label and padding.
         let appCapsule: CGFloat = 5 + 70
-        func row(title: String?, folder: String, startedBy: String?, badge: String) -> CGFloat {
-            let titleLine = (title.map { width($0, 12, .semibold) } ?? width(folder, 13, .semibold))
+        let signed = Set(UnseenFinishes.shared.rows.keys).union(manager.sessionsWaitingOnYou.map(\.id))
+            .union(codexManager.sessionsWaitingOnYou.map(\.id)).union(GeminiManager.shared.sessionsWaitingOnYou.map(\.id))
+        func row(_ id: String, title: String?, folder: String, startedBy: String?, badge: String) -> CGFloat {
+            let titleLine = (signed.contains(id) ? AttentionSign.Place.row.width + 5 : 0)
+                + (title.map { width($0, 12, .semibold) } ?? width(folder, 13, .semibold))
                 + 5 + 15 + width(badge, 10, .medium) + appCapsule
             let folderLine = title == nil ? 0
                 : 14 + width(folder, 10, .regular) + (startedBy.map { 6 + width($0, 10, .regular) } ?? 0)
@@ -55,19 +68,19 @@ struct ClaudeSessionListView: View {
         if claude {
             for session in manager.availableSessions {
                 let state = manager.sessionStates[session.id]
-                widest = max(widest, row(title: state?.name, folder: SessionFolder(path: session.workspacePath ?? "").label,
+                widest = max(widest, row(session.id, title: state?.name, folder: SessionFolder(path: session.workspacePath ?? "").label,
                                          startedBy: state?.origin?.label, badge: "Claude"))
             }
         }
         if codex {
             for session in codexManager.availableSessions {
-                widest = max(widest, row(title: codexManager.threadNames[session.id], folder: SessionFolder(path: session.cwd).label,
+                widest = max(widest, row(session.id, title: codexManager.threadNames[session.id], folder: SessionFolder(path: session.cwd).label,
                                          startedBy: codexStartedBy(session, codexManager), badge: "Codex"))
             }
         }
         if gemini {
             for session in GeminiManager.shared.availableSessions {
-                widest = max(widest, row(title: session.title, folder: session.cwd.isEmpty ? SessionFolder.noFolder : SessionFolder(path: session.cwd).label,
+                widest = max(widest, row(session.id, title: session.title, folder: session.cwd.isEmpty ? SessionFolder.noFolder : SessionFolder(path: session.cwd).label,
                                          startedBy: nil, badge: AgentKind.gemini.name))
             }
         }
@@ -102,11 +115,11 @@ struct ClaudeSessionListView: View {
                 .padding(.vertical, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                let rows = frozen(groups.flatMap { group in
+                let rows = frozen(yoursFirst(groups.flatMap { group in
                     group.claude.map { UnifiedWorkspaceGroup(path: group.path, claude: [$0]) }
                         + group.codex.map { UnifiedWorkspaceGroup(path: group.path, codex: [$0]) }
                         + group.gemini.map { UnifiedWorkspaceGroup(path: group.path, gemini: [$0]) }
-                })
+                }))
                 let settled = settledSessionIDs
                 let opening = Date().timeIntervalSince(listAppearedAt) <= 0.6
                 VStack(spacing: 8) {
@@ -114,8 +127,8 @@ struct ClaudeSessionListView: View {
                         let fresh = !listedRows.contains(row.rowID)
                         VStack(spacing: 3) {
                             UnifiedWorkspaceSessionRow(
-                                group: row,
-                                onSelect: onSelect, manager: manager, codexManager: codexManager,
+                                group: row, attention: attention(row), isUnseen: isUnseen(row),
+                                onOpen: onOpen, onSelect: onSelect, manager: manager, codexManager: codexManager,
                                 geminiManager: geminiManager,
                                 settledCount: settled.count,
                                 // Counted again at the click: a row may have been written to since.
@@ -128,7 +141,9 @@ struct ClaudeSessionListView: View {
                         // past that the wait would be noticeable). A session that shows up
                         // later, with the list already open, swells once to say it's new.
                         .popIn(.rise, delay: Double(min(index, 8)) * 0.035, active: opening || fresh)
-                        .newHighlight(cornerRadius: 9, active: !opening && fresh)
+                        .newHighlight(cornerRadius: 9, active: !opening && fresh, swell: 1.02,
+                                      pointedOut: pointedOut.flatMap { $0.rows.isDisjoint(with: row.sessionIDs) ? nil : $0.id },
+                                      pointedOutDelay: opening ? 0.6 : 0.15)
                     }
                 }
                 .onAppear {
@@ -174,6 +189,7 @@ struct ClaudeSessionListView: View {
     }
 
     private func closeSessions(_ ids: [String]) {
+        unseen.see(ids, "closed by hand")
         SessionRetention.close(ids)
         manager.scanForSessions()
         codexManager.scanForSessions()
@@ -182,6 +198,15 @@ struct ClaudeSessionListView: View {
     private var unifiedGroups: [UnifiedWorkspaceGroup] {
         var grouped: [String: UnifiedWorkspaceGroup] = [:]
         let broughtBack = SessionRetention.broughtBack
+        // Resolving a path asks the disk, and most sessions share a few folders: once each here.
+        var resolved: [String: String] = [:]
+        func normalizedPath(_ path: String) -> String {
+            guard !path.isEmpty else { return L("알 수 없음", "Unknown", "未知") }
+            if let known = resolved[path] { return known }
+            let real = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+            resolved[path] = real
+            return real
+        }
 
         for session in manager.availableSessions where AppSettings.shared.showSourceClaudeCode {
             let path = normalizedPath(session.workspacePath ?? "")
@@ -206,24 +231,39 @@ struct ClaudeSessionListView: View {
         // Working folders first, in name order: sorting them by last activity swapped two
         // busy rows every time either wrote a line. Idle ones keep most recent first, which
         // holds still because they write nothing. The path breaks ties.
-        return grouped.values.sorted { lhs, rhs in
-            // Folders with a session waiting on you come first, then working ones.
-            let lhsWaiting = needsYou(lhs), rhsWaiting = needsYou(rhs)
-            if lhsWaiting != rhsWaiting { return lhsWaiting }
-            let lhsActive = isActive(lhs), rhsActive = isActive(rhs)
-            if lhsActive != rhsActive { return lhsActive }
-            if !lhsActive {
-                let lhsActivity = latestActivity(for: lhs, broughtBack: broughtBack)
-                let rhsActivity = latestActivity(for: rhs, broughtBack: broughtBack)
-                if lhsActivity != rhsActivity { return lhsActivity > rhsActivity }
-            }
-            return lhs.path.localizedStandardCompare(rhs.path) == .orderedAscending
-        }
+        // Each folder's standing is worked out once, not again at every comparison.
+        return grouped.values.map { group in
+            let active = isActive(group)
+            return (group: group, active: active,
+                    latest: active ? .distantPast : latestActivity(for: group, broughtBack: broughtBack))
+        }.sorted { lhs, rhs in
+            if lhs.active != rhs.active { return lhs.active }
+            if lhs.latest != rhs.latest { return lhs.latest > rhs.latest }
+            return lhs.group.path.localizedStandardCompare(rhs.group.path) == .orderedAscending
+        }.map(\.group)
     }
 
-    private func normalizedPath(_ path: String) -> String {
-        guard !path.isEmpty else { return L("알 수 없음", "Unknown", "未知") }
-        return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+    /// The rows with something for you first, as the message box counts them; the rest as their
+    /// folders stand. By the row, not its folder: the box's click leads to the top of the list.
+    private func yoursFirst(_ rows: [UnifiedWorkspaceGroup]) -> [UnifiedWorkspaceGroup] {
+        rows.enumerated().map { place, row in
+            let attention = attention(row)
+            return (row: row, rank: attention.waiting > 0 ? 0 : attention.finished > 0 ? 1 : 2, place: place)
+        }
+        .sorted { ($0.rank, $0.place) < ($1.rank, $1.place) }
+        .map(\.row)
+    }
+
+    /// The row's own message box (`ClangNotchContentView.sessionsForYou`).
+    private func attention(_ row: UnifiedWorkspaceGroup) -> AttentionTally {
+        if needsYou(row) { return AttentionTally(waiting: 1) }
+        guard let end = row.sessionIDs.lazy.compactMap({ unseen.rows[$0]?.end }).first else { return AttentionTally() }
+        return end.failed ? AttentionTally(waiting: 1) : AttentionTally(finished: 1)
+    }
+
+    /// 没看, and nothing asked: a click goes to the conversation itself.
+    private func isUnseen(_ row: UnifiedWorkspaceGroup) -> Bool {
+        row.sessionIDs.contains { unseen.rows[$0] != nil } && !needsYou(row)
     }
 
     /// Keeps the captured order while hovering; rows that appeared since go last.
@@ -241,6 +281,7 @@ struct ClaudeSessionListView: View {
             manager.sessionsNeedingPermission.contains { $0.id == session.id }
                 || manager.sessionStates[session.id]?.standing.waitsOnYou == true
         } || group.codex.contains { codexManager.sessionStates[$0.id]?.standing.waitsOnYou == true }
+            || group.gemini.contains { geminiManager.sessionStates[$0.id]?.standing.waitsOnYou == true }
     }
 
     private func isActive(_ group: UnifiedWorkspaceGroup) -> Bool {
@@ -280,6 +321,9 @@ struct ClaudeSessionListView: View {
 
 private struct UnifiedWorkspaceSessionRow: View {
     let group: UnifiedWorkspaceGroup
+    let attention: AttentionTally
+    let isUnseen: Bool
+    let onOpen: (SessionDetailTarget) -> Void
     let onSelect: (SessionDetailTarget) -> Void
     @ObservedObject var manager: ClaudeCodeManager
     @ObservedObject var codexManager: CodexManager
@@ -343,6 +387,7 @@ private struct UnifiedWorkspaceSessionRow: View {
     private var nextStep: String? {
         group.claude.lazy.compactMap { manager.sessionStates[$0.id] }.first { $0.standing == .asked }?.result
             ?? group.codex.lazy.compactMap { codexManager.sessionStates[$0.id] }.first { $0.standing == .asked }?.result
+            ?? group.gemini.lazy.compactMap { geminiManager.sessionStates[$0.id]?.leftOpen }.first
     }
 
     /// Subagents the session is running now; each also has its own 서브에이전트 줄 below.
@@ -455,7 +500,7 @@ private struct UnifiedWorkspaceSessionRow: View {
 
     /// 세션 고정: the row stays in the list whatever 쉬는 세션이 목록에 남는 시간 says
     /// (`SessionRetention`). Every session the row holds is pinned.
-    private var sessionIDs: [String] { group.claude.map(\.id) + group.codex.map(\.id) + group.gemini.map(\.id) }
+    private var sessionIDs: [String] { group.sessionIDs }
     private var pinnedIDs: Set<String> { Set(settings.pinnedSessionIDs.split(separator: "\n").map(String.init)) }
     private var isPinned: Bool { sessionIDs.contains(where: pinnedIDs.contains) }
 
@@ -480,6 +525,7 @@ private struct UnifiedWorkspaceSessionRow: View {
     /// Takes the row off the list until its session is written to again (`SessionRetention.closed`).
     private func close() {
         if isPinned { settings.pinnedSessionIDs = pinnedIDs.subtracting(sessionIDs).sorted().joined(separator: "\n") }
+        UnseenFinishes.shared.see(sessionIDs, "closed by hand")
         SessionRetention.close(sessionIDs)
         manager.scanForSessions()
         codexManager.scanForSessions()
@@ -493,14 +539,15 @@ private struct UnifiedWorkspaceSessionRow: View {
 
     var body: some View {
         Button {
+            let show = isUnseen ? onOpen : onSelect
             if let session = group.claude.first {
                 manager.selectSession(session)
-                onSelect(SessionDetailTarget(agent: .claude, sessionId: session.id))
+                show(SessionDetailTarget(agent: .claude, sessionId: session.id))
             } else if let session = group.codex.first {
                 codexManager.selectSession(session)
-                onSelect(SessionDetailTarget(agent: .codex, sessionId: session.id))
+                show(SessionDetailTarget(agent: .codex, sessionId: session.id))
             } else if let session = group.gemini.first {
-                onSelect(SessionDetailTarget(agent: .gemini, sessionId: session.id))
+                show(SessionDetailTarget(agent: .gemini, sessionId: session.id))
             }
         } label: {
             HStack(spacing: 8) {
@@ -529,6 +576,11 @@ private struct UnifiedWorkspaceSessionRow: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
+                        if !attention.isEmpty {
+                            AttentionSign(tally: attention)
+                                .accessibilityLabel(isUnseen ? L("아직 안 봄", "Not seen yet", "没看")
+                                                    : L("응답 대기", "Waiting for you", "等你回应"))
+                        }
                         Text(sessionTitle ?? folderLabel)
                             .font(.system(size: sessionTitle == nil ? 13 : 12, weight: .semibold))
                             .foregroundColor(.primary)
@@ -627,7 +679,8 @@ private struct UnifiedWorkspaceSessionRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(L("세션 진행 보기", "Show session progress", "显示会话进度"))
+        .help(isUnseen ? L("대화 열기", "Open the conversation", "打开这个对话")
+              : L("세션 진행 보기", "Show session progress", "显示会话进度"))
         .overlay(alignment: .topTrailing) {
             if hovering, canClose {
                 Button(action: close) {

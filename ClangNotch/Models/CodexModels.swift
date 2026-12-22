@@ -18,6 +18,17 @@ struct CodexSession: Identifiable, Equatable {
     var originator: String = ""
     var source: String = ""
 
+    /// A rollout's name without the page Codex 0.177 adds to the file it carries a long thread on
+    /// in ("rollout-<time>-<thread>_<page>.jsonl", `history_base` in its first line): it ends with
+    /// the thread id, as "rollout-<time>-<thread>.jsonl" does. Read on every scan without opening
+    /// the file; its first line says `id` again.
+    static func rolloutStem(_ fileName: String) -> Substring {
+        var name = Substring(fileName)
+        if name.hasSuffix(".jsonl") { name = name.dropLast(6) }
+        if let page = name.firstIndex(of: "_") { name = name[..<page] }
+        return name
+    }
+
     // An internal review is never a user task, even if its report ends in a question.
     static func isAutomaticReview(_ metadata: [String: Any]) -> Bool {
         let source = metadata["source"] as? [String: Any]
@@ -157,6 +168,8 @@ struct CodexState: Equatable {
     /// tracing outline counts its lap from here.
     var turnStartTime: Date?
 
+    var ended: TurnEnd?
+
     /// The unanswered question as the transcript has it, also when withdrawn.
     var inputRequest: CodexInputRequest?
     /// Interactive question waiting for an answer in Codex
@@ -181,7 +194,10 @@ struct CodexState: Equatable {
 
     /// The current turn's final answer: `task_complete.last_agent_message`, else the last
     /// assistant message that wasn't commentary. Cleared when a new turn starts.
-    var lastAgentMessage: String?
+    var lastAgentMessage: String? {
+        // As `ClaudeMessage.text`: converted once, here.
+        didSet { lastAgentMessage?.makeContiguousUTF8() }
+    }
 
     // Convenience accessors
     var hasActiveTools: Bool { !activeTools.isEmpty }

@@ -25,13 +25,15 @@ struct GeminiTurns {
 
     struct Held: Equatable {
         let started: Date?
-        /// Ended the usual way (`NO_TOOL_CALL`), so it gets a Done once released.
-        let normal: Bool
+        /// Closed with an answer (`NO_TOOL_CALL`): a finish once released.
+        let answered: Bool
     }
 
-    /// A turn that ended normally: a Done.
+    /// A turn that closed with an answer.
     struct Finish: Equatable {
         let id: String
+        /// nil for one that ran since before this app did, its `Stop` all that was heard: it gets
+        /// no Done, but its answer is read like any other's.
         let elapsed: TimeInterval?
     }
 
@@ -83,12 +85,11 @@ struct GeminiTurns {
                 state.activeTool = nil
             }
         case "Stop":
-            let normal = state.isTurnInProgress && json["terminationReason"] as? String == "NO_TOOL_CALL"
+            let turn = Held(started: state.turnStartTime, answered: json["terminationReason"] as? String == "NO_TOOL_CALL")
             if json["fullyIdle"] as? Bool == false, waitsOnSubagents(id) {
-                held[id] = Held(started: state.turnStartTime, normal: normal)
-            } else {
-                if normal { finishes.append(Finish(id: id, elapsed: state.turnStartTime.map { now.timeIntervalSince($0) })) }
-                end(&state)
+                held[id] = turn
+            } else if let finish = close(turn, of: id, &state, at: now) {
+                finishes.append(finish)
             }
         default:
             break
@@ -149,6 +150,7 @@ struct GeminiTurns {
     private func start(_ state: inout GeminiState, at now: Date) {
         state.isTurnInProgress = true
         state.turnStartTime = now
+        state.ended = nil
         state.activeTool = nil
     }
 
@@ -158,14 +160,20 @@ struct GeminiTurns {
         state.activeTool = nil
     }
 
+    private func close(_ turn: Held, of id: String, _ state: inout GeminiState, at now: Date) -> Finish? {
+        end(&state)
+        guard turn.answered else { return nil }
+        state.ended = TurnEnd(at: now)
+        return Finish(id: id, elapsed: turn.started.map { now.timeIntervalSince($0) })
+    }
+
     /// Held turns whose subagents have all stopped end now.
     private mutating func releaseHeld(at now: Date) -> [Finish] {
         var finishes: [Finish] = []
         for (id, hold) in held.sorted(by: { $0.key < $1.key }) where !waitsOnSubagents(id) {
             held[id] = nil
             guard var state = states[id] else { continue }
-            if hold.normal { finishes.append(Finish(id: id, elapsed: hold.started.map { now.timeIntervalSince($0) })) }
-            end(&state)
+            if let finish = close(hold, of: id, &state, at: now) { finishes.append(finish) }
             states[id] = state
         }
         return finishes

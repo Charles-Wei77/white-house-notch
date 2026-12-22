@@ -37,23 +37,36 @@ struct NewHighlight: ViewModifier {
     var cornerRadius: CGFloat
     var delay: Double = 0
     var active = true
+    /// How far it swells: less for a whole row, which else runs past its card.
+    var swell: CGFloat = 1.06
+    /// "This is the one": the same once more for each new value, after `pointedOutDelay`.
+    var pointedOut: UUID? = nil
+    var pointedOutDelay: Double = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lit = false
 
     func body(content: Content) -> some View {
         content
-            .scaleEffect(lit ? 1.06 : 1)
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .stroke(NotchPalette.ink.opacity(lit ? 0.75 : 0), lineWidth: 1.5)
             )
+            .scaleEffect(lit && !reduceMotion ? swell : 1)
             .task {
                 guard active, !reduceMotion else { return }
-                try? await Task.sleep(for: .seconds(delay))
-                withAnimation(.spring(response: 0.25, dampingFraction: 0.55)) { lit = true }
-                try? await Task.sleep(for: .seconds(0.45))
-                withAnimation(.easeOut(duration: 0.3)) { lit = false }
+                await light(after: delay)
             }
+            .task(id: pointedOut) {
+                guard pointedOut != nil else { return }
+                await light(after: pointedOutDelay)
+            }
+    }
+
+    private func light(after delay: Double) async {
+        try? await Task.sleep(for: .seconds(delay))
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.55)) { lit = true }
+        try? await Task.sleep(for: .seconds(0.45))
+        withAnimation(.easeOut(duration: 0.3)) { lit = false }
     }
 }
 
@@ -79,8 +92,10 @@ extension View {
         modifier(PopIn(style: style, delay: delay, active: active))
     }
 
-    func newHighlight(cornerRadius: CGFloat, delay: Double = 0, active: Bool = true) -> some View {
-        modifier(NewHighlight(cornerRadius: cornerRadius, delay: delay, active: active))
+    func newHighlight(cornerRadius: CGFloat, delay: Double = 0, active: Bool = true, swell: CGFloat = 1.06,
+                      pointedOut: UUID? = nil, pointedOutDelay: Double = 0) -> some View {
+        modifier(NewHighlight(cornerRadius: cornerRadius, delay: delay, active: active, swell: swell,
+                              pointedOut: pointedOut, pointedOutDelay: pointedOutDelay))
     }
 }
 

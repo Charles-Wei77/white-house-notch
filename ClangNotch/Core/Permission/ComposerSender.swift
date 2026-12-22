@@ -56,7 +56,6 @@ enum ComposerSender {
 
     /// The app's link and title for a desktop-app session (`local_…`); nil when the title is
     /// missing or another live session in the app has the same one, so it can't be told apart.
-    @MainActor
     static func claudeTarget(desktopSession: String) -> Target? {
         guard let link = SessionAppLauncher.claudeLink(session: desktopSession),
               let title = SessionAppResolver.claudeDesktopTitle(session: desktopSession) else { return nil }
@@ -198,7 +197,7 @@ enum ComposerSender {
                 composers.append(element)
             }
         }
-        guard pages.contains(where: { AttentionRule.pageTitle($0, is: title) }) else {
+        guard pages.contains(where: { isPage($0, of: title) }) else {
             return .failure(pages.isEmpty ? .noComposer : .otherSession)
         }
         // A second session side by side: which composer is whose can't be told.
@@ -210,6 +209,13 @@ enum ComposerSender {
             return .failure(.typing)
         }
         return .success(composer)
+    }
+
+    /// "<title> - Claude Code": a page's title less the app's own suffix.
+    private static func isPage(_ page: String, of title: String) -> Bool {
+        if page == title { return true }
+        guard let dash = page.range(of: " - ", options: .backwards) else { return false }
+        return page[..<dash.lowerBound] == title
     }
 
     /// The side-chat panel has a composer of its own (labelled 支线对话提示词, the session's own

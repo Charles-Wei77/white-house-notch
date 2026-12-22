@@ -55,10 +55,8 @@ let expandedNotchInset: CGFloat = 35
 let notchCloseDuration: TimeInterval = 0.3
 let notchCloseAnimation = Animation.timingCurve(0.25, 0.8, 0.35, 1, duration: notchCloseDuration)
 
-/// A dropdown going away: slower and eased at both ends. With `notchCloseAnimation` it lost
-/// 80% of its height in the first few frames and read as cut off.
+/// How long a dropdown takes to go away (`NotchShell.Fold.dropdown`).
 let dropdownFoldDuration: TimeInterval = 0.45
-let dropdownFoldAnimation = Animation.timingCurve(0.4, 0, 0.2, 1, duration: dropdownFoldDuration)
 
 /// The closed wings growing or shrinking for a new label. The black surface, the glow and
 /// the wing content all use this one curve, so the content never lands before its edge.

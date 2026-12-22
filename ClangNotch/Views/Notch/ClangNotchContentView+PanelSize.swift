@@ -49,8 +49,7 @@ extension ClangNotchContentView {
         let label = ceil((selected.label as NSString).size(withAttributes: [
             .font: NSFont.systemFont(ofSize: 11, weight: .semibold)
         ]).width)
-        let dot: CGFloat = attentionCount > 0 && modes.contains(.ai) ? 15 : 0
-        return CGFloat(modes.count) * 38 + CGFloat(modes.count - 1) * 4 + 10 + label + dot
+        return CGFloat(modes.count) * 38 + CGFloat(modes.count - 1) * 4 + 10 + label
     }
 
     /// The Agents tab: its widest 세션 줄 inside its card. A question, a permission, bills or

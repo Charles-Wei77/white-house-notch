@@ -89,30 +89,68 @@ struct NotchLayoutChecks {
         }
         let chrome = NotchChromeFixture()
         check(!chrome.baseNotchActive, "A closed idle notch must remain transparent")
-        chrome.codexManager.pendingInputRequests = [request("답변 대기")]
-        check(chrome.baseNotchActive, "A Codex question must keep the closed notch background visible without active work")
-        chrome.settings.showSourceCodex = false
-        check(!chrome.baseNotchActive, "A hidden Codex source must not keep the background visible")
-        chrome.settings.showSourceCodex = true
-        chrome.codexManager.pendingInputRequests.removeAll()
-        check(!chrome.baseNotchActive, "Finishing the question must release the idle background")
+        chrome.closedTally = AttentionTally(waiting: 1)
+        check(chrome.baseNotchActive, "What waits on the user must keep the closed notch background visible without active work")
+        chrome.closedTally = AttentionTally(finished: 1)
+        check(chrome.baseNotchActive, "So must a conversation that finished unseen")
+        chrome.closedTally = AttentionTally()
+        check(!chrome.baseNotchActive, "Nothing left for the user must release the idle background")
         chrome.doneFlash = 1
         check(chrome.baseNotchActive, "A Done flash must draw the closed notch background after work ends")
         chrome.doneFlash = nil
+
+        // Whom the message box counts: each conversation once, red before green.
+        let tally = TallyFixture()
+        check(tally.closedTally.isEmpty)
+        tally.claudeCodeManager.sessionsWaitingOnYou = [FixtureSession(id: "asks")]
+        tally.codexManager.sessionsWaitingOnYou = [FixtureSession(id: "thread")]
+        func ended(_ minutesAgo: Double, failed: Bool = false) -> TallyFixture.Unseen.Row {
+            .init(agent: .claude, end: TurnEnd(at: Date(timeIntervalSinceNow: -60 * minutesAgo), failed: failed))
+        }
+        tally.unseen.rows = ["asks": ended(1), "older": ended(30), "failed": ended(20, failed: true), "latest": ended(2)]
+        check(tally.sessionsForYou.waiting.map(\.sessionId) == ["asks", "thread", "failed"],
+              "Those that wait on the user, then those an error stopped unseen")
+        check(tally.sessionsForYou.finished.map(\.sessionId) == ["latest", "older"], "The rest that finished unseen, the latest first")
+        check(tally.closedTally == AttentionTally(waiting: 3, finished: 2))
+        tally.settings.showSourceCodex = false
+        check(tally.closedTally.waiting == 2, "A hidden source has nothing for the user")
+        tally.claudeCodeManager.sessionStates["asks"] = {
+            var state = ClaudeCodeState()
+            state.needsPermission = true
+            return state
+        }()
+        check(tally.closedTally.waiting == 2)
+        tally.settings.showPermissionIndicator = false
+        check(tally.closedTally.waiting == 1 && tally.sessionsForYou.waiting.count == 2,
+              "With 显示权限提示 off a permission isn't told outside; the open notch still has it")
+
+        // 紧凑侧翼: what waits on the user is the message box's alone.
+        let box = AttentionSign.Place.closedNotch.width
         let wings = ClosedWingFixture()
         wings.codexManager.pendingInputRequests = [request("Codex 답변 대기")]
-        let compactQuestion = wings.layout()
-        let compactIcon = ClosedAgentIconStack.iconSize
-        check(compactQuestion.leftVisible && compactQuestion.leftWidth == compactIcon && compactQuestion.rightWidth == compactIcon,
-              "A lone question uses icon-width marks in compact wings")
+        wings.closedTally = AttentionTally(waiting: 1)
+        let question = wings.layout()
+        check(!question.leftVisible && question.rightWidth == 0 && question.wholeRight == box, "A lone question is the box at the right edge")
+        wings.codexManager.state.isThinking = true
+        let midTurn = wings.layout()
+        check(midTurn.leftVisible && midTurn.leftWidth == ClosedAgentIconStack.iconSize && midTurn.wholeRight == box,
+              "A turn stopped for the user keeps its agent's icon, without a number: nothing is at work")
+        wings.claudeCodeManager.state.isThinking = true
+        let beside = wings.layout()
+        check(beside.claudeOnRight && beside.leftWidth == ClosedAgentIconStack.iconSize && beside.rightWidth > ClosedAgentIconStack.iconSize
+              && beside.wholeRight == beside.rightWidth + 6 + box, "Beside it Claude's own wing and number stay, then the box")
+        wings.claudeCodeManager.state.isThinking = false
+        wings.codexManager.state.isThinking = false
+        wings.closedTally = AttentionTally()
 
         // The text widths below belong to the full wings (紧凑侧翼 off).
         wings.settings.compactWings = false
-        check(wings.layout().leftVisible && wings.layout().leftWidth < 80 && wings.layout().rightWidth == 58, "A lone question keeps the compact Answer wing and a short Waiting on the left")
+        let answer = ceil(("Answer" as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 9, weight: .medium)]).width)
+        check(wings.layout().leftVisible && wings.layout().leftWidth < 80 && wings.layout().rightWidth == answer, "A lone question keeps the compact Answer wing and a short Waiting on the left")
         wings.claudeCodeManager.state.isThinking = true
         let waitingWithClaude = wings.layout()
         check(waitingWithClaude.leftVisible && waitingWithClaude.claudeOnRight, "A waiting Codex question must not hide Claude's normal right wing")
-        check(waitingWithClaude.leftWidth == 58 && waitingWithClaude.rightWidth > 58, "Answer and Claude must each reserve their own content width")
+        check(waitingWithClaude.leftWidth == answer && waitingWithClaude.rightWidth > answer, "Answer and Claude must each reserve their own content width")
         wings.settings.showSourceCodex = false
         check(wings.layout().leftVisible && !wings.layout().claudeOnRight, "A hidden Codex source must leave Claude in its single-agent layout")
         wings.settings.showSourceCodex = true
@@ -122,14 +160,14 @@ struct NotchLayoutChecks {
         let claudeWait = ClaudeInputRequest(id: "claude-wait", input: ["questions": [["question": "Claude 답변 대기"]]])
         wings.claudeCodeManager.pendingInputRequests = [claudeWait]
         wings.claudeCodeManager.state.activeTools = [ClaudeToolExecution(id: "claude-wait", toolName: "AskUserQuestion", argument: nil, startTime: Date())]
-        check(wings.layout().leftVisible && !wings.layout().claudeOnRight && wings.layout().rightWidth == 58, "A Claude question must show Answer on the right while Codex keeps its left wing")
+        check(wings.layout().leftVisible && !wings.layout().claudeOnRight && wings.layout().rightWidth == answer, "A Claude question must show Answer on the right while Codex keeps its left wing")
         wings.codexManager.pendingInputRequests = [request("Codex 답변 대기")]
-        check(wings.layout().leftVisible && wings.layout().leftWidth == 58 && wings.layout().rightWidth == 58 && !wings.layout().claudeOnRight, "Two waiting agents must each show a compact Answer instead of AskUserQuestion")
+        check(wings.layout().leftVisible && wings.layout().leftWidth == answer && wings.layout().rightWidth == answer && !wings.layout().claudeOnRight, "Two waiting agents must each show a compact Answer instead of AskUserQuestion")
         wings.codexManager.pendingInputRequests.removeAll()
         wings.codexManager.state.isThinking = false
-        check(wings.layout().leftVisible && wings.layout().leftWidth < 80 && wings.layout().rightWidth == 58, "A lone Claude question must keep its compact right Answer, not AskUserQuestion on the left")
+        check(wings.layout().leftVisible && wings.layout().leftWidth < 80 && wings.layout().rightWidth == answer, "A lone Claude question must keep its compact right Answer, not AskUserQuestion on the left")
         wings.doneFlash = .init(source: .claude)
-        check(wings.layout().leftWidth < 80 && wings.layout().rightWidth == 58, "A waiting question must keep Answer over Done")
+        check(wings.layout().leftWidth < 80 && wings.layout().rightWidth == answer, "A waiting question must keep Answer over Done")
         wings.claudeCodeManager.pendingInputRequests.removeAll()
         wings.claudeCodeManager.state.activeTools.removeAll()
         let done = wings.layout()
@@ -150,6 +188,37 @@ struct NotchLayoutChecks {
         wings.claudeCodeManager.state.isThinking = false
         wings.batteryManager.closedNotchLowBattery = nil
         check(!wings.layout().leftVisible && !wings.layout().batteryWings, "No low battery, no wings")
+
+        // The message box stands at the right edge whatever the wings show, its number from two on.
+        for compact in [true, false] {
+            wings.settings.compactWings = compact
+            wings.closedTally = AttentionTally(finished: 1)
+            check(!wings.layout().leftVisible && wings.layout().rightWidth == 0 && wings.layout().wholeRight == box,
+                  "One that finished unseen is the box alone, with its green dot")
+            wings.closedTally = AttentionTally(finished: 2)
+            let two = wings.layout()
+            check(two.wholeRight > box + 3 && two.wholeRight < box + 15, "Two are the box and the number")
+            wings.closedTally.waiting = 1
+            check(wings.layout().wholeRight == box, "The number is of those that wait, when some do")
+            wings.closedTally.waiting = 0
+            wings.batteryManager.closedNotchLowBattery = 15
+            check(!wings.layout().batteryWings && wings.layout().wholeRight > two.wholeRight, "A low battery beside it rides as the small badge")
+            wings.batteryManager.closedNotchLowBattery = nil
+            wings.nowPlayingMonitor.isShowing = true
+            let music = wings.layout()
+            wings.closedTally = AttentionTally()
+            check(music.leftVisible && music.wholeRight == wings.layout().wholeRight + 6 + two.wholeRight, "Music keeps both wings; the box follows its bars")
+            wings.nowPlayingMonitor.isShowing = false
+            wings.claudeCodeManager.state.isThinking = true
+            let working = wings.layout()
+            wings.closedTally = AttentionTally(finished: 2)
+            let both = wings.layout()
+            check(both.leftWidth == working.leftWidth && both.rightWidth == working.rightWidth
+                  && both.wholeRight == working.wholeRight + 6 + two.wholeRight, "An agent at work keeps its wings; the box follows")
+            wings.claudeCodeManager.state.isThinking = false
+            wings.closedTally = AttentionTally()
+            check(!wings.layout().leftVisible && wings.layout().wholeRight == 0, "Everything seen, no wings")
+        }
 
         let trioWings = ClosedWingFixture()
         trioWings.codexManager.state.isThinking = true

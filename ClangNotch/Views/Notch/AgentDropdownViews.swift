@@ -451,7 +451,7 @@ struct WrapUpDropdownView: View {
             .popIn(delay: 0.07)
 
             if let onReply {
-                NextStepReplyField(onSend: onReply)
+                NextStepReplyField(requestId: request.id, onSend: onReply)
                     .popIn(delay: 0.1)
             }
         }
@@ -460,10 +460,19 @@ struct WrapUpDropdownView: View {
 
 /// 回复…: a line of the user's own for an answerable next-step box, sent like a button's pick
 /// (Return or 发送). Drawn like the 待签法案's 批示 field; a click into it makes the panel key
-/// (`NotchPanel.acceptsTextInput`).
+/// (`NotchPanel.acceptsTextInput`). What is typed stays with its box: the dropdown folds when the
+/// user opens the box's conversation, and the words are in the open panel's card then.
 struct NextStepReplyField: View {
-    let onSend: (String) -> Void
-    @State private var draft = ""
+    private let requestId: String
+    private let onSend: (String) -> Void
+    @State private var draft: String
+    @MainActor private static var drafts: [String: String] = [:]
+
+    init(requestId: String, onSend: @escaping (String) -> Void) {
+        self.requestId = requestId
+        self.onSend = onSend
+        _draft = State(initialValue: Self.drafts[requestId] ?? "")
+    }
 
     private var isEmpty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -484,6 +493,7 @@ struct NextStepReplyField: View {
         // A set height, as for the 批示 row: measured off screen the field comes out shorter
         // than it draws.
         .frame(height: 26)
+        .onChange(of: draft) { Self.drafts[requestId] = draft.isEmpty ? nil : draft }
     }
 
     private func send() {
@@ -494,7 +504,8 @@ struct NextStepReplyField: View {
     }
 }
 
-/// 완료 드롭다운: what a turn ended with, and the way back to its terminal or app.
+/// 완료 드롭다운: what a turn that is over leaves to the user (没收尾, a closing question), and the
+/// way back to its terminal or app. A turn that is simply done never comes down (`AttentionRule`).
 struct DoneDropdownView: View {
     let agent: AgentKind
     let projectName: String
@@ -512,15 +523,15 @@ struct DoneDropdownView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 12) {
-                // The wing's Done mark, drawn large: ring, tick, one pop.
-                DoneCheckmarkView(color: accent, size: 34)
-                    .padding(.top, 1)
+                // The closed notch's message box, drawn large: it stays there once this folds.
+                AttentionSign(tally: AttentionTally(waiting: 1), place: .card)
+                    .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Text(L("Done", "Done", "完成"))
+                        Text(L("응답 대기", "Waiting for you", "等你回应"))
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(accent)
+                            .foregroundColor(NotchPalette.ink)
                         AgentIcon(agent: agent)
                         Text(projectName)
                             .font(.system(size: 11))
@@ -533,10 +544,10 @@ struct DoneDropdownView: View {
                                 .foregroundColor(NotchPalette.ink.opacity(0.55))
                         }
                     }
-                    Text(turn.headline ?? L("작업을 마쳤습니다.", "Finished.", "已完成。"))
+                    Text(turn.leftOpen ?? "")
                         .font(.system(size: 12))
                         .foregroundColor(NotchPalette.ink.opacity(0.88))
-                        .lineLimit(2)
+                        .lineLimit(3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

@@ -109,6 +109,7 @@ struct GeminiState: Equatable {
     /// From the first `PreInvocation` until a `Stop` with nothing left in the background.
     var isTurnInProgress = false
     var turnStartTime: Date?
+    var ended: TurnEnd?
     var lastUserPrompt: String?
     /// The last hook or transcript change, for the turn's safety timeout.
     var lastUpdateTime: Date?
@@ -122,7 +123,13 @@ struct GeminiState: Equatable {
     var activeTools: [GeminiToolExecution] { activeTool.map { [$0] } ?? [] }
     var isThinking: Bool { isTurnInProgress && activeTool == nil }
     var isActive: Bool { isTurnInProgress }
-    var standing: SessionStanding { isActive ? .working : .done }
+    /// It asks nothing through a hook, so only what its last answer leaves open waits on the user.
+    var standing: SessionStanding { isActive ? .working : leftOpen == nil ? .done : .asked }
+    /// 没收尾：…, or a closing question.
+    var leftOpen: String? {
+        if case .open(let line) = SessionStanding.ending(of: lastAnswer) { return line }
+        return nil
+    }
 }
 
 /// A `run_command` the agent left running in the background.

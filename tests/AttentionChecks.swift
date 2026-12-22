@@ -1,43 +1,60 @@
 import Foundation
 
-/// A dropdown is held back only for the very conversation the user is looking at, comes down
-/// once they look away, and everything that waits has one order.
+/// A dropdown stays away from the very conversation on the user's screen, goes once they open its
+/// conversation and doesn't come back, and everything that waits has one order.
 @main
 struct AttentionChecks {
-    final class Flag: @unchecked Sendable {
+    final class Screen: @unchecked Sendable {
         private let lock = NSLock()
-        private var value: Bool
-        init(_ value: Bool) { self.value = value }
-        func set(_ new: Bool) { lock.lock(); value = new; lock.unlock() }
-        var isOn: Bool { lock.lock(); defer { lock.unlock() }; return value }
+        private var conversations: Set<String> = []
+        private var looks = 0
+        func show(_ ids: String...) { lock.lock(); conversations = Set(ids); lock.unlock() }
+        func look(for asked: Set<String>) -> Set<String> {
+            lock.lock(); defer { lock.unlock() }
+            looks += 1
+            return conversations.intersection(asked)
+        }
+        var timesLooked: Int { lock.lock(); defer { lock.unlock() }; return looks }
     }
 
     @MainActor
     static func main() async throws {
         AttentionLog.write = { _ in }
 
-        // The rule.
-        let page = "修登录页的样式 - Claude Code"
-        precondition(AttentionRule.isWatching(idleSeconds: 2, shown: [page], title: "修登录页的样式", pages: true),
-                     "The Claude app's page carries the session's title before its own suffix")
-        precondition(AttentionRule.isWatching(idleSeconds: 2, shown: ["核对发布说明"], title: "核对发布说明", pages: false),
-                     "The ChatGPT app's window is called just what the thread is")
-        precondition(!AttentionRule.isWatching(idleSeconds: 2, shown: ["另一场对话 - Claude Code"], title: "修登录页的样式", pages: true),
-                     "Another conversation in the same app is not this one: its question still comes down")
-        precondition(!AttentionRule.isWatching(idleSeconds: 2, shown: nil, title: "修登录页的样式", pages: false),
-                     "Another app in front, or a window that can't be read: not looking")
-        precondition(!AttentionRule.isWatching(idleSeconds: AttentionRule.idleLimit, shown: [page], title: "修登录页的样式", pages: true),
-                     "On screen but nobody at the Mac: not looking")
-        precondition(!AttentionRule.isWatching(idleSeconds: 2, shown: [page], title: "", pages: true), "A session without a name can't be told")
-        precondition(AttentionRule.pageTitle("A - B - Claude Code", is: "A - B") && !AttentionRule.pageTitle("A - B - Claude Code", is: "A"),
-                     "Only the app's own suffix comes off a title")
+        // The rule. The Claude app's page has the conversation's own id in its address: half of the
+        // open conversations share their name with another.
+        let login = "local_00000000-1111-4222-8333-444444444444", release = "local_55555555-6666-4777-8888-999999999999"
+        func page(_ path: String) -> String { "https://claude.ai/" + path }
+        precondition(AttentionRule.conversations(at: [page("epitaxy/" + login)]) == [login], "The page's address says which one it is")
+        precondition(AttentionRule.conversations(at: [page("epitaxy/" + login), page("epitaxy/\(release)?tab=diff#end")]) == [login, release]
+                     && AttentionRule.conversations(at: [page("epitaxy/\(login)?beside=\(release)")]) == [login, release],
+                     "Two conversations side by side are both on screen")
+        precondition(AttentionRule.conversations(at: [page("epitaxy"), page("chat/00000000-1111-4222-8333-444444444444"), page("epitaxy/local_"), ""]).isEmpty
+                     && AttentionRule.conversations(at: []).isEmpty, "A new one not sent yet, a chat, no page: none is on screen")
+        let threads = ["release": "核对发布说明", "rehearsal": "发布 - 预演", "publish": "发布", "mon": "周报", "tue": "周报"]
+        func codex(_ title: String) -> Set<String> { AttentionRule.threads(called: [title], threads) }
+        precondition(codex("核对发布说明") == ["release"] && codex("发布 - 预演") == ["rehearsal"], "The ChatGPT app's window is called just what the thread is")
+        precondition(codex("另一场对话").isEmpty && codex("核对发布说明 - Codex").isEmpty && AttentionRule.threads(called: [], threads).isEmpty,
+                     "A thread the list doesn't know, or no window: nothing is on screen")
+        precondition(codex("周报").isEmpty, "Two threads of one name can't be told apart: neither is taken for the one on screen")
 
-        precondition(!AttentionRule.isWatching(idleSeconds: 1, shown: ["发布 - 预演"], title: "发布", pages: false),
-                     "A different Codex thread with the same prefix must not silence this one")
-        precondition(!AttentionRule.pageTitle("发布 - 预演 - Claude Code", is: "发布"), "Only the app's own suffix is stripped")
-
-        precondition(!AttentionRule.isWatching(idleSeconds: 1, shown: [page], title: "修登录页的样式", pages: false),
-                     "A Codex thread title is literal, even if it ends in Claude Code")
+        // A finish. 收尾的不弹出 (the user, 2026-12-21, when every finish came down).
+        func finish(_ onScreen: Bool?, appInFront: Bool = false, box: Bool = false, leavesOpen: Bool = false) -> AttentionRule.Finish {
+            AttentionRule.finish(onScreen: onScreen, appInFront: appInFront, nextStepBox: box, leavesOpen: leavesOpen)
+        }
+        for front in [false, true] {
+            precondition(finish(false, appInFront: front) == .wing && finish(nil, appInFront: front) == .wing,
+                         "A turn that is simply done never comes down, wherever the user is")
+            // One Claude window holds every conversation: the app in front says nothing.
+            precondition(finish(false, appInFront: front, leavesOpen: true) == .card,
+                         "One that leaves something to the user does, also while the Claude app shows another conversation")
+        }
+        precondition(finish(true, appInFront: true, leavesOpen: true) == .nothing && finish(true, appInFront: true, box: true) == .nothing
+                     && finish(true, appInFront: true) == .nothing, "The conversation the user has open says nothing when it finishes")
+        precondition(finish(false, box: true) == .box && finish(false, box: true, leavesOpen: true) == .box,
+                     "A finish with a next-step box is one card, the box's")
+        precondition(finish(nil, appInFront: true, leavesOpen: true) == .wing && finish(nil, leavesOpen: true) == .card,
+                     "Where the conversation can't be told, the app in front decides between the wing and a card")
 
         // The order.
         let early = Date(timeIntervalSince1970: 100), late = Date(timeIntervalSince1970: 200)
@@ -49,43 +66,75 @@ struct AttentionChecks {
         precondition(listed.map(\.1) == ["y", "w", "x"], "A list reads newest first")
 
         // The gate.
-        func item(_ id: String, _ flag: Flag?) -> AttentionGate.Pending {
-            .init(id: id) { flag.map { flag in { @Sendable in flag.isOn } } }
+        let screen = Screen()
+        let gate = AttentionGate(lookEvery: .milliseconds(20)) { screen.look(for: $0) }
+        var rung: [String] = []
+        func item(_ id: String, in conversation: String?) -> AttentionGate.Pending {
+            .init(id: id, what: "question", conversation: { conversation }, ring: { rung.append(id) })
         }
         func settle() async throws { try await Task.sleep(for: .milliseconds(120)) }
-        let gate = AttentionGate(recheckEvery: .milliseconds(20))
         precondition(gate.isReleased("anything"), "Before the first look everything may show")
 
-        let watched = Flag(true)
-        gate.observe([item("waiting-at-launch", watched)])
-        precondition(gate.isReleased("waiting-at-launch") && gate.heldIDs.isEmpty,
-                     "What already waits at launch shows as it did, looked at or not")
-
-        gate.observe([item("waiting-at-launch", watched), item("looked-at", watched), item("terminal", nil)])
-        precondition(gate.isReleased("terminal"), "A session whose window can't say what it shows is never held back")
-        precondition(!gate.isReleased("looked-at"), "A new question shows nowhere until it is known whether it is being looked at")
+        let atLaunch = item("waiting-at-launch", in: "A")
+        gate.observe([atLaunch])
+        precondition(gate.isReleased("waiting-at-launch"), "What already waits at launch shows as it did")
+        screen.show("A")
         try await settle()
-        precondition(!gate.isReleased("looked-at") && gate.heldIDs == ["looked-at"],
-                     "The question of the conversation on screen is held back")
+        precondition(gate.seen == ["waiting-at-launch"] && rung.isEmpty, "...and goes once its conversation is opened, without a sound")
 
-        watched.set(false)
+        // Someone in the conversation, or just its window left in front: no card, one ring.
+        screen.show("B")
+        let here = item("in-front", in: "B"), there = item("elsewhere", in: "C"), terminal = item("terminal", in: nil)
+        gate.observe([atLaunch, here, there, terminal])
+        precondition(gate.isReleased("terminal"), "A session whose window can't say what it shows comes down at once")
+        precondition(!gate.isReleased("in-front") && !gate.isReleased("elsewhere"), "The others show nowhere until it is known what is on screen")
         try await settle()
-        precondition(gate.isReleased("looked-at") && gate.heldIDs.isEmpty, "...and comes down once the user looks away")
+        precondition(!gate.isReleased("in-front") && gate.seen.contains("in-front") && rung == ["in-front"],
+                     "The question of the conversation on screen rings once instead of coming down")
+        precondition(gate.isReleased("elsewhere") && !gate.seen.contains("elsewhere"), "One from another conversation comes down")
 
-        let elsewhere = Flag(false)
-        gate.observe([item("looked-at", watched), item("other-conversation", elsewhere)])
+        screen.show()
         try await settle()
-        precondition(gate.isReleased("other-conversation"), "A question from a conversation not on screen comes down at once")
-        precondition(!gate.isReleased("waiting-at-launch"), "An answered question is forgotten")
+        precondition(!gate.isReleased("in-front") && rung == ["in-front"], "Left unanswered, it neither comes down nor rings again")
 
-        let again = Flag(true)
-        gate.observe([item("answered-in-app", again)])
+        screen.show("C")
         try await settle()
-        precondition(gate.heldIDs == ["answered-in-app"], "Held while it is looked at")
+        precondition(gate.seen.contains("elsewhere"), "Opening a conversation takes its card back")
+        screen.show()
+        try await settle()
+        precondition(gate.seen.contains("elsewhere") && gate.isReleased("elsewhere"), "...for good: leaving it unanswered doesn't bring it down again")
+        precondition(!gate.seen.contains("terminal"), "A card whose conversation can't be told stays")
+
+        // A new question of a conversation seen before is a new card.
+        gate.observe([there, item("next", in: "C")])
+        precondition(!gate.isReleased("in-front") && !gate.seen.contains("in-front"), "An answered question is forgotten")
+        try await settle()
+        precondition(gate.isReleased("next") && !gate.seen.contains("next"), "The next question of the same conversation comes down")
+
+        // Answered before anyone could look: nothing shows and nothing rings.
+        screen.show("D")
+        gate.observe([item("answered-at-once", in: "D")])
         gate.observe([])
         try await settle()
-        precondition(gate.heldIDs.isEmpty && !gate.isReleased("answered-in-app"),
-                     "Answered where it was asked: it never comes down")
+        precondition(!gate.isReleased("answered-at-once") && gate.seen.isEmpty && rung == ["in-front"], "A question answered meanwhile is dropped")
+
+        // An approval: told once when its conversation is opened, not told when it went before that.
+        var opened: [String] = []
+        gate.watch("handed-back", in: "E") { opened.append("handed-back") }
+        gate.watch("answered-here", in: "E") { opened.append("answered-here") }
+        gate.unwatch("answered-here")
+        screen.show("E")
+        try await settle()
+        precondition(opened == ["handed-back"], "An approval goes back when its conversation is opened, and only once")
+
+        // With nothing watched it stops looking at the screen.
+        let looks = screen.timesLooked
+        try await settle()
+        precondition(screen.timesLooked == looks, "Nothing waits: the screen is left alone")
+        gate.watch("later", in: "F") { opened.append("later") }
+        screen.show("F")
+        try await settle()
+        precondition(opened == ["handed-back", "later"], "...and it looks again for the next one")
 
         print("AttentionChecks: all passed")
     }

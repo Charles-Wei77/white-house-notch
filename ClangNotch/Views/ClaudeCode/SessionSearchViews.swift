@@ -7,21 +7,23 @@ final class SessionSearchModel: ObservableObject {
     @Published var isOpen = false
 }
 
-/// The 会话 card: the session list, with 搜索会话 on its header. A search hides the list while
-/// it has words; a result clicked comes back into the list, at its top (`SessionRetention.broughtBack`).
+/// The 会话 card: the session list, with 搜索会话 on its header, and 全部已阅 while something is
+/// unseen. A search hides the list while it has words; a result clicked comes back into the list,
+/// at its top (`SessionRetention.broughtBack`).
 struct SessionsCard: View {
     @ObservedObject var manager: ClaudeCodeManager
     @ObservedObject var codexManager: CodexManager
+    let pointedOut: PointedOutRows?
+    let onOpen: (SessionDetailTarget) -> Void
     let onSelect: (SessionDetailTarget) -> Void
+    @ObservedObject private var unseen = UnseenFinishes.shared
     @ObservedObject private var search = SessionSearchModel.shared
     @State private var query = ""
 
     private var terms: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        // A demo copy reads nothing of this Mac's: no search there (`DemoMode`).
-        ClangNotchContentView.NotchSection(title: L("Sessions", "Sessions", "会话"),
-                                           accessory: DemoMode.isActive ? nil : AnyView(searchButton)) {
+        ClangNotchContentView.NotchSection(title: L("Sessions", "Sessions", "会话"), accessory: AnyView(buttons)) {
             if search.isOpen {
                 SessionSearchField(query: $query, onClose: close)
                 if !terms.isEmpty {
@@ -29,13 +31,33 @@ struct SessionsCard: View {
                 }
             }
             if !search.isOpen || terms.isEmpty {
-                ClaudeSessionListView(manager: manager, codexManager: codexManager, onSelect: onSelect)
+                ClaudeSessionListView(manager: manager, codexManager: codexManager, pointedOut: pointedOut,
+                                      onOpen: onOpen, onSelect: onSelect)
             }
         }
         // The notch closed, or a session opened in its place.
         .onDisappear { if search.isOpen { close() } }
         // Closed from outside, by Esc (`ClangNotchContentView.handleEscape`).
         .onChange(of: search.isOpen) { _, open in if !open { close() } }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 4) {
+            if !unseen.rows.isEmpty {
+                Button { unseen.seeAll() } label: {
+                    Text(L("모두 읽음", "Mark all read", "全部已阅"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(AttentionSign.quiet)
+                        .padding(.horizontal, 6)
+                        .frame(height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.vertical, -5)
+            }
+            // A demo copy reads nothing of this Mac's: no search there (`DemoMode`).
+            if !DemoMode.isActive { searchButton }
+        }
     }
 
     private var searchButton: some View {

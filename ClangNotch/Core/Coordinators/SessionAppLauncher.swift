@@ -104,6 +104,14 @@ enum SessionAppDestination: Equatable, Sendable {
     }
 }
 
+/// Where one session is: its app, and what leads to the session itself there.
+struct SessionPlace: Equatable, Sendable {
+    var destination: SessionAppDestination
+    var terminal: TerminalLocation?
+    /// A desktop app's address for the conversation.
+    var link: URL?
+}
+
 @MainActor
 enum SessionAppLauncher {
     /// The Claude desktop app shows one of its sessions (`local_…`) at this address, the one
@@ -119,22 +127,40 @@ enum SessionAppLauncher {
     }
 
     /// `link` is a desktop app's address for the session: the app comes forward on it.
-    /// Without a known `terminal`, an app of `destination` comes forward.
-    static func open(_ destination: SessionAppDestination, in terminal: TerminalLocation? = nil, at link: URL? = nil) {
-        if let link, NSWorkspace.shared.open(link) { return }
+    /// Without a known `terminal`, an app of `destination` comes forward. false when nothing did.
+    @discardableResult
+    static func open(_ destination: SessionAppDestination, in terminal: TerminalLocation? = nil, at link: URL? = nil) -> Bool {
+        if let link, NSWorkspace.shared.open(link) { return true }
+        var shown = false
         switch terminal?.tab {
         case .url(let url):
-            if NSWorkspace.shared.open(url) { return }
+            if NSWorkspace.shared.open(url) { return true }
         case .commands(let commands):
             run(commands)
+            shown = true
         case nil:
             break
         }
-        if let identifier = terminal?.bundleIdentifier, activate(identifier) { return }
+        if let identifier = terminal?.bundleIdentifier, activate(identifier) { return true }
         // Which terminal is unknown: one that is open, or none. Launching the first installed
         // one only put an empty Warp window in front (2026-11-10).
-        for identifier in destination.bundleIdentifiers where activate(identifier, launching: !destination.isTerminal) { return }
-        debugLog("[SessionApp] No application to open for \(destination.label)")
+        for identifier in destination.bundleIdentifiers where activate(identifier, launching: !destination.isTerminal) { return true }
+        if !shown { debugLog("[SessionApp] No application to open for \(destination.label)") }
+        return shown
+    }
+
+    /// Whether `place` leads to the session itself: its conversation's link, its terminal, or the
+    /// editor or Antigravity it runs in, open. Some other window of the right app doesn't.
+    static func finds(_ place: SessionPlace) -> Bool {
+        if place.link != nil || place.terminal?.tab != nil { return true }
+        let apps: [String]
+        switch place.destination {
+        case .claude, .codex, .ssh: return false
+        case .terminal: apps = place.terminal?.bundleIdentifier.map { [$0] } ?? []
+        case .vscode, .antigravity, .cursor, .windsurf, .zed:
+            apps = place.terminal?.bundleIdentifier.map { [$0] } ?? place.destination.bundleIdentifiers
+        }
+        return apps.contains { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
     }
 
     private static func activate(_ identifier: String, launching: Bool = true) -> Bool {

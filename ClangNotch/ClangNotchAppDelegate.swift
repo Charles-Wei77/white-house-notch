@@ -17,6 +17,7 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
         let hadSettings = WhatsNew.hadSettingsAtLaunch
         debugLog("[WhatsNew] settings from an earlier run: \(hadSettings)")
         NSApp.setActivationPolicy(.accessory)
+        Self.allowMoreOpenFiles()
 
         #if DEBUG
         // `--bill-samples`: only the notch's bill in each of its states (`BillSamples`), to look at.
@@ -30,6 +31,7 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
         // (the real instance owns port 4318), no update checks.
         if DemoMode.isActive {
             Task { @MainActor in
+                UnseenFinishes.shared.start()
                 UICoordinator.shared.setupUI()
                 DemoDriver.shared.start()
                 MotionRecord.start()
@@ -47,10 +49,8 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
         }
         #endif
 
-        // Before the first scan lists anything: a shutdown since the last launch clears the list.
-        if Overnight.recordsHere { SessionRetention.noteBoot() }
-
         Task { @MainActor in
+            UnseenFinishes.shared.start()
             UICoordinator.shared.setupUI()
             MotionBench.start()
         }
@@ -75,6 +75,9 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
             PresidentsBriefModel.preloadLedger()
         }
         if benchCopy { return }
+
+        // Asking is what keeps the login item's record on this copy (`LoginItem`).
+        Task.detached(priority: .utility) { _ = LoginItem.isEnabled }
 
         Task { @MainActor in
             AppSettings.shared.migrateRemoteSwitches()
@@ -119,6 +122,29 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         #endif
+    }
+
+    /// Only here is the system's quit event still at hand, with why it asks; in
+    /// `applicationWillTerminate` there is none (tried, 2026-12-19).
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        if Overnight.recordsHere { SessionRetention.noteQuit(event) }
+        let reason = event?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.typeCodeValue
+        if let reason, [kAEShutDown, kAERestart, kAEReallyLogOut].contains(reason), LoginItem.isEnabled {
+            RunningMark.backAfterLogin()
+        }
+        return .terminateNow
+    }
+
+    /// macOS opens an app with room for 256 open files, connections included. Each conversation
+    /// followed takes two, and up to 60 quiet ones stay listed for each of Claude and Codex; the
+    /// app was at 245 of the 256 on 2026-12-21. Past the limit a hook's connection isn't accepted
+    /// and a new conversation isn't followed, without a word.
+    private static func allowMoreOpenFiles() {
+        var limit = rlimit()
+        guard getrlimit(RLIMIT_NOFILE, &limit) == 0, limit.rlim_cur < 4096 else { return }
+        limit.rlim_cur = min(4096, limit.rlim_max)
+        setrlimit(RLIMIT_NOFILE, &limit)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -169,7 +195,7 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
         window.toolbarStyle = .unified
         window.isMovableByWindowBackground = true
         window.contentViewController = hostingController
-        window.title = L("ClangNotch 설정", "ClangNotch Settings", "ClangNotch 设置")
+        window.title = L("白宫刘海 설정", "白宫刘海 Settings", "白宫刘海 设置")
         // New key: the old one restores the tab-style window's 600×560 frame.
         window.setFrameAutosaveName("SettingsWindowSidebar")
         // The saved frame can be from a build that sized the window wrong, so the size is set

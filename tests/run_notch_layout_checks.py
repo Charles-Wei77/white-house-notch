@@ -79,25 +79,55 @@ questions += '''
     struct State {
         var isLocked = false
         var activePlaceName: String?
-        var sessionsNeedingPermission: [Int] = []
-        var sessionsAwaitingInput: [Int] = []
         var closedNotchLowBattery: Int?
-        var pendingInputRequests: [CodexInputRequest] = []
-        var showSourceCodex = true
     }
     let notchVM = NotchViewModel()
     var anyAIActive = false
     var keyboardLockManager = State()
     var tetherMonitor = State()
-    var claudeCodeManager = State()
-    var codexManager = State()
     var batteryManager = State()
-    var settings = State()
     var doneFlash: Int?
     struct NowPlaying { var isShowing = false }
     var nowPlayingMonitor = NowPlaying()
+    var closedTally = AttentionTally()
 '''
-questions += block("var baseNotchActive:").replace("private var", "var", 1) + "}\n"
+for signature in ["var baseNotchActive:", "var closedNotchShows:"]:
+    questions += block(signature).replace("private var", "var", 1)
+questions += "}\n"
+
+# Whom the message box counts, over sessions listed by hand.
+questions += '''
+struct SessionDetailTarget: Equatable {
+    let agent: AgentKind
+    let sessionId: String
+}
+@MainActor final class TallyFixture {
+    struct Manager {
+        var sessionsWaitingOnYou: [FixtureSession] = []
+        var sessionStates: [String: ClaudeCodeState] = [:]
+    }
+    struct Settings {
+        var showSourceClaudeCode = true
+        var showSourceCodex = true
+        var showSourceGemini = true
+        var showPermissionIndicator = true
+    }
+    struct Unseen {
+        struct Row {
+            let agent: AgentKind
+            let end: TurnEnd
+        }
+        var rows: [String: Row] = [:]
+    }
+    var claudeCodeManager = Manager()
+    var codexManager = Manager()
+    var geminiManager = Manager()
+    var settings = Settings()
+    var unseen = Unseen()
+'''
+for signature in ["var waitingOnYou:", "var sessionsForYou:", "var closedTally:"]:
+    questions += block(signature)
+questions += "}\n"
 
 # Only the battery badge and waveform sizing are used by the closed-header calculation.
 battery = (root / "ClangNotch/Views/Battery/BatteryView.swift").read_text()
@@ -119,6 +149,7 @@ struct FixtureSession { let id: String }
         var sessionsNeedingPermission: [Int] = []
         var availableSessions: [FixtureSession] = []
         var hasAnySessionActivity: Bool { state.isActive || sessionStates.values.contains { $0.isActive } }
+        var workingCount: Int { sessionStates.values.filter { $0.standing == .working }.count }
     }
     struct Codex {
         var state = CodexState()
@@ -126,6 +157,7 @@ struct FixtureSession { let id: String }
         var pendingInputRequests: [CodexInputRequest] = []
         var availableSessions: [FixtureSession] = []
         var hasAnySessionActivity: Bool { state.isActive || sessionStates.values.contains { $0.isActive } }
+        var workingCount: Int { sessionStates.values.filter { $0.standing == .working }.count }
     }
     struct Gemini {
         var hasAnySessionActivity = false
@@ -152,6 +184,7 @@ struct FixtureSession { let id: String }
     var batteryManager = NotchChromeFixture.State()
     var tetherMonitor = Tether()
     var nowPlayingMonitor = NotchChromeFixture.NowPlaying()
+    var closedTally = AttentionTally()
     let notchVM = NotchViewModel()
     var closedDisplayedLabel = ""
     struct DoneFlash { let source: AgentKind }
@@ -161,17 +194,20 @@ for signature in ["static let wingLabelCap", "static let besideIconSize",
                   "let claudeGlowColor", "let claudeBrightColor", "let codexGlowColor",
                   "let codexBrightColor", "let codexIndicatorColor"]:
     questions += line(signature)
-for signature in ["struct WingTool {", "static func wingCountWidth(",
+for signature in ["struct WingTool {", "static func wingCountWidth(", "static func signWidth(",
                   "var claudeHasRealActivity:", "var codexHasRealActivity:",
-                  "var geminiHasRealActivity:", "func glow("]:
+                  "var geminiHasRealActivity:", "func glow(", "var isClaudeQuestionWait:",
+                  "var isCodexQuestionWait:", "var hasPermissionNeeded:", "var showsDone:"]:
     questions += block(signature)
 questions += '''
-    func layout() -> (leftVisible: Bool, claudeOnRight: Bool, leftWidth: CGFloat, rightWidth: CGFloat, batteryWings: Bool) {
+    func layout() -> (leftVisible: Bool, claudeOnRight: Bool, leftWidth: CGFloat, rightWidth: CGFloat, batteryWings: Bool,
+                      wholeRight: CGFloat) {
 '''
 # Run the exact closed-header decisions and width calculations, without its view rendering.
 questions += block("var closedHeader:").split("{", 1)[1].split("        if !hasAnyContent {", 1)[0]
 questions += '''
-        return (hasLeftWing, showsTrailWing && trailAgent == .claude, leftWingWidth, baseRightWingWidth, showsBatteryWings)
+        return (hasLeftWing, showsTrailWing && trailAgent == .claude, leftWingWidth, baseRightWingWidth, showsBatteryWings,
+                rightWingWidth)
     }
 }
 '''
@@ -194,6 +230,8 @@ with tempfile.TemporaryDirectory(prefix="clangnotch-layout-checks-") as folder:
         str(root / "ClangNotch/Views/Notch/NotchDashboardComponents.swift"),
         str(root / "ClangNotch/Views/Notch/WhiteHouseTheme.swift"),
         str(root / "ClangNotch/Views/Notch/ThinScrollers.swift"),
+        str(root / "ClangNotch/Views/Notch/NotchGlowLayers.swift"),
+        str(root / "ClangNotch/Views/Notch/WingFade.swift"),
         str(root / "ClangNotch/Views/Notch/ClosedAgentIconStack.swift"),
         str(root / "ClangNotch/Views/Notch/ClaudeIconHat.swift"),
         str(root / "ClangNotch/Window/NotchDetector.swift"),

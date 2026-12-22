@@ -28,6 +28,7 @@ The fork's own interface is written in Chinese. The parts inherited from ClangNo
 
 - **Three agents.** Antigravity sessions are followed next to Claude Code and Codex.
 - **Bills awaiting signature (待签法案).** A session that asks a question, wants a permission, or ends on a next-step box brings a bill down from the notch, and you answer it there.
+- **Finished, not seen yet.** A session that finishes while you look elsewhere brings no card down: the message box at the notch's right gets a green dot until you open the session or write to it. The box is red while something waits on you. In the open notch, click it to go straight to the conversation. Scheduled runs don't count unless they fail.
 - **Sign, annotate, withdraw, set aside.** Picking an option signs it (签署); a line of your own is an annotation (批示). Withdraw (撤案) drops a bill you don't want to deal with, with six seconds to undo; set aside (暂缓) folds it for later.
 - **From now on (以后都这样).** After signing you can keep the decision, so the same question isn't asked again. This and the plans below work with [agent-autoloop](https://github.com/KKKKhazix/agent-autoloop); without it everything else runs as usual.
 - **Plans first.** An agent-autoloop task can hand in a plan and start only once you approve it.

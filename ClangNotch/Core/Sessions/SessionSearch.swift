@@ -221,7 +221,7 @@ actor SessionSearchIndex {
         }
         guard type == "user" || type == "assistant" else { return }
         if entry.cwd.isEmpty, let cwd = json["cwd"] as? String { entry.cwd = cwd }
-        if let stamp = json["timestamp"] as? String, let date = Self.date(stamp) { entry.last = max(entry.last, date) }
+        if let stamp = json["timestamp"] as? String, let date = JSONLDate.parse(stamp) { entry.last = max(entry.last, date) }
         guard json["isMeta"] as? Bool != true, let message = json["message"] as? [String: Any] else { return }
         var text: String
         if let string = message["content"] as? String {
@@ -280,7 +280,7 @@ actor SessionSearchIndex {
             return
         }
         guard let message = said else { return }
-        if let stamp = json["timestamp"] as? String, let date = Self.date(stamp) { entry.last = max(entry.last, date) }
+        if let stamp = json["timestamp"] as? String, let date = JSONLDate.parse(stamp) { entry.last = max(entry.last, date) }
         if asked, entry.prompt == nil {
             entry.prompt = ClaudeOrigin.firstLine(of: message)
         }
@@ -366,11 +366,8 @@ actor SessionSearchIndex {
 
     /// The names the Codex app shows for these threads (`threads.name`, else its title).
     private static func codexNames(_ ids: [String], in db: URL) -> [String: String] {
-        guard !ids.isEmpty else { return [:] }
-        var handle: OpaquePointer?
+        guard !ids.isEmpty, let handle = ReadOnlyDatabase.open(db) else { return [:] }
         defer { sqlite3_close(handle) }
-        guard sqlite3_open_v2(db.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return [:] }
-        sqlite3_busy_timeout(handle, 100)
         let sql = "SELECT id, name, title FROM threads WHERE id IN (\(Array(repeating: "?", count: ids.count).joined(separator: ",")))"
         var statement: OpaquePointer?
         defer { sqlite3_finalize(statement) }
@@ -414,13 +411,4 @@ actor SessionSearchIndex {
         try? FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
         if (try? data.write(to: store, options: .atomic)) != nil { dirty = false }
     }
-
-    private static let fractional: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-    private static let plain = ISO8601DateFormatter()
-
-    private static func date(_ text: String) -> Date? { fractional.date(from: text) ?? plain.date(from: text) }
 }

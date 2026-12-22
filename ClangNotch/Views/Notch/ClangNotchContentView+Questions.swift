@@ -389,8 +389,8 @@ extension ClangNotchContentView {
         }
     }
 
-    /// The waiting questions whose dropdown may show: not the ones whose conversation the user
-    /// is looking at right now (`AttentionGate`). The open panel's NEEDS YOU cards list them all.
+    /// The waiting questions whose dropdown may show: not the ones whose conversation was on
+    /// screen when they came (`AttentionGate`). The open panel's NEEDS YOU cards list them all.
     var noticeClaudeRequests: [ClaudeInputRequest] {
         let released = claudeCodeManager.pendingInputRequests.filter { attention.isReleased($0.id) }
         // A question holds its agent mid-turn; a next-step box's turn is over.
@@ -401,23 +401,55 @@ extension ClangNotchContentView {
         codexManager.pendingInputRequests.filter { attention.isReleased($0.id) }
     }
 
-    func observeQuestions() {
+    /// The question to bring down next: the first whose conversation the user hasn't opened
+    /// since it came. One they opened and left unanswered waits in the closed notch only.
+    private var nextClaudeRequest: ClaudeInputRequest? {
+        noticeClaudeRequests.first { !attention.seen.contains($0.id) }
+    }
+
+    private var nextCodexRequest: CodexInputRequest? {
+        noticeCodexRequests.first { !attention.seen.contains($0.id) }
+    }
+
+    /// Everything of a conversation's that is down or waits to come down goes past the gate.
+    func observeWaiting() {
         var pending: [AttentionGate.Pending] = []
         for (sessionId, state) in claudeCodeManager.sessionStates {
             for request in state.pendingInputRequests {
-                pending.append(.init(id: request.id) { AttentionGate.watcher(for: .claude, sessionId: sessionId) })
+                // A next-step box's turn has rung its own end (`handleClaudeQuestions`).
+                pending.append(.init(id: request.id, what: request.isWrapUp ? "next step" : "question",
+                                     conversation: { AttentionGate.conversation(for: .claude, sessionId: sessionId) },
+                                     ring: { if !request.isWrapUp { NotchSounds.playAttention(for: sessionId) } }))
             }
         }
         for (sessionId, state) in codexManager.sessionStates {
             if let request = state.pendingInputRequest {
-                pending.append(.init(id: request.id) { AttentionGate.watcher(for: .codex, sessionId: sessionId) })
+                pending.append(.init(id: request.id, what: "question",
+                                     conversation: { AttentionGate.conversation(for: .codex, sessionId: sessionId) },
+                                     ring: { NotchSounds.playAttention(for: sessionId) }))
             }
+        }
+        for notice in [doneNotice].compactMap(\.self) + pendingDoneNotices {
+            pending.append(.init(id: notice.id, what: "done",
+                                 conversation: { AttentionGate.conversation(for: notice.source, sessionId: notice.turn.sessionId) }))
         }
         attention.observe(pending)
     }
 
+    /// The user opened a conversation: its dropdown goes, as with 只关闭, and its finish gives up
+    /// its turn. What waits behind the dropdown comes down as it did before, not because of this.
+    func handleOpenedConversation(_ seen: Set<String>) {
+        pendingDoneNotices.removeAll { seen.contains($0.id) }
+        // A card already folding away keeps what it shows until it is tucked in.
+        if let doneNotice, seen.contains(doneNotice.id), !foldingPeek { dismissDoneNotice() }
+        if showQuestionNotice, let shown = claudeInputRequest?.id ?? codexInputRequest?.id, seen.contains(shown) {
+            dismissQuestionNotice()
+        }
+    }
+
     func handleClaudeQuestions(old: [ClaudeInputRequest], _ requests: [ClaudeInputRequest]) {
-        if let request = requests.first, request != claudeInputRequest {
+        if let request = nextClaudeRequest {
+            guard request != claudeInputRequest else { return }
             // `old == requests` is the launch pass: a question already waiting stays quiet.
             // A next-step box comes seconds before its turn's end, which plays the
             // done sound; chiming for the box too made every such turn ring twice.
@@ -426,9 +458,9 @@ extension ClangNotchContentView {
                 NotchSounds.playAttention(for: sessionId)
             }
             triggerClaudeInputNotice(request)
-        } else if requests.isEmpty, claudeInputRequest != nil {
+        } else if claudeInputRequest != nil {
             claudeInputRequest = nil
-            if let request = noticeCodexRequests.first {
+            if let request = nextCodexRequest {
                 triggerCodexInputNotice(request)
             } else {
                 dismissQuestionNotice()
@@ -437,15 +469,16 @@ extension ClangNotchContentView {
     }
 
     func handleCodexQuestions(old: [CodexInputRequest], _ requests: [CodexInputRequest]) {
-        if let request = requests.first, request != codexInputRequest {
+        if let request = nextCodexRequest {
+            guard request != codexInputRequest else { return }
             if old != requests, request.id != codexInputRequest?.id {
                 let sessionId = codexManager.sessionStates.first { $0.value.pendingInputRequest?.id == request.id }?.key
                 NotchSounds.playAttention(for: sessionId)
             }
             triggerCodexInputNotice(request)
-        } else if requests.isEmpty, codexInputRequest != nil {
+        } else if codexInputRequest != nil {
             codexInputRequest = nil
-            if let request = noticeClaudeRequests.first {
+            if let request = nextClaudeRequest {
                 triggerClaudeInputNotice(request)
             } else {
                 dismissQuestionNotice()
@@ -533,9 +566,9 @@ extension ClangNotchContentView {
                codexManager.sessionStates[$0.id]?.pendingInputRequest?.id == request.id
            }) {
             if acknowledgesOnly(.codex, session.id) {
-                codexManager.dismissInputRequest(id: request.id)
+                acknowledgeCodex(request.id, sessionId: session.id)
             } else {
-                codexManager.focusApp(for: session)
+                focusSession(.codex, session.id)
             }
             dismissQuestionNotice()
         } else if let request = claudeInputRequest,
@@ -545,7 +578,7 @@ extension ClangNotchContentView {
             if acknowledgesOnly(.claude, session.id) {
                 acknowledgeClaude(request.id, sessionId: session.id)
             } else {
-                claudeCodeManager.focusIDE(for: session)
+                focusSession(.claude, session.id)
             }
             dismissQuestionNotice()
         } else {

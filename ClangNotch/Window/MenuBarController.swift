@@ -258,7 +258,7 @@ final class MenuBarController: NSObject {
             NSGraphicsContext.restoreGraphicsState()
             image.addRepresentation(rep)
         }
-        image.accessibilityDescription = "ClangNotch"
+        image.accessibilityDescription = "白宫刘海"
         return image
     }
 

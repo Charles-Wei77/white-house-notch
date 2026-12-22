@@ -165,13 +165,13 @@ extension ClangNotchContentView {
     /// Close the displayed request only. Hand back the decision without changing focus.
     func closePermission(_ item: PermissionRequestItem) {
         guard permissionCenter.queue.first?.id == item.id else { return }
-        permissionCenter.decide(item.id, .terminal)
+        permissionCenter.close(item)
     }
 
     private func permissionDropdown(_ item: PermissionRequestItem, expanded: Bool? = nil) -> some View {
         PermissionDropdownView(
             item: item, position: 1, total: permissionCenter.queue.count, accent: agentAccent(item.agent),
-            inTerminal: item.sessionId.flatMap { sessionDestination(item.agent, $0) }?.isTerminal ?? false,
+            inTerminal: item.sessionId.flatMap { SessionWhereabouts.destination(item.agent, $0) }?.isTerminal ?? false,
             expanded: expanded ?? (expandedPermission == item.id),
             onExpand: {
                 expandedPermission = item.id
@@ -267,13 +267,16 @@ extension ClangNotchContentView {
     private func doneDropdown(_ notice: DoneNotice) -> some View {
         DoneDropdownView(
             agent: notice.source,
-            projectName: notice.projectName, turn: notice.turn, accent: doneBlue,
+            projectName: notice.projectName, turn: notice.turn, accent: agentAccent(notice.source),
             openTitle: openTitle(notice.source, notice.turn.sessionId)
         ) {
             // Fold first, then switch apps: doing both at once cut the fold off mid-way.
             dismissDoneNotice()
             // 확인 on an SSH host's session: folding is all there is.
-            guard !acknowledgesOnly(notice.source, notice.turn.sessionId) else { return }
+            guard !acknowledgesOnly(notice.source, notice.turn.sessionId) else {
+                unseen.see([notice.turn.sessionId], "acknowledged")
+                return
+            }
             Task {
                 try? await Task.sleep(for: .seconds(dropdownFoldDuration))
                 await MainActor.run { focusSession(notice.source, notice.turn.sessionId) }
@@ -459,18 +462,37 @@ extension ClangNotchContentView {
         }
     }
 
-    /// A finish drops the 완료 드롭다운, unless its own app is in front (the wing's Done is
-    /// enough there) or another dropdown holds the notch (it waits its turn).
+    /// A turn that ended: what it leaves to the user comes down, one that is simply done gets the
+    /// tick on the wing (`AttentionRule.finish`).
     func handleCompletedTurn(_ turn: CompletedTurn, _ source: AgentKind) {
         guard notchVM.notchState != .open else { return }
-        NotchSounds.playDone(for: turn.sessionId)
-        if settings.doneHapticsEnabled, !NotchSounds.isMuted(turn.sessionId) {
-            TrackpadHaptics.tap(strength: settings.notchHapticStrength)
+        let conversation = AttentionGate.conversation(for: source, sessionId: turn.sessionId)
+        Task {
+            var onScreen: Bool?
+            if let conversation { onScreen = await attention.isOnScreen(conversation) }
+            guard notchVM.notchState != .open else { return }
+            let finish = AttentionRule.finish(
+                onScreen: onScreen, appInFront: SessionWhereabouts.isAppInFront(source, turn.sessionId),
+                nextStepBox: source == .claude && claudeCodeManager.sessionStates[turn.sessionId]?.endsOnNextStep == true,
+                leavesOpen: turn.leftOpen != nil)
+            guard finish != .nothing else {
+                AttentionLog.write("held: done \(turn.id.uuidString.suffix(8)), its conversation is on screen")
+                return
+            }
+            NotchSounds.playDone(for: turn.sessionId)
+            if settings.doneHapticsEnabled, !NotchSounds.isMuted(turn.sessionId) {
+                TrackpadHaptics.tap(strength: settings.notchHapticStrength)
+            }
+            switch finish {
+            case .card: letDownDone(turn, source)
+            case .wing: showDoneFlash(source, turn: turn)
+            case .box, .nothing: break
+            }
         }
-        if isSessionAppFrontmost(source, turn.sessionId) {
-            showDoneFlash(source, turn: turn)
-            return
-        }
+    }
+
+    /// Now, or in its turn when another dropdown holds the notch.
+    private func letDownDone(_ turn: CompletedTurn, _ source: AgentKind) {
         let notice = DoneNotice(source: source, turn: turn, projectName: sessionLabel(source, turn.sessionId))
         // Behind another session's finish too: it had only just come down.
         let behindAnotherFinish = doneNotice.map { $0.turn.sessionId != turn.sessionId } == true

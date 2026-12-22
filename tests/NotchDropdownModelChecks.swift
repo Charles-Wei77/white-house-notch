@@ -1,7 +1,7 @@
 import Foundation
 
 // Model of the notch's dropdowns, mirroring ClangNotchContentView (handlePermissionQueue,
-// showInputNotice, dismissQuestionNotice, handleCompletedTurn, show/dismissDoneNotice,
+// showInputNotice, dismissQuestionNotice, handleOpenedConversation, letDownDone, show/dismissDoneNotice,
 // trigger/dismissTetherNotice, foldPeek, restorePeek, handleHover, the 400 ms re-drop after close).
 // Speed is left out (it only drops after the open panel closes mid-test).
 // Every event order is tried, so a rule that breaks comes with the shortest path to it.
@@ -18,6 +18,7 @@ struct S: Hashable {
     var showPerm = false
     var question = false       // a pending question exists
     var showQ = false
+    var opened = false         // ...whose conversation the user has opened (AttentionGate.seen)
     var done = false           // doneNotice
     var pendingDone = false
     var tether = false
@@ -31,7 +32,10 @@ enum E: String, CaseIterable {
     case permissionAnswered = "the permission is answered"
     case questionArrives = "a question arrives"
     case questionAnswered = "the question is answered"
-    case turnEnds = "a turn ends"
+    case questionOpened = "you open the question's conversation"
+    case turnEnds = "a turn ends that gets a Done dropdown (AttentionRule.finish)"
+    case doneOpened = "you open the conversation whose Done is down"
+    case waitingDoneOpened = "you open the conversation whose Done waits its turn"
     case doneTimesOut = "the Done dropdown's time runs out"
     case tetherStarts = "tethering starts"
     case tetherTimesOut = "the tethering dropdown's time runs out"
@@ -127,13 +131,23 @@ func step(_ s0: S, _ e: E) -> S? {
         s.question = true; showInputNotice(&s)
     case .questionAnswered:
         guard s.question else { return nil }
-        s.question = false; dismissQuestionNotice(&s)
+        s.question = false; s.opened = false; dismissQuestionNotice(&s)
+    case .questionOpened:
+        guard s.question, !s.opened else { return nil }
+        s.opened = true
+        if s.showQ { dismissQuestionNotice(&s) }
     case .turnEnds:
         guard s.notch != .open, !s.done, !s.pendingDone else { return nil }
         if s.showPerm || s.showQ || s.tether { s.pendingDone = true } else { showDoneNotice(&s) }
     case .doneTimesOut:
         guard s.done, s.fold != .done else { return nil }
         dismissDoneNotice(&s)
+    case .doneOpened:
+        guard s.done, s.fold == .none else { return nil }
+        dismissDoneNotice(&s)
+    case .waitingDoneOpened:
+        guard s.pendingDone else { return nil }
+        s.pendingDone = false
     case .tetherStarts:
         guard !s.tether, s.notch == .closed, !s.showQ, !s.showPerm, !s.done else { return nil }
         s.tether = true; peek(&s)
@@ -187,6 +201,8 @@ let rules: [(String, (S) -> Bool)] = [
         let waiting = s.queue || (s.question && s.showQ) || s.pendingDone
         return !waiting || s.notch != .closed || s.fold != .none || s.settle
      }),
+    ("A question whose conversation you opened is not down, whatever comes and goes after",
+     { s in !(s.opened && s.showQ) }),
     ("A Done taken off the wait is on screen (not behind the open panel, to time out unseen)",
      { s in !s.done || s.notch == .peeking || s.fold == .done }),
 ]
