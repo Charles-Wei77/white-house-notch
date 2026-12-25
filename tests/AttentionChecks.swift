@@ -39,21 +39,24 @@ struct AttentionChecks {
         precondition(codex("周报").isEmpty, "Two threads of one name can't be told apart: neither is taken for the one on screen")
 
         // A finish. 收尾的不弹出 (the user, 2026-12-21, when every finish came down).
-        func finish(_ onScreen: Bool?, appInFront: Bool = false, box: Bool = false, leavesOpen: Bool = false) -> AttentionRule.Finish {
-            AttentionRule.finish(onScreen: onScreen, appInFront: appInFront, nextStepBox: box, leavesOpen: leavesOpen)
+        let yours = SessionStanding.Ending.open("没收尾：等你登录。"), itsOwn = SessionStanding.Ending.goesOn("没收尾：测试还在跑。")
+        func finish(_ onScreen: Bool?, _ ending: SessionStanding.Ending = .finished, appInFront: Bool = false, box: Bool = false) -> AttentionRule.Finish {
+            AttentionRule.finish(onScreen: onScreen, appInFront: appInFront, nextStepBox: box, ending: ending)
         }
         for front in [false, true] {
-            precondition(finish(false, appInFront: front) == .wing && finish(nil, appInFront: front) == .wing,
+            precondition(finish(false, appInFront: front) == .wing && finish(nil, .plain, appInFront: front) == .wing,
                          "A turn that is simply done never comes down, wherever the user is")
             // One Claude window holds every conversation: the app in front says nothing.
-            precondition(finish(false, appInFront: front, leavesOpen: true) == .card,
+            precondition(finish(false, yours, appInFront: front) == .card,
                          "One that leaves something to the user does, also while the Claude app shows another conversation")
+            precondition(finish(false, itsOwn, appInFront: front) == .nothing && finish(nil, itsOwn, appInFront: front) == .nothing,
+                         "没收尾 that goes on by itself is neither theirs nor done: no card, no tick, no sound")
         }
-        precondition(finish(true, appInFront: true, leavesOpen: true) == .nothing && finish(true, appInFront: true, box: true) == .nothing
+        precondition(finish(true, yours, appInFront: true) == .nothing && finish(true, yours, appInFront: true, box: true) == .nothing
                      && finish(true, appInFront: true) == .nothing, "The conversation the user has open says nothing when it finishes")
-        precondition(finish(false, box: true) == .box && finish(false, box: true, leavesOpen: true) == .box,
+        precondition(finish(false, .plain, box: true) == .box && finish(false, yours, box: true) == .box,
                      "A finish with a next-step box is one card, the box's")
-        precondition(finish(nil, appInFront: true, leavesOpen: true) == .wing && finish(nil, leavesOpen: true) == .card,
+        precondition(finish(nil, yours, appInFront: true) == .wing && finish(nil, yours) == .card,
                      "Where the conversation can't be told, the app in front decides between the wing and a card")
 
         // The order.
@@ -117,6 +120,13 @@ struct AttentionChecks {
         gate.observe([])
         try await settle()
         precondition(!gate.isReleased("answered-at-once") && gate.seen.isEmpty && rung == ["in-front"], "A question answered meanwhile is dropped")
+
+        // Put away with × or Esc it counts as opened, and leaves the next one its place.
+        gate.observe([item("put-away", in: nil), item("behind-it", in: nil)])
+        precondition(gate.isReleased("put-away") && gate.isReleased("behind-it"))
+        gate.putAway("put-away")
+        precondition(gate.seen.contains("put-away") && !gate.seen.contains("behind-it"), "× puts away the one that is down, not those behind it")
+        gate.observe([])
 
         // An approval: told once when its conversation is opened, not told when it went before that.
         var opened: [String] = []

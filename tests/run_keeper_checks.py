@@ -55,8 +55,16 @@ class Decisions(unittest.TestCase):
             told += tell
         self.assertEqual(opened, keeper.RELAUNCH_LIMIT)
         self.assertEqual(told, ["gone"] * keeper.RELAUNCH_LIMIT + ["loop"])
-        # Ten minutes on it may try again.
-        self.assertTrue(keeper.decide(seen(alive=False, port=False), memory, 8 * 60 + keeper.RELAUNCH_WINDOW)[0])
+        # Ten minutes on it tries again, without telling it all over.
+        later = 8 * 60 + keeper.RELAUNCH_WINDOW
+        relaunch, tell, memory = keeper.decide(seen(alive=False, port=False), memory, later)
+        self.assertEqual((relaunch, tell), (True, []))
+        _, _, memory = keeper.decide(FINE, memory, later + 60)
+        relaunch, tell, memory = keeper.decide(seen(alive=False, port=False), memory, later + 120)
+        self.assertEqual((relaunch, tell), (True, []))
+        # Open for ten minutes, it is well: the next time is news again.
+        _, _, memory = keeper.decide(FINE, memory, later + 120 + keeper.RELAUNCH_WINDOW)
+        self.assertEqual(keeper.decide(seen(alive=False, port=False), memory, later + 180 + keeper.RELAUNCH_WINDOW)[1], ["gone"])
 
     def test_a_closed_port_is_told_once_after_two_looks_and_again_only_after_it_mended(self):
         memory, told = {}, []

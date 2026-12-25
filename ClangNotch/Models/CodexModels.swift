@@ -9,6 +9,29 @@ import Foundation
 
 // MARK: - Session Discovery
 
+/// A thread's file as a look at the folders found it.
+struct CodexRollout: Sendable {
+    let file: URL
+    let modified: Date
+    /// Mirrored from an SSH host (`RemoteCodexManager`).
+    let isRemote: Bool
+
+    /// Codex keeps them as ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl.
+    static func all(in root: URL, isRemote: Bool) -> [CodexRollout] {
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey],
+                                                   options: [.skipsHiddenFiles])
+        var found: [CodexRollout] = []
+        while let file = files?.nextObject() as? URL {
+            // Read off the name once: this goes through every file there is.
+            let name = file.lastPathComponent
+            guard name.hasSuffix(".jsonl"), name.hasPrefix("rollout-") else { continue }
+            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            found.append(CodexRollout(file: file, modified: modified ?? .distantPast, isRemote: isRemote))
+        }
+        return found
+    }
+}
+
 /// Represents an active Codex CLI session from ~/.codex/sessions/
 struct CodexSession: Identifiable, Equatable {
     let id: String  // session_id from session_meta
@@ -44,10 +67,14 @@ struct CodexSession: Identifiable, Equatable {
     /// Not a thread the user started in a Codex app or an editor's Codex: `codex exec`, or a
     /// program that speaks to Codex under its own name (a goal runner a Claude session started).
     /// Finished, it leaves the list after half an hour (`SessionRetention`).
-    var isProgram: Bool {
-        source == "exec"
-            || !(originator.isEmpty || Self.appOriginators.contains(originator) || EditorName(originator) != nil)
+    var isProgram: Bool { Self.isProgram(source: source, originator: originator) }
+
+    static func isProgram(source: String, originator: String) -> Bool {
+        source == "exec" || !(originator.isEmpty || appOriginators.contains(originator) || EditorName(originator) != nil)
     }
+
+    /// ChatGPT runs it, for the user at this Mac or from their phone; no terminal, no editor.
+    var isInChatGPT: Bool { ["Codex Desktop", "codex_chatgpt_ios_remote"].contains(originator) }
 
     /// What the Codex apps call themselves in a thread's `originator`.
     static let appOriginators: Set<String> = ["Codex Desktop", "codex_cli_rs", "codex_vscode", "codex_chatgpt_ios_remote"]
@@ -91,6 +118,9 @@ struct CodexToolExecution: Identifiable, Equatable {
     var isRunning: Bool { endTime == nil }
 
     // Additional info
+    /// What it is for in Codex's own words: its browser tool's `title`, or the message it sends the
+    /// user in the middle of its work.
+    var purpose: String?
     /// apply_patch's removed and added lines, for the 세션 화면.
     var change: ToolChange?
     var exitCode: Int?
@@ -140,6 +170,8 @@ struct CodexRateLimits: Equatable {
 
 /// Complete Codex session state for display
 struct CodexState: Equatable {
+    /// `CodexSession.isProgram`: what its reply leaves open, it leaves to the program that ran it.
+    var isProgram = false
     var model: String = ""
 
     var tokenUsage: CodexTokenUsage = CodexTokenUsage()
@@ -160,6 +192,16 @@ struct CodexState: Equatable {
     var permissionTurnID: String?
     var userReviewsPermissions = false
 
+    /// A `turn_context`: the model, and for the turn under way who reviews its permissions.
+    mutating func noteContext(_ payload: [String: Any]) {
+        if let model = payload["model"] as? String { self.model = model }
+        guard let turn = payload["turn_id"] as? String, turn == permissionTurnID else { return }
+        let policy = payload["approval_policy"]
+        let interactive = ["on-request", "untrusted", "on-failure"].contains(policy as? String ?? "")
+            || (policy as? [String: Any])?["granular"] is [String: Any]
+        userReviewsPermissions = interactive && payload["approvals_reviewer"] as? String == "user"
+    }
+
     func canReviewPermission(turnID: String?) -> Bool {
         isTurnInProgress && userReviewsPermissions && turnID?.isEmpty == false && turnID == permissionTurnID
     }
@@ -169,24 +211,81 @@ struct CodexState: Equatable {
     var turnStartTime: Date?
 
     var ended: TurnEnd?
+    /// As `ClaudeCodeState.unsettled`, for a turn that broke off.
+    var unsettled: TurnEnd?
+    /// The last line of a turn that was still open after too long a silence to show it at work.
+    /// Silence ends none: only whether its writer is still there tells what became of it.
+    var leftOpenAt: Date?
+    /// A turn has begun and not ended. A copy of another thread opens with that one's work and a
+    /// message to the model, and is no turn yet.
+    var isTurnOpen: Bool { isActive && hasBegun }
+    var hasBegun = false
+    private(set) var refusedAt: Date?
+    /// When a turn was stopped, until it shows whether ChatGPT was quitting just then.
+    var stoppedAt: Date?
+
+    /// What an event says of how the turn ended, and with an end that nothing of it runs or asks any
+    /// more. An abort reads the same whoever stopped it (all 117 in 45 days, 2026-12-24), and it was
+    /// the user but for three kinds, told by the moment: Codex itself right after its reviewer turned a
+    /// call down (0.014 s; the user's own stop after such a refusal took 29 s), ChatGPT going down
+    /// with the Mac (6 aborts, up to 73 s before it started again), and ChatGPT quitting by itself
+    /// (`stoppedAt`). An abort with no `completed_at` heads a copy of another thread.
+    mutating func noteEnd(_ event: [String: Any], at date: Date, bootedAt: Date?) {
+        lastUpdateTime = date
+        leftOpenAt = nil
+        ended = TurnEnd.codex(event, at: date)
+        let aborted = event["type"] as? String == "turn_aborted"
+        if aborted || ended != nil {
+            permissionTurnID = nil
+            userReviewsPermissions = false
+            isTurnInProgress = false
+            isThinking = false
+            hasBegun = false
+            activeTools.removeAll()
+            let answer = aborted ? nil : event["last_agent_message"] as? String
+            let answered = answer?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            if answered { lastAgentMessage = answer }
+            // A final reply retires the notch prompt, including during history replay.
+            if aborted || answered || inputRequest?.isAsync != true { inputRequest = nil }
+        }
+        let stopped = aborted && event["completed_at"] is NSNumber
+        let cut = stopped && (refusedAt.map { (0...1).contains(date.timeIntervalSince($0)) } == true
+            || bootedAt.map { (0...180).contains($0.timeIntervalSince(date)) } == true)
+        unsettled = cut ? .brokenOff(at: date) : nil
+        stoppedAt = stopped && !cut ? date : nil
+    }
+
+    /// Codex's reviewer turned down a tool's call, by what that call's result says at its start.
+    mutating func noteRefusal(_ payload: [String: Any], at date: Date) {
+        let item = payload["item"] as? [String: Any]
+        let parts = [payload["output"], (item?["result"] as? [String: Any])?["content"]].flatMap { $0 as? [[String: Any]] ?? [] }
+        let texts = [payload["output"], (item?["error"] as? [String: Any])?["message"]] + parts.map { $0["text"] }
+        if texts.contains(where: { ($0 as? String)?.prefix(200).contains("This action was rejected due to unacceptable risk.") == true }) {
+            refusedAt = date
+        }
+    }
 
     /// The unanswered question as the transcript has it, also when withdrawn.
     var inputRequest: CodexInputRequest?
     /// Interactive question waiting for an answer in Codex
     var pendingInputRequest: CodexInputRequest? { inputRequest.flatMap { $0.withdrawn ? nil : $0 } }
+    /// The notch holds a permission it asks for (`PermissionRequestCenter.queue`). Codex says nowhere
+    /// that its own prompt is open, so this goes with the card.
+    var needsPermission = false
     var standing: SessionStanding {
-        if pendingInputRequest != nil { return .blocked }
+        if needsPermission || pendingInputRequest != nil { return .blocked }
         if isActive { return .working }
-        if case .open = ending { return .asked }
+        if !isProgram, SessionStanding.stillAsks(ending, saidAt: ended?.at ?? lastUpdateTime, putAwayAt: putAwayAt) { return .asked }
         return .done
     }
-    var ending: SessionStanding.Ending { SessionStanding.ending(of: lastAgentMessage) }
+    /// As `ClaudeCodeState.putAwayAt`.
+    var putAwayAt: Date?
+    private(set) var ending = SessionStanding.Ending.plain
     /// Done by its own word (收尾了): the rows 关闭所有已收尾的 closes.
-    var isSettled: Bool { standing == .done && ending == .finished }
+    var isSettled: Bool { standing == .done && ending == .finished && ended?.stoppedShort != true }
     /// What a row at rest says of the last turn: what its reply says is left open, else its first line.
     var result: String? {
-        if case .open(let line) = ending { return line }
-        return lastAgentMessage.flatMap(SessionStanding.headline)
+        ending.line ?? lastAgentMessage.flatMap(SessionStanding.headline)
     }
 
     /// Last prompt the user typed, to tell idle sessions of one folder apart in the list
@@ -195,9 +294,17 @@ struct CodexState: Equatable {
     /// The current turn's final answer: `task_complete.last_agent_message`, else the last
     /// assistant message that wasn't commentary. Cleared when a new turn starts.
     var lastAgentMessage: String? {
-        // As `ClaudeMessage.text`: converted once, here.
-        didSet { lastAgentMessage?.makeContiguousUTF8() }
+        // As `ClaudeMessage.text` and its state's `ending`: converted and read once, here.
+        didSet {
+            lastAgentMessage?.makeContiguousUTF8()
+            readEnding()
+        }
     }
+    /// It has used no tool so far (`SessionStanding.isChat`).
+    var isChat = false {
+        didSet { readEnding() }
+    }
+    private mutating func readEnding() { ending = SessionStanding.ending(of: lastAgentMessage, inChat: isChat) }
 
     // Convenience accessors
     var hasActiveTools: Bool { !activeTools.isEmpty }

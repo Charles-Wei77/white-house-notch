@@ -7,8 +7,9 @@ import SwiftUI
 ///   undo window (`AutoloopManager.withdraw`); until then 撤销 puts it back.
 /// - A Claude, Codex or Antigravity session waiting on the user is only hidden, in the notch and the brief
 ///   alike: nothing is sent to it, stopped or deleted. The hide is keyed by the session and
-///   the question it is waiting on, so the same session comes back on its own when it asks
-///   something new. Clearing a request in the notch is the same record.
+///   the request it is waiting on, or covers what its last words leave open up to then, so the
+///   same session comes back on its own when it asks something new. Clearing a request in the
+///   notch is the same record.
 ///
 /// The record of both is kept in UserDefaults, so hidden sessions stay hidden across
 /// launches and the brief can list today's 撤案 and restore the sessions among them.
@@ -106,10 +107,15 @@ final class BillWithdrawals: ObservableObject {
         undoable[id] == nil && records.contains { $0.state == .hidden && $0.requestId == id }
     }
 
-    /// A request's turn often ends on the same question in words, which would put the session
-    /// back on the desk: what it said up to the 撤案 (`lastSaid`) is covered by it too.
+    /// When the user last put away what a session asks, in the brief or the notch. A request's turn
+    /// often ends on the same question in words, which would put the session back on the desk: what
+    /// it said up to then is covered too. Not by a permission's, which goes by its own words.
+    func putAwayAt(_ billId: String) -> Date? {
+        records.filter { $0.state == .hidden && $0.billId == billId && !$0.fingerprint.hasPrefix("perm:") }.map(\.at).max()
+    }
+
     func hidesText(_ billId: String, lastSaid: Date) -> Bool {
-        records.contains { $0.state == .hidden && $0.requestId != nil && $0.billId == billId && lastSaid <= $0.at }
+        putAwayAt(billId).map { lastSaid <= $0 } ?? false
     }
 
     /// A card on its way out (or out) through 撤案. Real cards are also kept off
@@ -122,7 +128,7 @@ final class BillWithdrawals: ObservableObject {
     /// question's text (normalised, so the live state and the transcript ledger agree on it).
     static func fingerprint(for ask: SessionAsk, question: String?) -> String {
         switch ask {
-        case .claudeQuestion(let request, _, _), .claudeNextStep(let request, _, _):
+        case .claudeQuestion(let request, _, _), .claudeNextStep(let request, _, _, _):
             return "req:\(request.id)"
         case .codexQuestion(let request, _, _):
             return "req:\(request.id)"
@@ -167,14 +173,19 @@ final class BillWithdrawals: ObservableObject {
         records.removeAll { $0.id == record.id }
         records.append(record)
         save()
-        // "claude:<conversation>", as the brief names its sessions.
+        // "claude:<conversation>", as the brief names its sessions, listed in the notch or not.
+        Overnight.shared.markSeen([billId], at: record.at)
         if let conversation = billId.split(separator: ":", maxSplits: 1).last {
-            UnseenFinishes.shared.see([String(conversation)], "its question was put away")
+            UnseenFinishes.shared.see([String(conversation)], "its question was put away", inBrief: true)
         }
-        guard let requestId = record.requestId else { return record }
+        guard let requestId = record.requestId else {
+            markText(of: billId)
+            return record
+        }
         guard canUndo else {
             undoable[requestId] = nil
             mark(requestId, withdrawn: true)
+            markText(of: billId)
             return record
         }
         let token = UUID()
@@ -184,6 +195,7 @@ final class BillWithdrawals: ObservableObject {
             guard self.undoable[requestId] == token else { return }
             self.undoable[requestId] = nil
             self.mark(requestId, withdrawn: true)
+            self.markText(of: billId)
         }
         return record
     }
@@ -191,6 +203,19 @@ final class BillWithdrawals: ObservableObject {
     private func mark(_ requestId: String, withdrawn: Bool) {
         ClaudeCodeManager.shared.setInputRequest(id: requestId, withdrawn: withdrawn)
         CodexManager.shared.setInputRequest(id: requestId, withdrawn: withdrawn)
+    }
+
+    /// The same for what the session's last words leave open: the notch showed it red until its row
+    /// was closed (2 of the 8 put away in two weeks, 2026-12-24).
+    private func markText(of billId: String) {
+        let parts = billId.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return }
+        let at = putAwayAt(billId)
+        switch parts[0] {
+        case "claude": ClaudeCodeManager.shared.setPutAway(parts[1], at: at)
+        case "codex": CodexManager.shared.setPutAway(parts[1], at: at)
+        default: GeminiManager.shared.setPutAway(parts[1], at: at)
+        }
     }
 
     /// 撤案 for an autoloop card: `resolve` with the reason, once the undo window passes.
@@ -252,6 +277,7 @@ final class BillWithdrawals: ObservableObject {
         guard record.kind == .session else { return }
         remove(record.id)
         if banner?.recordId == record.id { banner = nil }
+        markText(of: record.billId)
         guard let requestId = record.requestId else { return }
         undoable[requestId] = nil
         mark(requestId, withdrawn: false)

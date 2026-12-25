@@ -15,6 +15,8 @@ final class SidecarManager: ObservableObject {
     @Published private(set) var busyDeviceID: UUID?
     @Published private(set) var busyTarget: Bool?
     @Published private(set) var errorMessage: String?
+    /// The connect or disconnect it is about; nil when it is about the list itself.
+    private var missed: (id: UUID, target: Bool)?
 
     private let client: SidecarClientProtocol
     private let operationTimeout: TimeInterval
@@ -37,6 +39,7 @@ final class SidecarManager: ObservableObject {
         stopWhenIdle = false
         guard !running else { return }
         running = true
+        errorMessage = nil
         if DemoMode.isActive {
             devices = [SidecarDeviceInfo(id: UUID(uuidString: "00000000-0000-0000-0000-00000000DE11")!,
                                          name: "iPad Pro", isConnected: true)]
@@ -88,17 +91,15 @@ final class SidecarManager: ObservableObject {
         timeoutTask = Task { [weak self, operationTimeout] in
             do { try await Task.sleep(for: .seconds(operationTimeout)) } catch { return }
             guard let self, self.operationID == requestID else { return }
-            self.errorMessage = target
+            self.giveUp(target
                 ? L("iPad에 연결하지 못했습니다. 전원과 Wi-Fi를 확인한 뒤 다시 시도해 주세요.", "Couldn't connect to the iPad. Check its power and Wi-Fi, then try again.", "连不上 iPad。请检查电源和 Wi-Fi 后重试。")
-                : L("연결 해제를 확인하지 못했습니다. 다시 시도해 주세요.", "Couldn't confirm the disconnect. Try again.", "没能确认已断开，请重试。")
-            self.clearBusy()
+                : L("연결 해제를 확인하지 못했습니다. 다시 시도해 주세요.", "Couldn't confirm the disconnect. Try again.", "没能确认已断开，请重试。"))
         }
         client.setConnected(target, deviceID: current.id) { [weak self] error in
             Task { @MainActor in
                 guard let self, self.operationID == requestID else { return }
                 if let error {
-                    self.errorMessage = error.localizedDescription
-                    self.clearBusy()
+                    self.giveUp(error.localizedDescription)
                 } else {
                     self.requestAccepted = true
                 }
@@ -106,6 +107,12 @@ final class SidecarManager: ObservableObject {
                 self.refresh()
             }
         }
+    }
+
+    private func giveUp(_ message: String) {
+        missed = busyDeviceID.flatMap { id in busyTarget.map { (id, $0) } }
+        errorMessage = message
+        clearBusy()
     }
 
     private func clearBusy() {
@@ -130,17 +137,22 @@ final class SidecarManager: ObservableObject {
                 switch result {
                 case .success(let devices):
                     if self.devices != devices { self.devices = devices }
+                    // The list is back, or what was given up on came through after all.
+                    if self.errorMessage != nil, self.busyDeviceID == nil,
+                       self.missed.map({ missed in devices.contains { $0.id == missed.id && $0.isConnected } == missed.target }) ?? true {
+                        self.errorMessage = nil
+                    }
                     if let id = self.busyDeviceID, let target = self.busyTarget {
                         let current = devices.first { $0.id == id }
                         if self.requestAccepted && (current?.isConnected == target || (!target && current == nil)) {
                             self.clearBusy()
                         } else if target && current == nil {
-                            self.errorMessage = L("iPad를 더 이상 찾을 수 없습니다.", "The iPad can no longer be found.", "找不到这台 iPad 了。")
-                            self.clearBusy()
+                            self.giveUp(L("iPad를 더 이상 찾을 수 없습니다.", "The iPad can no longer be found.", "找不到这台 iPad 了。"))
                         }
                     }
                 case .failure(let error):
                     self.devices = []
+                    self.missed = nil
                     self.errorMessage = error.localizedDescription
                     self.clearBusy()
                 }

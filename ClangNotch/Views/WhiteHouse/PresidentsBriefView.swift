@@ -87,8 +87,10 @@ struct PresidentsBriefView: View {
             }
             .padding(.bottom, 28)
         }
-        // Under the reading room the brief is out of reach: no hover, nothing read out.
+        // Under the reading room the brief is out of reach: no hover, no keyboard (Tab and Space
+        // allowed a permission the room covered), nothing read out.
         .allowsHitTesting(model.reading == nil)
+        .disabled(model.reading != nil)
         .accessibilityHidden(model.reading != nil)
         .overlay {
             if let request = model.reading {
@@ -144,6 +146,8 @@ struct PresidentsBriefView: View {
                                 removal: .scale(scale: 0.9).combined(with: .opacity)))
                     }
                 }
+                // A bill answered makes room for the next one, or for the session's next question.
+                .clicksAfterALook(snap.bills.map(\.question))
             }
             if snap.withdrawnToday > 0 {
                 HStack {
@@ -192,10 +196,11 @@ struct PresidentsBriefView: View {
 
     private func routineSection(_ snap: BriefSnapshot) -> some View {
         let late = snap.routines.filter(\.stale).count
+        let done = snap.routines.allSatisfy { $0.isDone || $0.isAutoloop }
         return VStack(alignment: .leading, spacing: 20) {
             SectionHeader(numeral: "III", title: "例行公事", english: "Standing Orders", count: nil, urgent: false,
                           trailing: snap.routines.isEmpty ? nil
-                              : (late == 0 ? "全部办结" : "\(late) 项没办好"))
+                              : (late > 0 ? "\(late) 项没办好" : done ? "全部办结" : "全部按时"))
             if snap.routines.isEmpty {
                 EmptyDesk(symbol: "calendar.badge.clock", title: "暂无例行公事",
                           subtitle: "No standing orders on file.",
@@ -348,11 +353,10 @@ private struct SummaryStrip: View {
 
     private func stat(_ value: String, _ label: String, urgent: Bool = false) -> some View {
         VStack(spacing: 4) {
-            Text(value)
+            RollingNumber(value)
                 .font(BriefFont.serif(26, .semibold))
                 .monospacedDigit()
                 .foregroundStyle(urgent ? Color(red: 0.93, green: 0.42, blue: 0.47) : BriefPalette.ivory)
-                .contentTransition(.numericText())
             Text(label)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(BriefPalette.ivory.opacity(0.6))
@@ -433,7 +437,8 @@ private struct SectionHeader: View {
             Text(numeral)
                 .font(BriefFont.serif(28, .semibold))
                 .foregroundStyle(numeral == "!" ? BriefPalette.red : BriefPalette.gold)
-                .frame(minWidth: 22, alignment: .leading)
+                // III, the widest: the titles all start at one edge.
+                .frame(minWidth: 30, alignment: .leading)
             Text(title)
                 .font(BriefFont.serif(22, .bold))
                 .foregroundStyle(numeral == "!" ? BriefPalette.red : BriefPalette.ink)
@@ -441,7 +446,7 @@ private struct SectionHeader: View {
                 .font(BriefFont.serif(16, .regular, italic: true))
                 .foregroundStyle(BriefPalette.muted)
             if let count, count > 0 {
-                Text("\(count)")
+                RollingNumber("\(count)")
                     .font(.system(size: 11.5, weight: .bold))
                     .monospacedDigit()
                     .foregroundStyle(.white)
@@ -449,7 +454,6 @@ private struct SectionHeader: View {
                     .padding(.vertical, 2.5)
                     .background(Capsule().fill(urgent ? BriefPalette.redFill : BriefPalette.navy))
                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 4 }
-                    .contentTransition(.numericText())
             }
             GoldRule()
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 6 }
@@ -535,6 +539,7 @@ private struct BillCard: View {
     @ObservedObject private var autoloop = AutoloopManager.shared
     @State private var hovering = false
     @State private var askingReason = false
+    @State private var instruction = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -561,7 +566,7 @@ private struct BillCard: View {
                         .font(.system(size: 13.5))
                         .foregroundStyle(BriefPalette.body)
                         .lineSpacing(3.5)
-                        .lineLimit(7)
+                        .lineLimit(bill.quoteLineLimit)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
@@ -571,6 +576,12 @@ private struct BillCard: View {
             if let precedent { precedentLine(precedent) }
             actions
             Spacer(minLength: 0)
+            if let failure {
+                Label(failure, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(BriefPalette.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             footer
         }
         .padding(.leading, 24)
@@ -652,13 +663,14 @@ private struct BillCard: View {
     }
 
     private func planView(_ plan: PlanCard) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+        let numbers: CGFloat = plan.steps.count > 9 ? 20 : 14
+        return VStack(alignment: .leading, spacing: 9) {
             ForEach(Array(plan.steps.enumerated()), id: \.offset) { index, step in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text("\(index + 1)")
                         .font(BriefFont.serif(14, .bold))
                         .foregroundStyle(BriefPalette.goldInk)
-                        .frame(width: 14, alignment: .leading)
+                        .frame(width: numbers, alignment: .leading)
                     Text(step.what)
                         .font(.system(size: 13.5))
                         .foregroundStyle(BriefPalette.body)
@@ -677,7 +689,7 @@ private struct BillCard: View {
                 Text("不动：" + plan.untouched.joined(separator: "、"))
                     .font(.system(size: 12.5))
                     .foregroundStyle(BriefPalette.muted)
-                    .padding(.leading, 24)
+                    .padding(.leading, numbers + 10)
             }
         }
         .textSelection(.enabled)
@@ -765,7 +777,8 @@ private struct BillCard: View {
                             }
                         }
                     }
-                    InstructionField(placeholder: card.plan == nil ? "另有批示（写一句话交给它）" : "改一改（写一句话交给它）", action: "批示") { text in
+                    InstructionField(placeholder: card.plan == nil ? "另有批示（写一句话交给它）" : "改一改（写一句话交给它）", action: "批示",
+                                     draft: $instruction, failed: failure != nil) { text in
                         model.annotate(card, text: text)
                     }
                 }
@@ -838,6 +851,12 @@ private struct BillCard: View {
         }
     }
 
+    /// Why the last answer to the card, or its 撤案, didn't go through.
+    private var failure: String? {
+        guard case .autoloop(let card) = bill.kind, case .failed(let why) = autoloop.receipts[card.id] else { return nil }
+        return why
+    }
+
     private func isSending(_ card: AutoloopCard) -> Bool {
         if case .sending = autoloop.receipts[card.id] { return true }
         if case .done = autoloop.receipts[card.id] { return true }
@@ -846,10 +865,9 @@ private struct BillCard: View {
 
     @ViewBuilder
     private var receiptOverlay: some View {
-        if case .autoloop(let card) = bill.kind, let receipt = autoloop.receipts[card.id], !isSigned(receipt) {
-            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        if case .autoloop(let card) = bill.kind, isSending(card), let receipt = autoloop.receipts[card.id] {
             ZStack {
-                shape.fill(BriefPalette.card.opacity(receiptIsFailure(receipt) ? 0 : 0.78))
+                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BriefPalette.card.opacity(0.78))
                 switch receipt {
                 case .sending:
                     HStack(spacing: 8) {
@@ -862,34 +880,12 @@ private struct BillCard: View {
                         Text(text).font(BriefFont.serif(16, .bold)).foregroundStyle(BriefPalette.ink)
                     }
                     .transition(.scale(scale: 0.8).combined(with: .opacity))
-                case .signed:
+                case .signed, .failed:
                     EmptyView()
-                case .failed(let message):
-                    VStack {
-                        Spacer()
-                        Label("没签成：\(message)", systemImage: "exclamationmark.triangle.fill")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(BriefPalette.redFill))
-                            .padding(.bottom, 10)
-                    }
                 }
             }
-            .allowsHitTesting(!receiptIsFailure(receipt))
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: receipt)
         }
-    }
-
-    private func receiptIsFailure(_ receipt: AutoloopManager.Receipt) -> Bool {
-        if case .failed = receipt { return true }
-        return false
-    }
-
-    private func isSigned(_ receipt: AutoloopManager.Receipt) -> Bool {
-        if case .signed = receipt { return true }
-        return false
     }
 }
 
@@ -900,6 +896,7 @@ private struct SessionAskActions: View {
     let ask: SessionAsk
     @EnvironmentObject private var model: PresidentsBriefModel
     @State private var picks: [Int: Set<Int>] = [:]
+    @State private var reply = ""
 
     var body: some View {
         actions.onBriefClosed { picks = [:] }
@@ -916,30 +913,47 @@ private struct SessionAskActions: View {
             questions(request.questions, answerable: answerable, agent: "Codex") { answers in
                 model.answerCodex(request, sessionId: sessionId, answers: answers)
             }
-        case .claudeNextStep(let request, let sessionId, let answerable):
+        case .claudeNextStep(let request, let sessionId, let answerable, let sending):
             let options = request.questions.first?.options ?? []
             VStack(alignment: .leading, spacing: 10) {
                 if !options.isEmpty {
-                    BriefFlowLayout {
-                        ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                    let signs = ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Button { model.answerNextStep(sessionId: sessionId, request: request, option: option) } label: {
                                 Text("签署：\(option.label)").lineLimit(2)
                             }
                             .buttonStyle(BriefButtonStyle(kind: index == 0 ? .recommended : .sign))
-                            .help(option.description)
-                            .disabled(!answerable)
+                            .disabled(!answerable || sending)
+                            if !option.description.isEmpty {
+                                Text(option.description)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(BriefPalette.ink.opacity(0.8))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
+                    // One to a line when each says what it leads to.
+                    if NextStepOptions.standInRows(options) {
+                        VStack(alignment: .leading, spacing: 8) { signs }
+                    } else {
+                        BriefFlowLayout { signs }
+                    }
                 }
-                if answerable {
-                    InstructionField(placeholder: "回复…（写一句话交给 Claude）", action: "批示") { text in
+                // A line begun before the hook let go stays: sending it copies it for Claude.
+                if !sending, answerable || !reply.isEmpty {
+                    InstructionField(placeholder: "回复…（写一句话交给 Claude）", action: "批示", draft: $reply) { text in
                         model.replyNextStep(sessionId: sessionId, request: request, text: text)
                     }
+                }
+                if sending {
+                    note("正在送回 Claude…")
+                } else if answerable {
+                    EmptyView()
                 } else if AppSettings.shared.experimentalClaudeNextStepAnswers {
-                    // On, but the Stop hook is no longer held (it lets go after 590 s) or is sending.
+                    // On, but the Stop hook is no longer held (it lets go after 590 s).
                     note("请到 Claude 里作答，可点下方\(session.jumpTitle)")
                 } else {
-                    note("这一步要到 Claude 里作答（设置 › 实验功能可让刘海代答）")
+                    note("这一步要到 Claude 里作答（设置 -> 实验功能 可让刘海代答）")
                 }
             }
         case .permission(let item):
@@ -948,12 +962,10 @@ private struct SessionAskActions: View {
                     Button { model.decide(item, allow: true) } label: { Label("准许", systemImage: "checkmark") }
                         .buttonStyle(BriefButtonStyle(kind: .sign))
                         .disabled(!item.canApproveInBrief)
-                        .help(item.canApproveInBrief ? "准许这一次" : "请回原会话确认")
+                        .help(item.briefNote ?? "准许这一次")
                     Button { model.decide(item, allow: false) } label: { Label("驳回", systemImage: "xmark") }
                         .buttonStyle(BriefButtonStyle(kind: .secondary))
-                    if !item.canApproveInBrief {
-                        note(item.text.isTooLong ? "命令过长，请回原会话确认" : "有风险迹象，请回原会话确认")
-                    }
+                    if let why = item.briefNote { note(why) }
                     if let mode = item.mode { note(PermissionModeName.label(mode)) }
                 }
             } else {
@@ -1046,8 +1058,11 @@ private struct SessionAskActions: View {
 struct InstructionField: View {
     let placeholder: String
     let action: String
+    @Binding var draft: String
+    /// The line just sent didn't go in: it is put back, to send again.
+    var failed = false
     let onSend: (String) -> Void
-    @State private var draft = ""
+    @State private var sent = ""
     @FocusState private var focused: Bool
 
     private var isEmpty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -1078,12 +1093,14 @@ struct InstructionField: View {
                 .disabled(isEmpty)
         }
         .onBriefClosed { draft = ""; focused = false }
+        .onChange(of: failed) { if failed, isEmpty { draft = sent } }
     }
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, !NSApp.isComposing else { return }
         onSend(text)
+        sent = text
         draft = ""
         focused = false
     }
@@ -1131,10 +1148,17 @@ private struct SituationRoom: View {
 // MARK: - Cabinet
 
 /// Department cards in columns that reflow with the window: each card goes to the column
-/// that is shortest so far, so tall and short cards pack without gaps.
+/// that is shortest so far, so tall and short cards pack without gaps, and stays in it.
 private struct CabinetGrid: View {
     let cards: [BriefCabinetCard]
     @State private var width: CGFloat = 1100
+    /// The departments opened by 展开. Kept here: a card that moves to another column is a new view,
+    /// and folded shut as a session came or went.
+    @State private var expanded: Set<String> = []
+    /// Where each card is while the window is open. Placed afresh as a session came or went, a card
+    /// moved away under the pointer and shut its open timeline (19 of 225 changes in 5 days).
+    private final class Places { var count = 0, column: [String: Int] = [:] }
+    @State private var places = Places()
 
     private static let minColumn: CGFloat = 340
     private static let spacing: CGFloat = 20
@@ -1146,7 +1170,9 @@ private struct CabinetGrid: View {
             ForEach(0..<count, id: \.self) { column in
                 VStack(spacing: Self.spacing) {
                     ForEach(columns[column]) { card in
-                        DepartmentCard(card: card)
+                        DepartmentCard(card: card, expanded: Binding(
+                            get: { expanded.contains(card.id) },
+                            set: { if $0 { expanded.insert(card.id) } else { expanded.remove(card.id) } }))
                             .transition(.opacity.combined(with: .scale(scale: 0.97)))
                     }
                 }
@@ -1156,26 +1182,34 @@ private struct CabinetGrid: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
         .animation(.spring(response: 0.4, dampingFraction: 0.88), value: count)
+        .onBriefClosed { places.column = [:] }
     }
 
     private func distribute(into count: Int) -> [[BriefCabinetCard]] {
-        var columns = Array(repeating: [BriefCabinetCard](), count: count)
+        var kept = places.count == count ? places.column.filter { id, _ in cards.contains { $0.id == id } } : [:]
+        // A column whose last card went would stand empty beside full ones.
+        if !kept.isEmpty, kept.count >= count, Set(kept.values).count < count { kept = [:] }
         var heights = Array(repeating: CGFloat(0), count: count)
-        for card in cards {
+        func add(_ card: BriefCabinetCard, to column: Int) {
             let rows = min(card.sessions.count, DepartmentCard.maxRows)
-            let height = 74 + CGFloat(rows) * 74 + (card.sessions.count > DepartmentCard.maxRows ? 34 : 0)
-            let target = heights.indices.min { heights[$0] < heights[$1] } ?? 0
-            columns[target].append(card)
-            heights[target] += height + Self.spacing
+            heights[column] += 74 + CGFloat(rows) * 74 + (card.sessions.count > DepartmentCard.maxRows ? 34 : 0) + Self.spacing
         }
-        return columns
+        for card in cards { if let column = kept[card.id] { add(card, to: column) } }
+        for card in cards where kept[card.id] == nil {
+            let column = heights.indices.min { heights[$0] < heights[$1] } ?? 0
+            add(card, to: column)
+            kept[card.id] = column
+        }
+        places.count = count
+        places.column = kept
+        return (0..<count).map { column in cards.filter { kept[$0.id] == column } }
     }
 }
 
 private struct DepartmentCard: View {
     let card: BriefCabinetCard
     static let maxRows = 6
-    @State private var expanded = false
+    @Binding var expanded: Bool
 
     var body: some View {
         let dep = card.department
@@ -1294,7 +1328,7 @@ private struct CabinetRow: View {
                                 .foregroundStyle(BriefPalette.ink)
                                 .lineLimit(1)
                             Spacer(minLength: 6)
-                            Text("\(session.status.label) · \(BriefText.ago(session.ts))\(BriefText.ago(session.ts) == "刚刚" ? "" : "前")")
+                            Text("\(session.cutShort ?? session.status.label) · \(BriefText.since(session.ts))")
                                 .font(.system(size: 11, weight: session.status == .idle ? .medium : .bold))
                                 .foregroundStyle(statusColor)
                                 .lineLimit(1)
@@ -1359,10 +1393,9 @@ private struct CabinetRow: View {
     }
 }
 
-/// The brief's colour for whose move a hand-off is: red only when it is the user's.
+/// The brief's colour for whose move a hand-off is.
 private func handoffColor(_ tone: HandoffTone) -> Color {
     switch tone {
-    case .you: return BriefPalette.red
     case .going: return BriefPalette.green
     case .agent: return BriefPalette.goldInk
     case .done: return BriefPalette.faint
@@ -1482,7 +1515,7 @@ private struct HandoffTimeline: View {
                 ForEach(Array(line.steps.enumerated()), id: \.offset) { index, step in
                     let last = index == line.steps.count - 1
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(step.at.map(Self.clock.string) ?? "")
+                        Text(Self.clock.string(from: step.at))
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(BriefPalette.faint)
                             .frame(width: 36, alignment: .leading)
@@ -1652,10 +1685,15 @@ private struct StandingOrders: View {
                 .font(.system(size: 15))
                 .foregroundStyle(BriefPalette.red)
                 .frame(width: 20)
-        } else {
+        } else if routine.isDone {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 15))
                 .foregroundStyle(BriefPalette.green)
+                .frame(width: 20)
+        } else {
+            Image(systemName: "clock")
+                .font(.system(size: 14))
+                .foregroundStyle(BriefPalette.faint)
                 .frame(width: 20)
         }
     }
@@ -1744,7 +1782,7 @@ private struct WithdrawReasonPopover: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(BriefPalette.ink)
                     .focused($focused)
-                    .onSubmit { onConfirm(reason) }
+                    .onSubmit(confirm)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -1762,7 +1800,7 @@ private struct WithdrawReasonPopover: View {
                 Button(L("취소", "Cancel", "取消"), action: onCancel)
                     .buttonStyle(BriefButtonStyle(kind: .quiet, compact: true))
                     .keyboardShortcut(.cancelAction)
-                Button { onConfirm(reason) } label: {
+                Button(action: confirm) {
                     Label(L("철회", "Withdraw", "撤案"), systemImage: "xmark")
                 }
                 .buttonStyle(BriefButtonStyle(kind: .sign, compact: true))
@@ -1773,6 +1811,10 @@ private struct WithdrawReasonPopover: View {
         .frame(width: 320)
         .background(BriefPalette.card)
         .onAppear { focused = true }
+    }
+
+    private func confirm() {
+        if !NSApp.isComposing { onConfirm(reason) }
     }
 }
 

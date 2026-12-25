@@ -110,6 +110,11 @@ struct GeminiState: Equatable {
     var isTurnInProgress = false
     var turnStartTime: Date?
     var ended: TurnEnd?
+    /// As `ClaudeCodeState.unsettled`: no answer ended it. How it did end the app's own record says
+    /// (`GeminiManager.settleEnds`).
+    var unsettled: TurnEnd?
+    /// `GeminiSummaries.Row.isProgram`: what its answer leaves open, it leaves to the program that ran it.
+    var isProgram = false
     var lastUserPrompt: String?
     /// The last hook or transcript change, for the turn's safety timeout.
     var lastUpdateTime: Date?
@@ -118,18 +123,35 @@ struct GeminiState: Equatable {
     /// The agent's plan from its last `update_steps`, for the Current Tasks 카드.
     var steps: [ClaudeTodoItem] = []
     /// The last answer the transcript holds, for the 세션 화면 and the brief.
-    var lastAnswer: String?
+    var lastAnswer: String? {
+        // As `CodexState.lastAgentMessage`: converted and read once, here.
+        didSet {
+            lastAnswer?.makeContiguousUTF8()
+            readEnding()
+        }
+    }
+    /// It has used no tool so far (`SessionStanding.isChat`).
+    var isChat = false {
+        didSet { readEnding() }
+    }
+    private(set) var ending = SessionStanding.Ending.plain
+    private mutating func readEnding() { ending = SessionStanding.ending(of: lastAnswer, inChat: isChat) }
 
     var activeTools: [GeminiToolExecution] { activeTool.map { [$0] } ?? [] }
     var isThinking: Bool { isTurnInProgress && activeTool == nil }
     var isActive: Bool { isTurnInProgress }
     /// It asks nothing through a hook, so only what its last answer leaves open waits on the user.
-    var standing: SessionStanding { isActive ? .working : leftOpen == nil ? .done : .asked }
-    /// 没收尾：…, or a closing question.
-    var leftOpen: String? {
-        if case .open(let line) = SessionStanding.ending(of: lastAnswer) { return line }
-        return nil
+    var standing: SessionStanding {
+        if isActive { return .working }
+        if !isProgram, SessionStanding.stillAsks(ending, saidAt: ended?.at ?? lastUpdateTime, putAwayAt: putAwayAt) { return .asked }
+        return .done
     }
+    /// As `ClaudeCodeState.putAwayAt`.
+    var putAwayAt: Date?
+    /// Done by its own word (收尾了): the rows 关闭所有已收尾的 closes.
+    var isSettled: Bool { standing == .done && ending == .finished && ended?.stoppedShort != true }
+    /// What a row at rest says of the last turn: what its answer says is left open, else its first line.
+    var result: String? { ending.line ?? lastAnswer.flatMap(SessionStanding.headline) }
 }
 
 /// A `run_command` the agent left running in the background.

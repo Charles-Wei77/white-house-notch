@@ -14,6 +14,8 @@ struct LedgerEntry: Equatable, Sendable {
     let firstPrompt: String?
     /// The last assistant text in the file.
     let lastText: String
+    /// The user has spoken since `lastText`, for Claude: it closed an earlier turn.
+    var isAnswered = false
     /// "assistant", "user" or "tool" (a tool result), for Claude and Antigravity.
     let lastRole: String?
     let lastStop: String?
@@ -23,13 +25,27 @@ struct LedgerEntry: Equatable, Sendable {
     let modified: Date
     /// When its transcript was started (the file's creation), for Claude.
     var started: Date? = nil
+    /// How its last turn ended, as far as its transcript or its app's record tells.
+    var ended: TurnEnd? = nil
+    /// A schedule's run that delivered, and in which the user has begun a turn since: how that one
+    /// ends says nothing of the run.
+    var goneOnWith = false
+    /// `SessionStanding.isChat`, looked up only when its reply has a question in it: all it decides.
+    var isChat = false
+    /// The next-step box its last turn ended with, nothing said since.
+    var box: ClaudeInputRequest? = nil
+    /// A program ran it (`claude -p`, `codex exec`, `agy -p`): what its reply leaves open, it leaves to that program.
+    var isProgram = false
 
     var when: Date { lastTimestamp ?? modified }
+    /// What its last turn closed with, to be judged by: an earlier turn's 收尾了 took the box of a
+    /// later one that ended without a word (2026-12-25).
+    var closing: String { isAnswered ? "" : lastText }
     /// What the brief sums it up from: its last reply, or how it began when it has none yet.
     var summarized: String { lastText.isEmpty ? (firstPrompt ?? "") : lastText }
     /// Its last line can be a question to the user: Codex's always, the others' when the
     /// assistant spoke last.
-    var mayAsk: Bool { source == .codex || lastRole == "assistant" }
+    var mayAsk: Bool { !isProgram && (source == .codex || lastRole == "assistant") }
 }
 
 /// 夜里处理的事项: how a session stood when a night ended, for one carried on since.
@@ -135,15 +151,26 @@ actor BriefLedger {
         return out
     }
 
-    /// Antigravity's names and folders change without its transcripts, so they are put on
-    /// after the cache; its subagents are left out.
+    /// Antigravity's names and folders change without its transcripts, and only its summaries say
+    /// that a program ran it, so these are put on after the cache; its subagents are left out.
     static func named(_ entries: [LedgerEntry], _ summaries: [[String: GeminiSummaries.Row]]) -> [LedgerEntry] {
         entries.compactMap { entry in
-            guard entry.source == .gemini, let row = summaries.lazy.compactMap({ $0[entry.id] }).first else { return entry }
+            // `agy` lists some of the app's conversations too, without a record of how they stand.
+            let rows = summaries.compactMap { $0[entry.id] }
+            guard entry.source == .gemini, let row = rows.first(where: { $0.run != nil }) ?? rows.first else { return entry }
             guard row.parent == nil else { return nil }
             var entry = entry
             entry.title = row.title
             entry.cwd = row.folder ?? ""
+            entry.isProgram = row.isProgram
+            // Asked only of a run that no answer ended, as in the notch.
+            if entry.ended == nil {
+                entry.ended = switch row.run {
+                case .cut, .going: .brokenOff(at: entry.when)
+                case .failed: TurnEnd(at: entry.when, failed: true)
+                case .over, nil: nil
+                }
+            }
             return entry
         }
     }
@@ -189,7 +216,7 @@ actor BriefLedger {
     /// The head and the tail of a file as lines; a small file is read once, whole, and its
     /// head and tail are the same lines (`whole`). A large one's head ends before the line cut at
     /// `headBytes`, and its tail starts after the line cut where it begins.
-    private static func lines(of url: URL) -> (head: [Data], tail: [Data], whole: Bool)? {
+    private static func lines(of url: URL, tailBytes: Int = tailBytes) -> (head: [Data], tail: [Data], whole: Bool)? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         let size = Int(handle.seekToEndOfFile())
@@ -224,20 +251,17 @@ actor BriefLedger {
         }
     }
 
-    private static func json(_ line: Data) -> [String: Any]? {
-        try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+    private static func isChat(_ url: URL, of agent: AgentKind, asking text: String) -> Bool {
+        text.contains(where: { "？?".contains($0) }) && SessionStanding.isChat(url, of: agent)
     }
 
-    private static let iso: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-    private static let isoPlain = ISO8601DateFormatter()
+    private static func json(_ line: Data) -> [String: Any]? {
+        JSONLine.object(line)
+    }
 
     static func date(_ value: Any?) -> Date? {
         guard let text = value as? String, !text.isEmpty else { return nil }
-        return iso.date(from: text) ?? isoPlain.date(from: text)
+        return JSONLDate.parse(text)
     }
 
     // MARK: Claude
@@ -256,7 +280,9 @@ actor BriefLedger {
         }
     }
 
-    private static func namesTitle(_ line: Data) -> Bool { has(line, "custom-title") || has(line, "ai-title") }
+    private static func namesTitle(_ line: Data) -> Bool {
+        has(line, "custom-title") || has(line, "ai-title") || has(line, "relocatedCwd")
+    }
 
     /// A user line Claude Code stamps with an earlier time than it was written at: the summary
     /// after a compaction (one was 23 hours back, 2026-12-08) and its meta lines.
@@ -271,12 +297,20 @@ actor BriefLedger {
     /// standing is known. The results are as from reading every line front to back, the last
     /// title, user or assistant line seen winning.
     static func readClaude(_ url: URL, modified: Date) -> LedgerEntry? {
-        guard let (head, tail, whole) = lines(of: url) else { return nil }
+        func speaks(_ line: Data) -> Bool { line.withUnsafeBytes(ClaudeCodeState.speaksOfTurn) }
+        guard var (head, tail, whole) = lines(of: url) else { return nil }
+        // Cut in the middle of a turn, its last message can lie megabytes back, as in the notch.
+        if !whole, !tail.contains(where: speaks), let more = lines(of: url, tailBytes: 8 * 1024 * 1024) {
+            (head, tail, whole) = more
+        }
         var cwd: String?
         var firstPrompt: String?
         var customTitle: String?
         var aiTitle: String?
+        var origin: ClaudeOrigin?
+        /// Its names, and the folder it was moved to.
         func title(_ j: [String: Any]) {
+            if j["type"] as? String == "relocated", let folder = j["relocatedCwd"] as? String, !folder.isEmpty { cwd = folder }
             if j["type"] as? String == "custom-title" { customTitle = j["customTitle"] as? String ?? customTitle }
             if j["type"] as? String == "ai-title" { aiTitle = j["aiTitle"] as? String ?? aiTitle }
         }
@@ -284,10 +318,11 @@ actor BriefLedger {
             guard cwd == nil || firstPrompt == nil || namesTitle(line), let j = json(line) else { continue }
             if cwd == nil, let c = j["cwd"] as? String, !c.isEmpty { cwd = c }
             title(j)
+            if origin == nil { origin = ClaudeOrigin.read(line: line) }
             if firstPrompt == nil, j["type"] as? String == "user", let m = j["message"] as? [String: Any] {
                 let content = m["content"]
                 let isResult = (content as? [[String: Any]])?.contains { $0["type"] as? String == "tool_result" } == true
-                if !isResult, let text = texts(content).first, !text.hasPrefix("<") { firstPrompt = text }
+                if !isResult { firstPrompt = texts(content).first { !$0.hasPrefix("<") } }
             }
         }
         // A small file's tail is its head, already read for these.
@@ -300,10 +335,13 @@ actor BriefLedger {
         // From the end: the last user or assistant line's role; the stop reason of the last
         // assistant line that has one, unless a user line came after it; the last assistant
         // text; the last time stamp. A backdated line is none of these: compacted while idle,
-        // a session is still done.
+        // a session is still done. Nor is a command to Claude Code (after /model it read 正在办 for
+        // three minutes). A background task's note answers nothing, and Claude Code's own filler for
+        // silence says only that the turn is over: as in the notch, the last reply stands after both.
         var lastRole: String?
         var lastStop: String?
         var lastText = ""
+        var isAnswered = false
         var lastTimestamp: Date?
         var known = (role: false, stop: false, text: false, time: false)
         for line in tail.reversed() {
@@ -312,11 +350,19 @@ actor BriefLedger {
             let type = j["type"] as? String
             guard type == "user" || type == "assistant", !backdated(j) else { continue }
             let m = j["message"] as? [String: Any] ?? [:]
+            guard !ClaudeCodeState.isCommand(j) else { continue }
+            if ClaudeCodeState.isPlaceholder(j) {
+                if !known.stop { (lastStop, known.stop) = ("end_turn", true) }
+                continue
+            }
             let content = m["content"]
             if !known.time, let time = date(j["timestamp"]) { (lastTimestamp, known.time) = (time, true) }
             if type == "user" {
                 let isResult = (content as? [[String: Any]])?.contains { $0["type"] as? String == "tool_result" } == true
-                if !known.role { (lastRole, known.role) = (isResult ? "tool" : "user", true) }
+                if j["queueTranscriptOnly"] as? Bool != true {
+                    if !known.role { (lastRole, known.role) = (isResult ? "tool" : "user", true) }
+                    if !known.text, !isResult { isAnswered = true }
+                }
                 known.stop = true
             } else {
                 if !known.role { (lastRole, known.role) = ("assistant", true) }
@@ -326,12 +372,65 @@ actor BriefLedger {
                 }
             }
         }
-        guard !lastText.isEmpty || firstPrompt != nil else { return nil }
+        // A schedule's run cut before its first word is still that task's latest.
+        guard !lastText.isEmpty || firstPrompt != nil || origin?.kind == .scheduled else { return nil }
+        // Among its last messages is one that says how it ended; bookkeeping can follow by the hundred.
+        var turn = ClaudeCodeState()
+        for line in Array(tail.reversed().lazy.filter(speaks).prefix(10)).reversed() {
+            if let j = json(line), !backdated(j), let time = date(j["timestamp"]) { turn.noteEnd(j, at: time) }
+        }
+        let started = try? url.resourceValues(forKeys: [.creationDateKey]).creationDate
+        var ended = turn.unsettled ?? turn.ended
+        if let end = ended, ClaudeOrigin.isCopied(end, from: origin, file: started) || end.brokeOff && ClaudeOrigin.isElsewhere(url) { ended = nil }
+        // Asked where the end would be told, and of the whole file: their message can lie megabytes
+        // before that end (5 of the 40 runs they went on with in 45 days, 2026-12-24).
+        let goneOnWith = origin?.kind == .scheduled && ended?.stoppedShort != false && isAnsweredBeforeTheirs(url)
         return LedgerEntry(source: .claude, id: url.deletingPathExtension().lastPathComponent, cwd: cwd ?? "",
                            originator: nil, title: customTitle ?? aiTitle, firstPrompt: firstPrompt, lastText: lastText,
-                           lastRole: lastRole, lastStop: lastStop, codexState: nil,
+                           isAnswered: isAnswered, lastRole: lastRole, lastStop: lastStop, codexState: nil,
                            lastTimestamp: lastTimestamp, modified: modified,
-                           started: try? url.resourceValues(forKeys: [.creationDateKey]).creationDate)
+                           started: started, ended: ended,
+                           goneOnWith: goneOnWith,
+                           isChat: isChat(url, of: .claude, asking: lastText), box: openBox(in: tail),
+                           isProgram: origin?.kind == .program)
+    }
+
+    /// The next-step box its last turn ended with, as the notch keeps one: until the user says
+    /// something, or Claude begins another turn.
+    static func openBox(in tail: [Data]) -> ClaudeInputRequest? {
+        var next: String?
+        for line in tail.reversed() {
+            if has(line, #""type":"queued_command""#) {
+                let origin = (json(line)?["attachment"] as? [String: Any])?["origin"] as? [String: Any]
+                if origin?["kind"] as? String == "human" { return nil }
+            }
+            guard has(line, #""role":"user""#) || has(line, #""role":"assistant""#), let j = json(line) else { continue }
+            // Sent on by a Stop hook, what follows is the same turn's.
+            if ClaudeCodeState.isSentOn(j) { next = nil }
+            guard !backdated(j), let m = j["message"] as? [String: Any], m["model"] as? String != "<synthetic>" else { continue }
+            guard m["role"] as? String == "assistant" else {
+                if j["queueTranscriptOnly"] as? Bool != true, !ClaudeCodeState.isCommand(j), ClaudeCodeState.isSaid(m) { return nil }
+                continue
+            }
+            let id = m["id"] as? String
+            if m["stop_reason"] as? String == "end_turn", next != nil, next != id { return nil }
+            if let box = (m["content"] as? [[String: Any]])?.last(where: { $0["name"] as? String == "mcp__ccd_turn__wrap_up" }) {
+                return ClaudeInputRequest.wrapUp(id: box["id"] as? String ?? "", input: box["input"])
+            }
+            next = id
+        }
+        return nil
+    }
+
+    /// Whether a reply stands before the user's last message. A run they only had to tell to go on
+    /// has delivered nothing yet.
+    private static func isAnsweredBeforeTheirs(_ url: URL) -> Bool {
+        var theyWrote = false
+        return JSONLTail.newest(in: url, holding: [#""turnOrigin":"human""#, #""stop_reason":"end_turn""#]) { line in
+            if line["turnOrigin"] as? String == "human" { theyWrote = true }
+            guard theyWrote, let message = line["message"] as? [String: Any], TurnEnd.claude(message, at: .distantPast) != nil else { return nil }
+            return true
+        } == true
     }
 
     // MARK: Codex
@@ -365,6 +464,7 @@ actor BriefLedger {
         let cwd = metadata["cwd"] as? String
         let originator = metadata["originator"] as? String
         var state: String?
+        var ended: TurnEnd?
         var lastText = ""
         var lastTimestamp: Date?
         for line in tail {
@@ -376,19 +476,27 @@ actor BriefLedger {
                 lastText = ""
             case "turn_aborted":
                 state = nil
+                ended = nil
                 lastText = ""
             case "task_complete":
                 state = "complete"
+                ended = date(j["timestamp"]).flatMap { TurnEnd.codex(p, at: $0) }
                 if let answer = completionText(p) { lastText = answer }
             case "message" where j["type"] as? String == "response_item" && p["role"] as? String == "assistant":
                 if let text = codexMessageText(p) { lastText = text }
             default: break
             }
-            lastTimestamp = date(j["timestamp"]) ?? lastTimestamp
+            lastTimestamp = CodexActivityScan.activityDate(json: j) ?? lastTimestamp
         }
+        // A long turn's start can lie before what was read.
+        if state == nil, CodexActivityScan.isTurnOpen(in: url) { state = "started" }
+        if state == "started" { ended = lastTimestamp.map { .brokenOff(at: $0) } }
         return LedgerEntry(source: .codex, id: id ?? url.deletingPathExtension().lastPathComponent, cwd: cwd ?? "",
                            originator: originator, title: nil, firstPrompt: nil, lastText: lastText, lastRole: nil, lastStop: nil,
-                           codexState: state, lastTimestamp: lastTimestamp, modified: modified)
+                           codexState: state, lastTimestamp: lastTimestamp, modified: modified, ended: ended,
+                           // A long thread's later page ("…_<page>.jsonl") lacks its earlier calls.
+                           isChat: !url.lastPathComponent.contains("_") && isChat(url, of: .codex, asking: lastText),
+                           isProgram: CodexSession.isProgram(source: metadata["source"] as? String ?? "", originator: originator ?? ""))
     }
 
     // MARK: Antigravity
@@ -403,18 +511,23 @@ actor BriefLedger {
         var lastRole: String?
         var lastText = ""
         var lastTimestamp: Date?
+        var ended: TurnEnd?
         for line in tail {
             guard let j = json(line), let type = j["type"] as? String else { continue }
             lastTimestamp = date(j["created_at"]) ?? lastTimestamp
+            ended = nil
             let content = (j["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             switch type {
             case "USER_INPUT":
                 lastRole = "user"
                 lastText = ""
             case "PLANNER_RESPONSE":
-                let answers = (j["tool_calls"] as? [Any] ?? []).isEmpty && !content.isEmpty
+                let answers = GeminiTranscript.isAnswer(j) && !content.isEmpty
                 lastRole = answers ? "assistant" : "tool"
-                if answers { lastText = content }
+                if answers {
+                    lastText = content
+                    ended = lastTimestamp.map { TurnEnd(at: $0) }
+                }
             default:
                 if j["source"] as? String == "MODEL" { lastRole = "tool" }
             }
@@ -423,7 +536,8 @@ actor BriefLedger {
         let id = url.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
         return LedgerEntry(source: .gemini, id: id, cwd: "", originator: nil, title: nil, firstPrompt: firstPrompt,
                            lastText: lastText, lastRole: lastRole, lastStop: nil, codexState: nil,
-                           lastTimestamp: lastTimestamp, modified: modified)
+                           lastTimestamp: lastTimestamp, modified: modified, ended: ended,
+                           isChat: isChat(url, of: .gemini, asking: lastText))
     }
 
     // MARK: A night's end
@@ -533,12 +647,14 @@ actor BriefLedger {
         switch agent {
         case .claude:
             let type = j["type"] as? String
-            guard type == "user" || type == "assistant", !backdated(j), let time = date(j["timestamp"]) else { return nil }
+            let m = j["message"] as? [String: Any] ?? [:]
+            guard type == "user" || type == "assistant", !backdated(j), !ClaudeCodeState.isCommand(j),
+                  !ClaudeCodeState.isPlaceholder(j), let time = date(j["timestamp"]) else { return nil }
             guard type == "assistant" else { return (time, nil) }
-            let said = texts((j["message"] as? [String: Any])?["content"]).joined(separator: "\n")
+            let said = texts(m["content"]).joined(separator: "\n")
             return (time, said.isEmpty ? nil : said)
         case .codex:
-            guard let time = date(j["timestamp"]) else { return nil }
+            guard let time = CodexActivityScan.activityDate(json: j) else { return nil }
             let p = j["payload"] as? [String: Any] ?? [:]
             if j["type"] as? String == "event_msg", p["type"] as? String == "task_complete" {
                 return (time, completionText(p))
@@ -549,7 +665,7 @@ actor BriefLedger {
         case .gemini:
             guard let time = date(j["created_at"]) else { return nil }
             let content = (j["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let answers = j["type"] as? String == "PLANNER_RESPONSE" && (j["tool_calls"] as? [Any] ?? []).isEmpty
+            let answers = j["type"] as? String == "PLANNER_RESPONSE" && GeminiTranscript.isAnswer(j)
             return (time, answers && !content.isEmpty ? content : nil)
         }
     }

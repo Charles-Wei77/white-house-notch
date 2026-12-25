@@ -320,7 +320,7 @@ final class DemoDriver {
     private struct NextStep {
         let recap: String
         let ask: String
-        /// (button, the message it sends)
+        /// (button, the line beside it)
         let actions: [(String, String)]
     }
 
@@ -358,7 +358,26 @@ final class DemoDriver {
         let orbit = Script(
             name: "orbit-api", agent: .claude(.desktop),
             prompt: "Add regional tax to invoice totals",
-            answer: "Invoice totals now include regional tax. All 48 billing tests pass.",
+            // Laid out like a real reply, for the 세션 화면.
+            answer: """
+                Invoice totals now include **regional tax**, in the API and on the printed invoice.
+
+                | File | Change |
+                | --- | --- |
+                | [`invoice.ts`](src/billing/invoice.ts) | adds the tax to the total |
+                | [`tax.ts`](src/billing/tax.ts:12) | 12 regions, rounded once |
+
+                - An unknown region falls back to no tax.
+                - Refunds use the rate of the day of purchase:
+                  1. look up the original invoice
+                  2. apply its rate, not today's
+
+                ```ts
+                const total = round(net + applyTax(net, region))
+                ```
+
+                All 48 billing tests pass. The rates come from the [tax office](https://example.com/rates).
+                """,
             start: 2, end: 30, steps: [
                 Step(after: 1.5, tool: "Read", argument: "src/billing/invoice.ts"),
                 Step(after: 3, tool: "Grep", argument: "applyTax"),
@@ -416,9 +435,10 @@ final class DemoDriver {
             desktop.nearCompaction = true
             desktop.nextStep = NextStep(
                 recap: "Invoice totals now include regional tax. All 48 billing tests pass.",
-                ask: "Open a pull request for the tax change?",
-                actions: [("Open PR", "Open a pull request for the regional tax change"),
-                          ("Not yet", "Leave it on the branch for now")])
+                ask: "How should the tax change go out?",
+                actions: [("Open PR", "Pushes the branch and opens a pull request for review."),
+                          ("Show the diff", "Lists the changed files first; nothing is pushed."),
+                          ("Leave it", "Stays on the branch for now.")])
             return [desktop, lumen]
         case .codex: return [atlas, prism]
         case .tools, .airpods, .airpodslid, .airpodslow, .media, .osd, .lowbattery, .tether, .macbattery, .idle: return []
@@ -572,7 +592,7 @@ final class DemoDriver {
                 if let next = script.nextStep, script.offers.contains(t), !answeredNextSteps.contains(script.id),
                    let box = ClaudeInputRequest.wrapUp(id: "demo-\(loop)-\(script.name)-next", input: [
                        "recap": next.recap, "ask": next.ask,
-                       "actions": next.actions.map { ["label": $0.0, "message": $0.1] },
+                       "actions": next.actions.map { ["label": $0.0, "line": $0.1] },
                    ]) {
                     state.inputRequests.append(box)
                 }
@@ -660,7 +680,7 @@ final class DemoDriver {
         // Questions and next-step boxes alike can be answered in the notch, as with 실험 기능 on.
         PermissionRequestCenter.shared.demoSetAnswerable(
             Set(claudeStates.filter { $0.value.pendingInputRequests.contains { !$0.isWrapUp } }.keys),
-            nextSteps: Set(claudeStates.filter { $0.value.pendingInputRequests.contains { $0.isWrapUp } }.keys))
+            nextSteps: Set(claudeStates.filter { $0.value.nextStep != nil }.keys))
         // A scene without one agent shows no usage card for it either.
         let codexLimits = codexSessions.isEmpty ? CodexRateLimits() : CodexRateLimits(
             primary: CodexRateLimitWindow(usedPercent: 34 + codexProgress * 0.3, windowMinutes: 300,

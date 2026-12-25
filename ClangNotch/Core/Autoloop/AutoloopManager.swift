@@ -296,7 +296,7 @@ final class AutoloopManager: ObservableObject {
         if !isAvailable { isAvailable = true }
         if visible != cards { cards = visible }
         if summary != self.summary { self.summary = summary }
-        // Forget receipts and 暂缓 for cards that are gone.
+        // Forget what was kept about cards that are gone. (A receipt goes with its card: `leave`.)
         let open = Set(visible.map(\.id))
         let keptDeferred = deferred.intersection(open)
         if keptDeferred != deferred { deferred = keptDeferred }
@@ -465,11 +465,11 @@ final class AutoloopManager: ObservableObject {
         send(card, args: ["answer", String(card.id), String(index)], receipt: receipt)
     }
 
-    /// 批示 — `answer <id> --text "<text>"`.
+    /// 批示 — `answer <id> --text=<text>`, one argument: apart, words that start with -- read as a flag.
     func annotate(_ card: AutoloopCard, text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        send(card, args: ["answer", String(card.id), "--text", trimmed], receipt: .done("已批示"))
+        send(card, args: ["answer", String(card.id), "--text=" + trimmed], receipt: .done("已批示"))
     }
 
     /// 已阅 — `answer <id>` for a notice.
@@ -541,10 +541,12 @@ final class AutoloopManager: ObservableObject {
                 guard let result, result.status == 0 else {
                     let message = result.map { Self.firstLine($0.stderr) ?? Self.firstLine($0.stdout) ?? "退出码 \($0.status)" }
                         ?? "找不到 agent-autoloop"
-                    manager.receipts[card.id] = .failed(message)
+                    manager.receipts[card.id] = .failed(L("전달 실패: \(message)", "Not sent: \(message)", "没送到：\(message)"))
                     return
                 }
-                manager.landed(card.id, receipt)
+                // Closed or answered elsewhere a moment before: the CLI exits 0 and says so.
+                let already = result.stdout.contains("已经处理过了")
+                manager.landed(card.id, already ? .done("这张已经处理过了，这次没有改动") : receipt)
             }
         }
     }
@@ -723,12 +725,23 @@ final class AutoloopManager: ObservableObject {
             let paused = raw["paused"].map { !($0 is NSNull) && ($0 as? Bool) != false } ?? false
             return AutoloopLine(id: id, name: raw["name"] as? String ?? id, next: date(raw["next"]), paused: paused)
         }
-        let alerts = (json["runs"] as? [[String: Any]] ?? []).compactMap { raw -> AutoloopRunAlert? in
-            guard let id = (raw["id"] as? NSNumber)?.intValue else { return nil }
+        let rounds = (json["runs"] as? [[String: Any]] ?? []).compactMap { raw in
+            (raw["id"] as? NSNumber).map { (id: $0.intValue, rule: raw["rule"] as? String ?? "", raw: raw) }
+        }
+        /// Each rule's last round that went well: an earlier one that failed is told no more. The
+        /// hub lists 60 rounds, months of them, and a failure stood in the 战情室 as long.
+        let fine = rounds.reduce(into: [String: Int]()) { last, round in
+            guard ["done", "nothing"].contains(round.raw["state"] as? String ?? ""),
+                  (round.raw["error"] as? String ?? "").isEmpty else { return }
+            last[round.rule] = max(last[round.rule] ?? 0, round.id)
+        }
+        let alerts = rounds.compactMap { id, rule, raw -> AutoloopRunAlert? in
             let state = raw["state"] as? String ?? ""
             let error = (raw["error"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard ["failed", "retrying", "unknown"].contains(state) || !error.isEmpty else { return nil }
-            return AutoloopRunAlert(id: id, rule: raw["rule"] as? String ?? "", message: error.isEmpty ? state : error)
+            guard ["failed", "retrying", "unknown"].contains(state) || !error.isEmpty,
+                  id > fine[rule] ?? 0,
+                  Date().timeIntervalSince(date(raw["finishedAt"]) ?? Date()) < historyWindow else { return nil }
+            return AutoloopRunAlert(id: id, rule: rule, message: error.isEmpty ? state : error)
         }
         func string(_ value: Any?) -> String { (value as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
         let runs = (json["runs"] as? [[String: Any]] ?? []).compactMap { raw -> AutoloopRun? in

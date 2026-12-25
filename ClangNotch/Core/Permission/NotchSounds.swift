@@ -1,7 +1,8 @@
 import AppKit
 
-/// The two notch sounds: `done` when a turn finishes, `attention` when a permission request
-/// or a question drops in. Both follow `AppSettings.notchSoundsEnabled` and skip muted sessions.
+/// The two notch sounds: `done` when a turn finishes, `attention` for what is left to the user: a
+/// permission request, a question, a turn that ends on one of its own, needs them or stopped on an
+/// error. Both follow `AppSettings.notchSoundsEnabled` and skip muted sessions.
 @MainActor
 enum NotchSounds {
     private static let done = load("done")

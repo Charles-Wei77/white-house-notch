@@ -99,7 +99,7 @@ final class RemoteCodexManager: ObservableObject {
             if running { hostsWithCodex.insert(host) } else { hostsWithCodex.remove(host) }
         case .sessionFile:
             // Don't wait out the 10 s scan for a session that just started.
-            CodexManager.shared.scanForSessions()
+            CodexManager.shared.look()
         case .stateFile:
             break
         case .dropped:
@@ -113,6 +113,8 @@ final class RemoteCodexManager: ObservableObject {
     private func emptyMirror(_ host: String, keepFolder: Bool) {
         hostsWithCodex.remove(host)
         CodexManager.shared.removeRemoteSessions(host: host)
+        // An address refused as invalid had no folder: "../name" is one outside the mirrors.
+        guard SSHHost.isValid(host) else { return }
         let directory = CodexSession.remoteMirrorRoot.appendingPathComponent(host, isDirectory: true)
         try? FileManager.default.removeItem(at: directory)
         if keepFolder { try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }

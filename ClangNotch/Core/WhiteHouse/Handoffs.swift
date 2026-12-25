@@ -54,25 +54,16 @@ struct Handoff: Equatable {
     var latest: Date { events.last?.at ?? .distantPast }
 }
 
-/// Gemini's answer file, for a task its script hasn't been told about yet: the user pastes the
-/// task into Antigravity, and nothing runs when Gemini is done.
-enum GeminiAnswer {
-    case none, writing, finished
-}
-
-/// Whose move it is. Red is only ever the user's.
+/// Whose move it is. Never the user's: every hand-off goes out and comes back through a script
+/// (Gemini's too since 2026-12-22; before that the user pasted its task into Antigravity).
 enum HandoffTone {
-    case you, going, agent, done
-
-    /// Where a line sorts: the user's first, the settled last, the agents' own in between.
-    var rank: Int { self == .you ? 0 : self == .done ? 2 : 1 }
+    case going, agent, done
 }
 
 /// One line under a session: a matter it handed to someone, with every round of it.
 struct HandoffLine: Equatable, Identifiable {
     struct Step: Equatable {
-        /// nil for what is read off Gemini's answer file, which has no time of its own.
-        let at: Date?
+        let at: Date
         let who: String
         let text: String
         let tone: HandoffTone
@@ -105,7 +96,6 @@ enum HandoffLedger {
     static let window: TimeInterval = 8 * 86_400
     /// A matter that is settled stays under its session for the rest of the day.
     static let settledFor: TimeInterval = 86_400
-    private static let finished = "【回答完】"
 
     static func parse(_ data: Data) -> Handoff? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -138,32 +128,10 @@ enum HandoffLedger {
         }
     }
 
-    /// The folders whose files decide the lines: the ledger itself, and the task folder of each
-    /// Gemini task still out, where its answer gets written.
-    static func watched(_ handoffs: [Handoff], ledger: URL = folder) -> [String] {
-        let tasks = handoffs.filter { $0.to == .gemini && $0.stage == .sent && !$0.place.isEmpty }.map(\.place)
-        return [ledger.path] + Set(tasks).sorted()
-    }
-
-    /// What the answer file of a Gemini task says. Until there is something in it, the one sign
-    /// that Gemini has the task is the sentence the user pastes, which names the task's folder:
-    /// `prompts` is what was last said to each Antigravity session. Without that, a task pasted
-    /// minutes ago would still ask the user to paste it. Reads a file: off the main thread.
-    static func answer(of handoff: Handoff, prompts: [String]) -> GeminiAnswer {
-        guard handoff.to == .gemini, !handoff.place.isEmpty else { return .none }
-        let file = URL(fileURLWithPath: handoff.place).appendingPathComponent("回答.md")
-        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return prompts.contains { $0.contains(handoff.place + "/") } ? .writing : .none
-        }
-        let last = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
-        return last == finished ? .finished : .writing
-    }
-
     /// The lines to hang under each conversation. A matter sent back and given out again (the
     /// same thing, to the same agent, from the same session) is one line with its rounds, not
     /// one line per try.
-    static func lines(_ handoffs: [Handoff], now: Date = Date(), answer: (Handoff) -> GeminiAnswer) -> [String: [HandoffLine]] {
+    static func lines(_ handoffs: [Handoff], now: Date = Date()) -> [String: [HandoffLine]] {
         var groups: [String: [Handoff]] = [:]
         var order: [String] = []
         for handoff in handoffs.sorted(by: { $0.since < $1.since }) {
@@ -174,17 +142,9 @@ enum HandoffLedger {
         var out: [String: [HandoffLine]] = [:]
         for key in order {
             guard let rounds = groups[key], let last = rounds.last else { continue }
-            let state = last.to == .gemini && last.stage == .sent ? answer(last) : .none
-            let (label, tone) = standing(last, rounds: rounds.count, answer: state)
+            let (label, tone) = standing(last, rounds: rounds.count)
             if tone == .done, now.timeIntervalSince(last.latest) > settledFor { continue }
             var steps = rounds.flatMap { round in round.events.map { step($0, of: round) } }
-            if last.to == .gemini, last.stage == .sent {
-                switch state {
-                case .none: steps.append(.init(at: nil, who: "你", text: "还没粘贴进 Antigravity", tone: .you))
-                case .writing: steps.append(.init(at: nil, who: "Gemini", text: "在写", tone: .going))
-                case .finished: steps.append(.init(at: nil, who: "Gemini", text: "写完", tone: .agent))
-                }
-            }
             // The last step carries the line's colour; the ones before it are behind us.
             if let end = steps.indices.last {
                 steps = steps.enumerated().map { index, step in
@@ -195,15 +155,15 @@ enum HandoffLedger {
                 HandoffLine(id: last.id, to: last.to, verb: last.verb, what: last.what, place: last.place, label: label,
                             tone: tone, steps: steps, session: last.session, latest: last.latest))
         }
-        // What waits on the user first and what is settled last, so a list cut short keeps
-        // what matters; otherwise the last given out first (`NewestFirst`).
+        // What is settled last, so a list cut short keeps what matters; otherwise the last given
+        // out first (`NewestFirst`).
         return out.mapValues { lines in
-            lines.enumerated().sorted { ($0.element.tone.rank, -$0.offset) < ($1.element.tone.rank, -$1.offset) }
+            lines.enumerated().sorted { ($0.element.tone == .done ? 1 : 0, -$0.offset) < ($1.element.tone == .done ? 1 : 0, -$1.offset) }
                 .map(\.element)
         }
     }
 
-    private static func standing(_ handoff: Handoff, rounds: Int, answer: GeminiAnswer) -> (String, HandoffTone) {
+    private static func standing(_ handoff: Handoff, rounds: Int) -> (String, HandoffTone) {
         let again = rounds > 1 ? "，第 \(rounds) 轮" : ""
         switch (handoff.to, handoff.stage) {
         case (.verify, .sent): return ("在跑" + again, .going)
@@ -219,12 +179,7 @@ enum HandoffLedger {
         case (.codex, .rejected): return ("退回重做", .agent)
         case (_, .dropped): return ("不采用", .done)
         case (_, .failed): return ("没干完", .agent)
-        case (.gemini, .sent):
-            switch answer {
-            case .none: return ("等你粘贴", .you)
-            case .writing: return ("在写", .going)
-            case .finished: return ("待核实", .agent)
-            }
+        case (.gemini, .sent): return ("在写" + again, .going)
         case (.gemini, .returned): return ("待核实", .agent)
         case (.gemini, .accepted): return ("已合并", .done)
         case (.gemini, .rejected): return ("退回重写", .agent)

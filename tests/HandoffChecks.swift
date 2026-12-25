@@ -18,11 +18,11 @@ struct HandoffChecks {
             HandoffLedger.parse(record(id, to: to, verb: verb, what: what, conversation: conversation, place: place, events))!
         }
         let now = ISO8601DateFormatter().date(from: "2026-11-30T15:00:00-05:00")!
-        func lines(_ handoffs: [Handoff], answer: GeminiAnswer = .none) -> [String: [HandoffLine]] {
-            HandoffLedger.lines(handoffs, now: now) { _ in answer }
+        func lines(_ handoffs: [Handoff]) -> [String: [HandoffLine]] {
+            HandoffLedger.lines(handoffs, now: now)
         }
-        func only(_ handoffs: [Handoff], answer: GeminiAnswer = .none) -> HandoffLine {
-            let all = lines(handoffs, answer: answer)["conv-1"] ?? []
+        func only(_ handoffs: [Handoff]) -> HandoffLine {
+            let all = lines(handoffs)["conv-1"] ?? []
             precondition(all.count == 1, "One matter, one line (\(all.count))")
             return all[0]
         }
@@ -44,17 +44,14 @@ struct HandoffChecks {
         precondition(only([done]).label == "办结" && only([done]).tone == .done)
         precondition(only([handoff("a", [("14:33", "sent", ""), ("14:35", "failed", "退出码 1")])]).label == "没干完")
 
-        let paste = handoff("g", to: "gemini", verb: "出方案", what: "白宫刘海智能化升级", [("08:47", "sent", "")])
-        precondition(only([paste]).label == "等你粘贴" && only([paste]).tone == .you, "Nothing written yet: only the user can paste it in")
-        precondition(only([paste], answer: .writing).label == "在写" && only([paste], answer: .writing).tone == .going)
-        precondition(only([paste], answer: .finished).label == "待核实" && only([paste], answer: .finished).tone == .agent,
-                     "Gemini is done when its file says so, before any script hears of it")
-        let merged = handoff("g", to: "gemini", verb: "出方案", what: "白宫刘海智能化升级",
-                             [("08:47", "sent", ""), ("09:00", "returned", ""), ("09:20", "accepted", "")])
+        let writing = handoff("g", to: "gemini", verb: "出方案", what: "登录页改版", [("10:05", "sent", "")])
+        precondition(only([writing]).label == "在写" && only([writing]).tone == .going,
+                     "The script sends the task itself: given out means Gemini is at it, and nothing asks the user to paste it")
+        let answered = handoff("g", to: "gemini", verb: "出方案", what: "登录页改版", [("10:05", "sent", ""), ("10:20", "returned", "")])
+        precondition(only([answered]).label == "待核实" && only([answered]).tone == .agent)
+        let merged = handoff("g", to: "gemini", verb: "出方案", what: "登录页改版",
+                             [("10:05", "sent", ""), ("10:20", "returned", ""), ("10:30", "accepted", "")])
         precondition(only([merged]).label == "已合并" && only([merged]).tone == .done)
-        for line in [only([sent]), only([back]), only([done]), only([paste], answer: .writing), only([merged])] {
-            precondition(line.tone != .you, "Red is only for what waits on the user: \(line.label)")
-        }
 
         // Sent back and given out again: one line with its rounds.
         let first = handoff("r1", what: "周报模板多一行退款", [("19:06", "sent", ""), ("19:12", "returned", "改了 1 个文件"), ("19:14", "rejected", "少了单位")])
@@ -68,7 +65,7 @@ struct HandoffChecks {
         precondition(rounds.steps.last?.tone == .going && rounds.steps.dropLast().allSatisfy { $0.tone == .done },
                      "Only the last step carries the colour")
         // Fine but not used (the same thing went in another way): settled, nothing to redo.
-        let dropped = only([handoff("x", what: "开盘预测换成 v5b", [("08:17", "sent", ""), ("08:33", "returned", "改了 17 个文件"),
+        let dropped = only([handoff("x", what: "登录页换成第二版", [("08:17", "sent", ""), ("08:33", "returned", "改了 17 个文件"),
                                                                        ("08:40", "dropped", "main 上已有另一版")])])
         precondition(dropped.label == "不采用" && dropped.tone == .done, "Not used is settled, not sent back")
         precondition(dropped.steps.last?.text == "不采用，main 上已有另一版" && dropped.steps.last?.who == "Claude")
@@ -76,8 +73,7 @@ struct HandoffChecks {
         // The timeline's words.
         let review = handoff("v", verb: "审", what: "第一步止噪的改动", [("08:31", "sent", ""), ("08:39", "returned", "审完")])
         precondition(only([review]).steps.map(\.text) == ["派给 Codex 审：第一步止噪的改动", "审完"])
-        precondition(only([paste]).steps.map(\.text) == ["请 Gemini 出方案：白宫刘海智能化升级", "还没粘贴进 Antigravity"]
-                     && only([paste]).steps.last?.who == "你" && only([paste]).steps.last?.at == nil)
+        precondition(only([writing]).steps.map(\.text) == ["请 Gemini 出方案：登录页改版"])
         precondition(only([done]).steps.last?.text == "验收通过，16 项检查通过")
 
         // A read-only review comes back as findings for Claude to check.
@@ -114,13 +110,13 @@ struct HandoffChecks {
         let broke = verified([("11:30", "sent", ""), ("11:38", "failed", "独立检查")])
         precondition(broke.label == "没过" && broke.tone == .agent && broke.steps.last?.text == "没过，独立检查",
                      "A verification that failed is Claude's to fix, not the user's")
-        precondition(only([sent]).title == "Codex 写" && only([paste]).title == "Gemini 出方案")
+        precondition(only([sent]).title == "Codex 写" && only([writing]).title == "Gemini 出方案")
 
         // Which session, and for how long.
         let elsewhere = handoff("e", what: "别的事", conversation: "conv-2", [("10:00", "sent", "")])
-        let both = lines([sent, elsewhere, paste])
-        precondition(both["conv-1"]?.map(\.id) == ["g", "a"] && both["conv-2"]?.map(\.id) == ["e"],
-                     "Each session has its own, in the order they were given out")
+        let both = lines([sent, elsewhere, writing])
+        precondition(both["conv-1"]?.map(\.id) == ["a", "g"] && both["conv-2"]?.map(\.id) == ["e"],
+                     "Each session has its own, the last given out on top")
         let old = HandoffLedger.parse(try JSONSerialization.data(withJSONObject: [
             "id": "o", "to": "codex", "verb": "写", "what": "前天的事", "conversation": "conv-1",
             "events": [["at": "2026-11-28T10:00:00-05:00", "stage": "sent", "note": ""],
@@ -132,10 +128,10 @@ struct HandoffChecks {
         precondition(lines([old, stale])["conv-1"]?.map(\.id) == ["s"],
                      "A settled matter leaves after a day; one still waiting on someone stays")
 
-        // The user's first, the settled last.
-        let ordered = lines([done, handoff("w", what: "另一件在做的", [("14:50", "sent", "")]), paste])["conv-1"] ?? []
-        precondition(ordered.map(\.label) == ["等你粘贴", "在做", "办结"],
-                     "What waits on the user leads, what is settled trails, whenever each was given out")
+        // The settled last.
+        let ordered = lines([done, handoff("w", what: "另一件在做的", [("14:50", "sent", "")]), writing])["conv-1"] ?? []
+        precondition(ordered.map(\.label) == ["在做", "在写", "办结"],
+                     "What is settled trails, whenever each was given out")
         let later = handoff("l", what: "后派的一件", [("15:10", "sent", "")])
         precondition(lines([sent, later])["conv-1"]?.map(\.id) == ["l", "a"],
                      "Among the same standing, the last given out goes on top")
@@ -151,29 +147,6 @@ struct HandoffChecks {
         precondition(HandoffLedger.read(in: folder.appendingPathComponent("none")).isEmpty, "No ledger yet, nothing to show")
         precondition(HandoffLedger.read(in: folder, now: Date().addingTimeInterval(9 * 86_400)).isEmpty,
                      "A record nobody touched for over a week is not read")
-
-        let task = folder.appendingPathComponent("task")
-        try FileManager.default.createDirectory(at: task, withIntermediateDirectories: true)
-        let gemini = handoff("g", to: "gemini", verb: "出方案", what: "x", place: task.path, [("08:47", "sent", "")])
-        // What the user pastes into Antigravity, as `task.sh` words it.
-        let pasted = "请直接读取“\(task.path)/任务.md”，按要求完成，并把回答写进“\(task.path)/回答.md”。路径已经写全，不要查找目录或运行命令。"
-        let others = ["打开发布页，核对 100 条更新记录", "请直接读取“\(task.path)-第二轮/任务.md”，按要求完成"]
-        precondition(HandoffLedger.answer(of: gemini, prompts: others) == .none, "No answer file, and what was pasted names other tasks: not started")
-        precondition(HandoffLedger.answer(of: gemini, prompts: others + [pasted]) == .writing,
-                     "Pasted, nothing written yet: Gemini has it, and the user is not asked to paste it again")
-        try Data("  \n".utf8).write(to: task.appendingPathComponent("回答.md"))
-        precondition(HandoffLedger.answer(of: gemini, prompts: []) == .none, "An empty one is not an answer")
-        try Data("# 方案\n写到一半".utf8).write(to: task.appendingPathComponent("回答.md"))
-        precondition(HandoffLedger.answer(of: gemini, prompts: []) == .writing)
-        try Data("# 方案\n写完了\n\n【回答完】\n\n".utf8).write(to: task.appendingPathComponent("回答.md"))
-        precondition(HandoffLedger.answer(of: gemini, prompts: [pasted]) == .finished, "The closing line, whatever blank lines follow it")
-        precondition(HandoffLedger.answer(of: sent, prompts: [pasted]) == .none, "A Codex dispatch has no answer file")
-
-        // What is watched for changes: the ledger, and where an answer is still to be written.
-        let handedBack = handoff("gb", to: "gemini", verb: "出方案", what: "y", place: task.path + "-交回的",
-                           [("08:47", "sent", ""), ("09:10", "returned", "")])
-        precondition(HandoffLedger.watched([sent, gemini, gemini, handedBack], ledger: folder) == [folder.path, task.path],
-                     "The ledger and each Gemini task still out, once; not a dispatch's record, not a task already back")
 
         // What the scripts write is what the notch reads: the real helper, into a ledger of its own.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

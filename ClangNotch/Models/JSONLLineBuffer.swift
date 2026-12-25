@@ -9,38 +9,82 @@ enum JSONLDate {
     static func parse(_ text: String) -> Date? { (try? fractional.parse(text)) ?? (try? whole.parse(text)) }
 }
 
+/// One line of a transcript. Output cut in the middle of an emoji leaves half of it in the text
+/// (`\ud83d` with nothing after), which `JSONSerialization` refuses: the whole line was lost, and a
+/// tool's result with it. That half reads as the replacement character.
+enum JSONLine {
+    static func object(_ line: Data) -> [String: Any]? {
+        if let json = try? JSONSerialization.jsonObject(with: line) { return json as? [String: Any] }
+        return mended(line).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
+
+    /// nil: no half character in it.
+    private static func mended(_ line: Data) -> Data? {
+        guard line.range(of: Data(#"\ud"#.utf8)) != nil else { return nil }
+        var bytes = [UInt8](line), found = false
+        /// The second byte's nibble of an escape `\udXXX` at `index`: 8 to b open a pair, c to f close one.
+        func surrogate(at index: Int) -> UInt8? {
+            guard index + 5 < bytes.count, bytes[index] == 0x5C, bytes[index + 1] == 0x75, bytes[index + 2] | 0x20 == 0x64 else { return nil }
+            let digit = bytes[index + 3]
+            let value = digit < 0x3A ? digit &- 0x30 : (digit | 0x20) &- 0x57
+            return (8...15).contains(value) ? value : nil
+        }
+        var index = 0
+        while index < bytes.count {
+            guard bytes[index] == 0x5C else { index += 1; continue }
+            guard let half = surrogate(at: index) else { index += 2; continue }
+            if half < 12, let next = surrogate(at: index + 6), next >= 12 { index += 12; continue }
+            bytes.replaceSubrange(index + 2..<index + 6, with: Array("fffd".utf8))
+            found = true
+            index += 6
+        }
+        return found ? Data(bytes) : nil
+    }
+}
+
 /// Reads a transcript from its end: what is asked of one is mostly in its last lines, and one runs
 /// to hundreds of megabytes.
 enum JSONLTail {
+    /// How the dump of a request begins: a line of its own that repeats earlier messages and the tools'
+    /// descriptions, and runs to megabytes. Told without parsing it.
+    static let requestDump = Data(#"{"type":"api-request"#.utf8)
+
     /// What `read` makes of the newest line holding one of `markers`; a line it makes nothing of
-    /// is passed over. nil once `limit` bytes were looked through.
-    static func newest<T>(in file: URL, holding markers: [String], limit: UInt64 = .max,
+    /// is passed over. nil once `limit` bytes were looked through. `upTo`: only what stands before it.
+    static func newest<T>(in file: URL, holding markers: [String], limit: UInt64 = .max, upTo: UInt64? = nil,
                           _ read: ([String: Any]) -> T?) -> T? {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
         let markers = markers.map { Data($0.utf8) }
-        let end = handle.seekToEndOfFile()
+        let end = upTo ?? handle.seekToEndOfFile()
         var position = end
-        var cut = Data()  // the start of a line the block boundary cut
+        // The line the block boundary cut, its last piece first. A line longer than the block, a
+        // pasted picture, is joined once it is there whole: joined again with every piece, one of
+        // 46 MB took 7 s (they exist: GitHub issue #3).
+        var cut: [Data] = []
         while position > 0, end - position < limit {
             let start = position > 256 * 1024 ? position - 256 * 1024 : 0
-            handle.seek(toFileOffset: start)
-            guard let data = try? handle.read(upToCount: Int(position - start)) else { return nil }
-            var block = data + cut
+            // Off the main thread nothing else lets the blocks go until the walk is over: 607 MB of a
+            // conversation took 531 MB of memory each time it finished a turn (2026-12-24).
+            guard var block = autoreleasepool(invoking: { () -> Data? in
+                handle.seek(toFileOffset: start)
+                return try? handle.read(upToCount: Int(position - start))
+            }) else { return nil }
             position = start
-            cut = Data()
+            var begun = Data()
             if start > 0 {
-                // One line longer than the block, a pasted picture: joined whole first.
-                guard let newline = block.firstIndex(of: 0x0A) else { cut = block; continue }
-                cut = Data(block[..<newline])
+                guard let newline = block.firstIndex(of: 0x0A) else { cut.append(block); continue }
+                begun = Data(block[..<newline])
                 block = Data(block[newline...])
             }
+            for piece in cut.reversed() { block.append(piece) }
+            cut = [begun]
             var rest = block.startIndex..<block.endIndex
             while let hit = markers.compactMap({ block.range(of: $0, options: .backwards, in: rest) })
                 .max(by: { $0.lowerBound < $1.lowerBound }) {
                 let from = block[..<hit.lowerBound].lastIndex(of: 0x0A).map { $0 + 1 } ?? block.startIndex
                 let to = block[hit.upperBound...].firstIndex(of: 0x0A) ?? block.endIndex
-                if let line = try? JSONSerialization.jsonObject(with: block[from..<to]) as? [String: Any],
+                if !block[from..<to].starts(with: requestDump), let line = JSONLine.object(block[from..<to]),
                    let found = read(line) { return found }
                 rest = block.startIndex..<from
             }

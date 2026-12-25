@@ -301,7 +301,7 @@ class ReleaseInstall(unittest.TestCase):
         self.assertEqual((self.base / "builds").read_text(), "one\n")
         self.assertEqual((self.base / "launches").read_text(), "new\n")
         self.assertEqual(self.signature.read_text(), "new")
-        self.assertEqual((self.base / "state/installed.txt").read_text(), "same\nnew")
+        self.assertEqual((self.base / "state/installed.txt").read_text(), "same\nnew\n1234567")
 
     def test_copy_exits(self):
         with patch.object(installer, "time") as clock, patch("builtins.print") as printed:

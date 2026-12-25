@@ -67,6 +67,16 @@ struct CodexActivityScanChecks {
         check(same(date, recent), "a 46 MB settings line doesn't count and doesn't hide the work before it")
         check(seconds < 1, "a 46 MB settings line is skipped in under a second (took \(seconds) s)")
 
+        // Whether a turn is open is asked of the same files.
+        let turn = folder.appendingPathComponent("turn.jsonl")
+        for (mark, open) in [("task_started", true), ("task_complete", false)] {
+            let begun = "{\"timestamp\":\"\(stamp(old))\",\"type\":\"event_msg\",\"payload\":{\"type\":\"\(mark)\"}}"
+            try! Data([meta, begun, work(recent, "function_call_output", padding: big), work(recent)].joined(separator: "\n").utf8).write(to: turn)
+            let began = Date()
+            check(CodexActivityScan.isTurnOpen(in: turn) == open, "a turn's last \(mark) is found before a 46 MB line")
+            check(Date().timeIntervalSince(began) < 1, "a 46 MB line is read back over in under a second (took \(Date().timeIntervalSince(began)) s)")
+        }
+
         (date, _) = scan("replayed", [meta, work(recent), work(old)], recentAfter: threshold)
         check(same(date, recent), "an older replayed record after newer work doesn't hide it")
 

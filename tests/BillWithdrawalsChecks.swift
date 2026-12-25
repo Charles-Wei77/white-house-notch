@@ -20,7 +20,8 @@ struct BillWithdrawalsChecks {
         precondition(store.hidesRequest("box") && store.hidesSession("claude:a", fingerprint: "req:box"),
                      "One record has to hide it in the notch and in the brief")
         precondition(relaunched().hidesRequest("box"), "A cleared request must not come back with a relaunch: save the record")
-        precondition(UnseenFinishes.shared.seen == ["a"], "Whoever puts its question away knows the conversation finished")
+        precondition(UnseenFinishes.shared.seen == ["a"] && Overnight.shared.seen == ["claude:a"],
+                     "Whoever puts its question away knows the conversation finished, in the notch and in the brief's night")
         precondition(!store.hidesRequest("box2") && !store.hidesSession("claude:a", fingerprint: "req:box2"),
                      "The same session's next question has to show")
 
@@ -62,6 +63,22 @@ struct BillWithdrawalsChecks {
         try await Task.sleep(for: .seconds(AutoloopManager.undoWindow * 1.5))
         precondition(claude.withdrawn == ["brief"], "The brief's 撤案 has to take the request out of the notch")
 
+        precondition(claude.putAway["c"] != nil, "What the turn closed on goes with its box, or the row stays red")
+
+        // 撤案 in the brief of one that waits on what its last words leave open: the notch's red goes
+        // at once, for each agent, and 恢复 brings it back.
+        for (id, notch) in [("claude:t", { claude.putAway["t"] }), ("codex:t", { CodexManager.shared.putAway["t"] }),
+                            ("gemini:t", { GeminiManager.shared.putAway["t"] })] as [(String, () -> Date?)] {
+            store.withdraw(session: BriefSession(id: id, title: "会话", question: "没收尾：等你确认"), ask: .text)
+            precondition(notch() != nil && notch() == store.putAwayAt(id), "\(id): 撤案 has to take the red off its row")
+            precondition(relaunched().putAwayAt(id) != nil, "\(id): a relaunch must not bring the red back")
+            store.restore(store.records.last { $0.billId == id }!)
+            precondition(notch() == nil && store.putAwayAt(id) == nil, "\(id): 恢复 has to bring it back")
+        }
+        store.withdraw(session: BriefSession(id: "claude:p", title: "会话", question: "Bash：ls"), ask: .permission(nil))
+        precondition(store.putAwayAt("claude:p") == nil && claude.putAway["p"] == nil,
+                     "A permission's 撤案 goes by its words: it must not cover what the session says")
+
         // Older releases used the same id for every tool-less notification.
         store.withdraw(session: BriefSession(id: "claude:d", title: "会话", question: nil),
                        ask: .claudeQuestion(ClaudeInputRequest(id: "notification", input: nil), sessionId: "s", answerable: false))
@@ -80,6 +97,16 @@ struct BillWithdrawalsChecks {
         state.inputRequests[0].withdrawn = true
         precondition(!state.isAwaitingInput && state.pendingInputRequests.isEmpty && state.inputRequests.count == 1,
                      "A withdrawn request is kept but doesn't count as waiting")
+
+        // What a reply leaves open is red until it is put away, and again once something later is said.
+        let said = Date()
+        state.recentMessages = [ClaudeMessage(role: .assistant, text: "改好了。\n没收尾：等你确认图标。")]
+        state.ended = TurnEnd(at: said)
+        precondition(state.standing == .asked)
+        state.putAwayAt = said.addingTimeInterval(5)
+        precondition(state.standing == .done && state.result != nil, "Put away, a row keeps its words and loses its red")
+        state.ended = TurnEnd(at: said.addingTimeInterval(60))
+        precondition(state.standing == .asked, "What a later reply leaves open is new")
 
         // A copy that only looks (started on the brief's samples, as verify's are) shares the
         // installed app's defaults: it reads them and writes nothing back, or its whole list

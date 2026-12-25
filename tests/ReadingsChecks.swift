@@ -8,8 +8,8 @@ struct ReadingsChecks {
         defer { try? fm.removeItem(at: root) }
         let vault = root.appendingPathComponent("Vault")
         let folder = vault.appendingPathComponent("15 - Release Notes · 发布说明")
-        let attachments = vault.appendingPathComponent("_attachments/agent-stack")
-        let other = vault.appendingPathComponent("02 - AI")
+        let attachments = vault.appendingPathComponent("_attachments/release")
+        let other = vault.appendingPathComponent("02 - Guides")
         for dir in [folder, attachments, other] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
         func write(_ url: URL, _ text: String) throws { try Data(text.utf8).write(to: url) }
 
@@ -18,7 +18,7 @@ struct ReadingsChecks {
                   "---\ntype: release\ncreated: 2026-12-06\n---\n\n# 057 · Orbit API · 接口\n\nbody\n")
         try write(folder.appendingPathComponent("058 - Atlas CLI · 命令行.md"),
                   "---\ntype: release\ncreated: 2026-12-07\n---\n\n# 058 · Atlas CLI\n\nbody\n")
-        try write(folder.appendingPathComponent("T01 - Hallucination · 专题：幻觉.md"),
+        try write(folder.appendingPathComponent("T01 - Packaging · 专题：打包.md"),
                   "---\ncreated: 2026-10-20\n---\n# T01\n")
         for name in ["Release Notes MOC · 发布说明.md", "Release Notes Spec · 写作规范.md", "Release Notes QA · 答疑本.md"] {
             try write(folder.appendingPathComponent(name), "# index\n")
@@ -95,20 +95,20 @@ struct ReadingsChecks {
         precondition(issue.title == "双行结束符" && issue.day == "2026-11-28")
 
         // Links, embeds and pictures.
-        let svg = attachments.appendingPathComponent("028-locator.svg")
+        let svg = attachments.appendingPathComponent("012-diagram.svg")
         try write(svg, "<svg/>")
         let diagrams = folder.appendingPathComponent("diagrams")
         try fm.createDirectory(at: diagrams, withIntermediateDirectories: true)
         try write(diagrams.appendingPathComponent("flow chart.png"), "png")
-        let linked = other.appendingPathComponent("AI Regulation · AI 监管全景.md")
-        try write(linked, "# AI Regulation\n")
+        let linked = other.appendingPathComponent("Style Guide · 写法总览.md")
+        try write(linked, "# 写法总览\n")
         let twin = "同名简报.md"
         for dir in [folder, other] { try write(dir.appendingPathComponent(twin), "# 同名") }
         let index = VaultIndex(vault: vault)
         func same(_ a: URL?, _ b: URL) -> Bool { a?.resolvingSymlinksInPath().path == b.resolvingSymlinksInPath().path }
-        precondition(same(index.find("028-locator.svg"), svg))
-        precondition(same(index.find("AI Regulation · AI 监管全景"), linked))
-        precondition(same(index.find("02 - AI/AI Regulation · AI 监管全景.md"), linked))
+        precondition(same(index.find("012-diagram.svg"), svg))
+        precondition(same(index.find("Style Guide · 写法总览"), linked))
+        precondition(same(index.find("02 - Guides/Style Guide · 写法总览.md"), linked))
         precondition(index.find("nowhere") == nil)
         for dir in [folder, other] {
             precondition(same(index.find(dir.lastPathComponent + "/同名简报"), dir.appendingPathComponent(twin)),
@@ -124,8 +124,8 @@ struct ReadingsChecks {
         > 索引：[[Release Notes MOC · 发布说明]]，对照 [[024 - Prism Web · 前端|Prism]]
         | 灵感 | 映射 |
         |---|---|
-        | 见 [[AI Regulation · AI 监管全景\\|监管]] | 调研 |
-        ![[028-locator.svg|700]]
+        | 见 [[Style Guide · 写法总览\\|写法]] | 调研 |
+        ![[012-diagram.svg|700]]
         ![[missing.png]]
         ![流程](diagrams/flow%20chart.png)
         ![远程](https://example.com/a.png)
@@ -140,9 +140,9 @@ struct ReadingsChecks {
         precondition(prepared.contains("[Release Notes MOC · 发布说明](wh-note:Release%20Notes%20MOC%20%C2%B7%20"),
                      "A [[link]] becomes a wh-note: link. Got:\n\(prepared)")
         precondition(prepared.contains("[Prism](wh-note:024%20-%20Prism%20Web"), "[[target|alias]] shows the alias")
-        precondition(prepared.contains("| 见 [监管](wh-note:AI%20Regulation"),
+        precondition(prepared.contains("| 见 [写法](wh-note:Style%20Guide%20%C2%B7%20%E5%86%99%E6%B3%95%E6%80%BB%E8%A7%88"),
                      "In a table, [[target\\|alias]] keeps the table's cells. Got:\n\(prepared)")
-        precondition(prepared.contains("![028-locator](wh-file:///") && prepared.contains("028-locator.svg#w=700)"),
+        precondition(prepared.contains("![012-diagram](wh-file:///") && prepared.contains("012-diagram.svg#w=700)"),
                      "![[embed|width]] becomes a picture served from the vault, with its width. Got:\n\(prepared)")
         precondition(prepared.contains("*missing.png*"), "An embed that isn't there says its name")
         precondition(prepared.contains("![流程](wh-file:///") && prepared.contains("diagrams/flow%20chart.png)"),
@@ -170,8 +170,8 @@ struct ReadingsChecks {
 
         // Reading the links back.
         precondition(ReadingDocument.noteName(of: URL(string: "wh-note:Heading%23%E8%8A%82")!) == "Heading")
-        precondition(ReadingDocument.noteName(of: URL(string: "wh-note:AI%20Regulation%20%C2%B7%20AI%20%E7%9B%91%E7%AE%A1%E5%85%A8%E6%99%AF")!)
-                     == "AI Regulation · AI 监管全景")
+        precondition(ReadingDocument.noteName(of: URL(string: "wh-note:Style%20Guide%20%C2%B7%20%E5%86%99%E6%B3%95%E6%80%BB%E8%A7%88")!)
+                     == "Style Guide · 写法总览")
         precondition(ReadingDocument.noteName(of: URL(string: "https://example.com")!) == nil)
         let address = ReadingDocument.fileAddress(svg)
         precondition(ReadingDocument.filePath(of: URL(string: address + "#w=700")!) == svg.path,

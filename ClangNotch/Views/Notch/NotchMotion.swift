@@ -70,6 +70,30 @@ struct NewHighlight: ViewModifier {
     }
 }
 
+/// How long something that answers for the user has to be there before a click acts on it. One
+/// already on its way when it came under the pointer, or the second of a double click on what was
+/// there before it, would allow, answer or open something unread.
+let clickAfterALook: Duration = .seconds(0.7)
+
+/// Takes clicks from `clickAfterALook` on, and waits again when `id` changes: another request in
+/// the same place, or one that came or went above it and moved it. The second press of a double
+/// click goes to the view that took the first, whatever this says, and in a scroll view to what is
+/// there by now: so each request has a card of its own (`.id`), scroll view and all.
+private struct ClicksAfterALook<ID: Equatable>: ViewModifier {
+    let id: ID
+    @State private var ready: ID?
+
+    func body(content: Content) -> some View {
+        content
+            .allowsHitTesting(ready == id)
+            .task(id: id) {
+                ready = nil
+                guard (try? await Task.sleep(for: clickAfterALook)) != nil else { return }
+                ready = id
+            }
+    }
+}
+
 /// Blur + fade, the open-notch transition boring.notch and DynamicNotchKit use:
 /// content comes into focus instead of just fading in.
 private struct BlurFade: ViewModifier {
@@ -88,6 +112,8 @@ extension AnyTransition {
 }
 
 extension View {
+    func clicksAfterALook(_ id: some Equatable) -> some View { modifier(ClicksAfterALook(id: id)) }
+
     func popIn(_ style: PopIn.Style = .scale, delay: Double = 0, active: Bool = true) -> some View {
         modifier(PopIn(style: style, delay: delay, active: active))
     }

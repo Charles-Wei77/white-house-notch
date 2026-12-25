@@ -107,11 +107,13 @@ struct NotchLayoutChecks {
         func ended(_ minutesAgo: Double, failed: Bool = false) -> TallyFixture.Unseen.Row {
             .init(agent: .claude, end: TurnEnd(at: Date(timeIntervalSinceNow: -60 * minutesAgo), failed: failed))
         }
-        tally.unseen.rows = ["asks": ended(1), "older": ended(30), "failed": ended(20, failed: true), "latest": ended(2)]
+        tally.unseen.rows = ["asks": ended(1), "older": ended(30), "failed": ended(20, failed: true), "latest": ended(2),
+                             "broke off": .init(agent: .claude, end: .brokenOff(at: Date(timeIntervalSinceNow: -600)))]
         check(tally.sessionsForYou.waiting.map(\.sessionId) == ["asks", "thread", "failed"],
               "Those that wait on the user, then those an error stopped unseen")
-        check(tally.sessionsForYou.finished.map(\.sessionId) == ["latest", "older"], "The rest that finished unseen, the latest first")
-        check(tally.closedTally == AttentionTally(waiting: 3, finished: 2))
+        check(tally.sessionsForYou.finished.map(\.sessionId) == ["latest", "broke off", "older"],
+              "The rest that finished unseen, the latest first; one that broke off is with them, not red (2026-12-24)")
+        check(tally.closedTally == AttentionTally(waiting: 3, finished: 3))
         tally.settings.showSourceCodex = false
         check(tally.closedTally.waiting == 2, "A hidden source has nothing for the user")
         tally.claudeCodeManager.sessionStates["asks"] = {
@@ -123,6 +125,13 @@ struct NotchLayoutChecks {
         tally.settings.showPermissionIndicator = false
         check(tally.closedTally.waiting == 1 && tally.sessionsForYou.waiting.count == 2,
               "With 显示权限提示 off a permission isn't told outside; the open notch still has it")
+        tally.settings.showSourceCodex = true
+        tally.codexManager.sessionStates["thread"] = {
+            var state = CodexState()
+            state.needsPermission = true
+            return state
+        }()
+        check(tally.closedTally.waiting == 1 && tally.sessionsForYou.waiting.count == 3, "Nor is a Codex one")
 
         // 紧凑侧翼: what waits on the user is the message box's alone.
         let box = AttentionSign.Place.closedNotch.width
@@ -139,6 +148,11 @@ struct NotchLayoutChecks {
         let beside = wings.layout()
         check(beside.claudeOnRight && beside.leftWidth == ClosedAgentIconStack.iconSize && beside.rightWidth > ClosedAgentIconStack.iconSize
               && beside.wholeRight == beside.rightWidth + 6 + box, "Beside it Claude's own wing and number stay, then the box")
+        // Switched off, Claude's sessions are still followed, and the notch says nothing of them.
+        wings.settings.showSourceClaudeCode = false
+        let claudeOff = wings.layout()
+        check(!claudeOff.claudeOnRight && claudeOff.wholeRight == midTurn.wholeRight, "Switched off, a working Claude has no wing")
+        wings.settings.showSourceClaudeCode = true
         wings.claudeCodeManager.state.isThinking = false
         wings.codexManager.state.isThinking = false
         wings.closedTally = AttentionTally()

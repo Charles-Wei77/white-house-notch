@@ -114,6 +114,7 @@ struct TetherPlacesSettingsView: View {
                 TextField(L("장소 이름 (집, 회사…)", "Place name (home, office…)", "地点名称（家、公司…）"), text: $newName)
                 if network.hasLocationAccess {
                     Button(monitor.isLocating ? L("위치 확인 중…", "Locating…", "正在定位…") : L("현재 위치 추가", "Add current location", "添加当前位置")) {
+                        guard !NSApp.isComposing else { return }
                         monitor.addCurrentLocation(named: trimmedName.isEmpty ? L("장소 \(monitor.places.count + 1)", "Place \(monitor.places.count + 1)", "地点 \(monitor.places.count + 1)") : trimmedName)
                         newName = ""
                     }

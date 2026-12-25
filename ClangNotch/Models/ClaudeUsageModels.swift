@@ -181,8 +181,8 @@ enum ClaudeUsageError: LocalizedError {
     case unauthorized
     case rateLimited
     case httpError(statusCode: Int)
-    /// Background read couldn't reach the token without a Keychain prompt; the user must
-    /// tap refresh to authorize it interactively.
+    /// A read in the background found no sign-in. A tap looks again, and says `noCredentials` if
+    /// there is still none.
     case needsReauth
     /// The stored access token is past its expiry. Only Claude Code can renew it (it holds
     /// the refresh token), so the fix is to run the CLI — not to retry the request.
@@ -192,7 +192,7 @@ enum ClaudeUsageError: LocalizedError {
         switch self {
         case .noData:
             return L("사용량 응답이 비어 있습니다", "No usage data received", "没收到用量数据")
-        case .noCredentials:
+        case .noCredentials, .needsReauth:
             return L("Claude Code 로그인을 찾지 못했습니다. 먼저 Claude Code에 로그인하세요.", "Claude Code login not found. Sign in with Claude Code first.", "找不到 Claude Code 登录信息。请先在 Claude Code 里登录。")
         case .networkError(let error):
             return L("네트워크 오류: ", "Network error: ", "网络错误：") + error.localizedDescription
@@ -203,8 +203,6 @@ enum ClaudeUsageError: LocalizedError {
             return L("요청이 너무 많습니다. 잠시 후 다시 시도합니다.", "Too many requests. Trying again shortly.", "请求太频繁，稍后重试。")
         case .httpError(let code):
             return L("HTTP 오류 \(code)", "HTTP error \(code)", "HTTP 错误 \(code)")
-        case .needsReauth:
-            return L("눌러서 사용량 읽기를 허용하세요", "Tap to authorize usage access", "点按授权读取用量")
         case .tokenExpired:
             return L("Claude Code 토큰이 만료되었습니다. Claude Code를 실행하면 갱신됩니다.", "Claude Code token expired. Run Claude Code to renew it.", "Claude Code 的令牌过期了。运行一下 Claude Code 即可续期。")
         }

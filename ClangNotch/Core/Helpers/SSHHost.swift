@@ -41,7 +41,8 @@ enum SSHHost {
     ]
 
     /// What ssh asks (trust this host? password?) goes to `SSHAskpass`. Without `interactive`
-    /// it only answers from the keychain, so a reconnect in the background never opens a window.
+    /// it only answers from the keychain, so a reconnect in the background opens no window of the
+    /// app's (macOS may put up its own for a password another build of the app saved).
     static func environment(for host: String, interactive: Bool) -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
         environment["SSH_ASKPASS"] = Bundle.main.executablePath
@@ -75,7 +76,8 @@ enum SSHHost {
             return Failure(message: L("로그인 실패 — 다시 연결을 눌러 비밀번호 입력", "Login failed — press Reconnect to enter the password", "登录失败 — 按「重新连接」输入密码"), needsUser: true)
         }
         if text.contains("could not resolve hostname") {
-            return Failure(message: L("호스트 이름을 찾을 수 없습니다", "Can't find a host by that name", "找不到这个名字的主机"), needsUser: true)
+            // Just after waking no name can be looked up yet.
+            return Failure(message: L("호스트 이름을 찾을 수 없습니다", "Can't find a host by that name", "找不到这个名字的主机"), needsUser: false)
         }
         if text.contains("connection refused") {
             return Failure(message: L("연결 거부됨 — 그 컴퓨터에서 SSH 서버가 켜져 있는지 확인", "Connection refused — is the SSH server on there?", "连接被拒绝 — 对方开了 SSH 服务吗？"), needsUser: false)
@@ -177,7 +179,7 @@ enum SSHAskpass {
     }
 
     private static func answer(_ text: String) -> Never {
-        FileHandle.standardOutput.write(Data((text + "\n").utf8))
+        try? FileHandle.standardOutput.write(contentsOf: Data((text + "\n").utf8))
         exit(0)
     }
 

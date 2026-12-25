@@ -70,7 +70,7 @@ public final class AppSettings: ObservableObject {
     /// SKT shared data (T world). Off by default: it needs the user's own SKT account.
     @AppStorage("enableTWorld") public var enableTWorld: Bool = false
     /// Exact hotspot name; an empty value hides the SKT shared data card.
-    @AppStorage("tworldHotspotSSID") public var tworldHotspotSSID: String = "아이폰"
+    @AppStorage("tworldHotspotSSID") public var tworldHotspotSSID: String = ""
 
     // Battery levels for Mac, Bluetooth accessories and iOS devices.
     // Wireless iPhone/iPad readings need libimobiledevice + Local Network permission.
@@ -79,7 +79,7 @@ public final class AppSettings: ObservableObject {
     // 에어팟 드롭다운: name and levels under the notch when AirPods connect. Needs enableBattery.
     @AppStorage("enableAirPodsDropdown") public var enableAirPodsDropdown: Bool = true
     // Under it: drop the same card when AirPods, a Max or a headset falls to 20% and again at
-    // 10%, not again until charged past 20%. And under that: keep macOS's own low-battery
+    // 10%, not again until charged to 30%. And under that: keep macOS's own low-battery
     // notification for those devices as well (off: the card alone).
     @AppStorage("airPodsLowBatteryDropdown") public var airPodsLowBatteryDropdown: Bool = true
     @AppStorage("airPodsLowBatteryNotification") public var airPodsLowBatteryNotification: Bool = true

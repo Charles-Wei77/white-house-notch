@@ -238,7 +238,7 @@ func send(_ event: CGEvent?) {
     guard let event else { return }
     let type = event.type
     let press = type == .leftMouseDown || type == .keyDown || type == .scrollWheel
-    // Looked at before it goes: the notch's tap for Esc is gone once Esc has folded the notch.
+    // Looked at before it goes: the notch's tap for Esc is gone once the Esc that folded the notch is let go.
     let earlier = press ? Watch.earlierTaps(type) : []
     event.setIntegerValueField(.eventSourceUserData, value: Watch.mark)
     Watch.lock.lock(); Watch.sent += 1; Watch.lock.unlock()

@@ -5,11 +5,11 @@ import Foundation
 @main
 struct CardOriginChecks {
     /// The one desktop session the stand-in resolver says the app still has.
-    static let openSession = "local_11099098-0a31-4bce-8325-5e64ef479826"
+    static let openSession = "local_11111111-2222-4333-8444-555555555555"
 
     static func main() throws {
         // A card that says where it came from is taken at its word, and only at that.
-        let archived = "local_22222222-0a31-4bce-8325-5e64ef479826"
+        let archived = "local_22222222-2222-4333-8444-555555555555"
         precondition(CardOrigin.session(inAbout: "背景：本周有两项依赖更新。\n\(CardOrigin.marker)\(openSession)\n选第一项就升级。") == openSession,
                      "The sender's line is found among the rest of the note")
         precondition(CardOrigin.session(inAbout: "  \(CardOrigin.marker) \(openSession)  ") == openSession, "Spaces around it don't matter")

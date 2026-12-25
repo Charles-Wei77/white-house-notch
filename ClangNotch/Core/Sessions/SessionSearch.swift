@@ -68,7 +68,7 @@ actor SessionSearchIndex {
     /// The folders are this Mac's own; a check passes its own.
     init(store: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("com.charles.whitehousenotch", isDirectory: true)
-            .appendingPathComponent("SessionSearch.plist"),
+            .appendingPathComponent("SessionSearch.jsonl"),
          claudeProjects: URL = StartingSession.claudeProjects,
          codex: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")) {
         self.store = store
@@ -180,19 +180,12 @@ actor SessionSearchIndex {
         // Each file's mapping and parsed lines go when it's done, not when the build is.
         autoreleasepool {
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .alwaysMapped) else { return }
-            data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-                guard let base = bytes.baseAddress else { return }
-                var start = entry.read
-                while start < bytes.count, let newline = memchr(base + start, 0x0A, bytes.count - start) {
-                    let end = UnsafeRawPointer(newline) - base
-                    let line = UnsafeRawBufferPointer(start: base + start, count: end - start)
-                    switch agent {
-                    case .claude: takeClaude(line, into: &entry)
-                    case .codex: takeCodex(line, first: start == 0, into: &entry)
-                    }
-                    start = end + 1
+            let read = entry.read
+            entry.read = Self.eachLine(of: data, from: read) { line, start in
+                switch agent {
+                case .claude: takeClaude(line, into: &entry)
+                case .codex: takeCodex(line, first: start == 0, into: &entry)
                 }
-                entry.read = start
             }
         }
         entry.modified = modified
@@ -200,8 +193,23 @@ actor SessionSearchIndex {
         dirty = true
     }
 
+    /// Every whole line from `start` on, with where it begins. Returns where the last one ends.
+    private static func eachLine(of data: Data, from start: Int = 0, _ take: (UnsafeRawBufferPointer, Int) -> Void) -> Int {
+        data.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return start }
+            var start = start
+            while start < bytes.count, let newline = memchr(base + start, 0x0A, bytes.count - start) {
+                let end = UnsafeRawPointer(newline) - base
+                take(UnsafeRawBufferPointer(start: base + start, count: end - start), start)
+                start = end + 1
+            }
+            return start
+        }
+    }
+
     private static let customTitle = Array(#"{"type":"custom-title""#.utf8)
     private static let aiTitle = Array(#"{"type":"ai-title""#.utf8)
+    private static let relocated = Array(#"{"type":"relocated""#.utf8)
     private static let userMark = Array(#""type":"user""#.utf8)
     private static let assistantMark = Array(#""type":"assistant""#.utf8)
     private static let textMark = Array(#""type":"text""#.utf8)
@@ -210,19 +218,24 @@ actor SessionSearchIndex {
     /// Most lines are tools at work: only names, prompts and replies with text are parsed.
     private func takeClaude(_ line: UnsafeRawBufferPointer, into entry: inout Entry) {
         let named = Self.starts(line, with: Self.customTitle) || Self.starts(line, with: Self.aiTitle)
-        guard named
+        let moved = Self.starts(line, with: Self.relocated)
+        guard named || moved
                 || (Self.has(line, Self.userMark) && !Self.has(line, Self.toolResultMark))
                 || (Self.has(line, Self.assistantMark) && Self.has(line, Self.textMark)),
-              let json = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { return }
+              let json = JSONLine.object(Data(line)) else { return }
         let type = json["type"] as? String
         if type == "custom-title" || type == "ai-title" {
             if let title = json["customTitle"] as? String ?? json["aiTitle"] as? String { entry.title = title }
             return
         }
+        if let folder = ClaudeCodeManager.movedTo(json) { entry.cwd = folder }
         guard type == "user" || type == "assistant" else { return }
         if entry.cwd.isEmpty, let cwd = json["cwd"] as? String { entry.cwd = cwd }
+        // The summary a compacted conversation goes on from was said by nobody: eighty of them had
+        // filled the longest one's `wordsLimit`, and none of what was said there since was found.
+        guard json["isMeta"] as? Bool != true, json["isCompactSummary"] as? Bool != true,
+              let message = json["message"] as? [String: Any] else { return }
         if let stamp = json["timestamp"] as? String, let date = JSONLDate.parse(stamp) { entry.last = max(entry.last, date) }
-        guard json["isMeta"] as? Bool != true, let message = json["message"] as? [String: Any] else { return }
         var text: String
         if let string = message["content"] as? String {
             text = string
@@ -254,7 +267,7 @@ actor SessionSearchIndex {
     private func takeCodex(_ line: UnsafeRawBufferPointer, first: Bool, into entry: inout Entry) {
         let isMeta = first && Self.has(line, Self.metaMark)
         guard isMeta || Self.saidMarks.contains(where: { Self.has(line, $0) }),
-              let json = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+              let json = JSONLine.object(Data(line)),
               let payload = json["payload"] as? [String: Any] else { return }
         if json["type"] as? String == "session_meta" {
             if let id = payload["id"] as? String { entry.id = id }
@@ -391,24 +404,50 @@ actor SessionSearchIndex {
 
     // MARK: - Keeping
 
+    /// A conversation to a line. As one property list the whole index went through a single buffer
+    /// grown step by step, which the system doesn't get back once it is freed: 83 MB more after
+    /// every search (macOS 27.2.1, measured 2026-12-25).
+    private struct Saved: Codable {
+        let path: String
+        let entry: Entry
+    }
+
     private func load() {
         loaded = true
-        guard let data = try? Data(contentsOf: store),
-              let saved = try? PropertyListDecoder().decode([String: Entry].self, from: data) else { return }
-        // Read back as Swift's own text, so matching walks the bytes without converting them.
-        entries = saved.mapValues { entry in
-            var entry = entry
-            entry.words.makeContiguousUTF8()
-            return entry
+        // The index as it was kept until then, the summaries in it.
+        try? FileManager.default.removeItem(at: store.deletingPathExtension().appendingPathExtension("plist"))
+        guard let data = try? Data(contentsOf: store, options: .alwaysMapped) else { return }
+        let decoder = JSONDecoder()
+        _ = Self.eachLine(of: data) { line, _ in
+            autoreleasepool {
+                guard let saved = try? decoder.decode(Saved.self, from: Data(line)) else { return }
+                entries[saved.path] = saved.entry
+                // Swift's own text, so matching walks the bytes without converting them.
+                entries[saved.path]?.words.makeContiguousUTF8()
+            }
         }
     }
 
     private func save() {
         guard dirty else { return }
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        guard let data = try? encoder.encode(entries) else { return }
+        let part = store.appendingPathExtension("part")
         try? FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if (try? data.write(to: store, options: .atomic)) != nil { dirty = false }
+        guard FileManager.default.createFile(atPath: part.path, contents: nil),
+              let file = try? FileHandle(forWritingTo: part) else { return }
+        let encoder = JSONEncoder()
+        do {
+            for (path, entry) in entries {
+                try autoreleasepool {
+                    try file.write(contentsOf: encoder.encode(Saved(path: path, entry: entry)))
+                    try file.write(contentsOf: Data([0x0A]))
+                }
+            }
+            try file.close()
+            if rename(part.path, store.path) == 0 { dirty = false }
+        } catch {
+            // No room on the disk: the index stays as it was.
+            try? file.close()
+            try? FileManager.default.removeItem(at: part)
+        }
     }
 }

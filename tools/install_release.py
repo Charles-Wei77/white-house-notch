@@ -49,8 +49,8 @@ INPUTS = (
 )
 
 
-def output(*args):
-    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+def output(*args, env=None):
+    return subprocess.check_output(args, cwd=ROOT, text=True, env=env).strip()
 
 
 def version(commit):
@@ -87,10 +87,15 @@ def signed_id(app):
     return fields["CDHash"]
 
 
+def processes(fields):
+    # One language for ps: in a Chinese one its dates have other words, in C the path's 白宫 are escapes.
+    return output("/bin/ps", "-ax", "-o", fields, env={**os.environ, "LC_ALL": "en_US.UTF-8"}).splitlines()
+
+
 def running(app):
     binary = str(app / "Contents/MacOS/ClangNotch")
     matches = []
-    for line in output("/bin/ps", "-ax", "-o", "pid=,lstart=,comm=").splitlines():
+    for line in processes("pid=,lstart=,comm="):
         parts = line.split(None, 6)
         if len(parts) == 7 and parts[-1] == binary:
             matches.append((int(parts[0]), " ".join(parts[1:6])))
@@ -121,7 +126,7 @@ def other_copy(target):
     binary = str(target / "Contents/MacOS/ClangNotch")
     return any(
         path.endswith("/Contents/MacOS/ClangNotch") and path != binary
-        for path in output("/bin/ps", "-ax", "-o", "comm=").splitlines()
+        for path in processes("comm=")
     )
 
 
@@ -217,7 +222,12 @@ def compile_release(lock_fd, source):
         check=True,
         pass_fds=(lock_fd,),
     )
-    return derived / "Build/Products/Release/ClangNotch.app"
+    app = derived / "Build/Products/Release/ClangNotch.app"
+    # Development signing adds it unless the project says not to (CODE_SIGN_INJECT_BASE_ENTITLEMENTS), and
+    # the energy helper of a Release build refuses an app that has it: the energy mode never changed.
+    if "get-task-allow" in output("codesign", "-d", "--entitlements", "-", "--xml", app):
+        raise RuntimeError("编译出的正式版带着调试权限（get-task-allow），能耗辅助程序会拒绝它，未安装。")
+    return app
 
 
 def replace(target, staged, original, trash, identity, recheck):
@@ -254,7 +264,10 @@ def replace(target, staged, original, trash, identity, recheck):
             raise RuntimeError(
                 f"安装异常（{failure}），未完成回退（{rollback}）。旧版：{location}。请核实 {target}"
             ) from rollback
-        raise RuntimeError(f"{failure}。已恢复安装前的文件状态，未自动启动。") from failure
+        reason = str(failure).rstrip("。")
+        raise RuntimeError(
+            f"{reason}。已恢复安装前的文件状态，脚本不再启动它；看守会在一分钟左右重新打开旧版，用户自己点 ⏻ 关的除外。"
+        ) from failure
     if moved:
         print("旧版保留在", backup)
 
@@ -274,7 +287,7 @@ def coordinate(commit, target, state, trash):
         if version(commit) != requested:
             raise RuntimeError("等待期间版本变化，未安装。")
         old = signed_id(target) if target.exists() or target.is_symlink() else None
-        if old and receipt.is_file() and receipt.read_text() == requested + "\n" + old:
+        if old and receipt.is_file() and receipt.read_text().splitlines()[:2] == [requested, old]:
             if not healthy(target):
                 raise RuntimeError("同版已安装，但当前未确认运行。请核实是否主动退出，不重复安装。")
             return "同版签名、进程和端口均已核对，未重复编译或安装。"
@@ -304,7 +317,8 @@ def coordinate(commit, target, state, trash):
                 raise RuntimeError("正式版签名、进程或监听未通过复核，未记录成功。")
             temp = state / "installed.tmp"
             try:
-                temp.write_text(requested + "\n" + identity)
+                # The source's fingerprint, the app's signature, and which commit that was.
+                temp.write_text(f"{requested}\n{identity}\n{commit}")
                 temp.replace(receipt)
             except OSError as exc:
                 return f"正式版已核验成功，记录未写入（{exc}）。无需重装，下次可能重新编译。"

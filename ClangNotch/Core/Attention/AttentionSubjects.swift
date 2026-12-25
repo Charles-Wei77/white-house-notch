@@ -64,7 +64,9 @@ extension UnseenFinishes {
         // The Mac was shut down since: the list was cleared with it.
         let cleared = SessionRetention.clearedAt
         record.unseen = record.unseen.filter { $0.value.at > cleared }
-        return UnseenFinishes(record, sessions: listed, witness: evidence) { record in
+        return UnseenFinishes(record, sessions: listed, witness: evidence, tellBrief: { sessions in
+            Overnight.shared.markSeen(sessions.map { SessionWhereabouts.briefId($0.agent, $0.row) }, at: Date())
+        }) { record in
             // Another copy running beside the app marks its own list and leaves the app's record alone.
             guard HookInstall.allowed, let data = try? JSONEncoder().encode(record) else { return }
             defaults.set(data, forKey: key)
@@ -108,7 +110,7 @@ extension UnseenFinishes {
             for session in gemini.availableSessions {
                 guard let state = gemini.sessionStates[session.id] else { continue }
                 sessions.append(FinishedSession(id: session.id, row: session.id, agent: .gemini, ended: state.ended,
-                                                standing: { state.standing }))
+                                                standing: { state.standing }, isProgram: state.isProgram))
             }
         }
         return sessions
@@ -161,7 +163,7 @@ private actor FinishNotes {
             guard session.agent == .claude, let conversation = conversations[session.id],
                   let record = SessionAppResolver.claudeDesktopRecord(session: conversation) else { continue }
             found[session.id]?.opened = record.lastFocused
-            found[session.id]?.gone = record.archived || record.conversation.map { $0 != session.id } == true
+            found[session.id]?.gone = record.hasLeft(session.id)
         }
         // The Codex app's own marks say a thread is read, not since when, and it may have shown the
         // thread behind other windows: they count while it is in front, and for what ended before this launch.

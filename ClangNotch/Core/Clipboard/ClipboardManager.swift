@@ -7,28 +7,34 @@ final class ClipboardManager: ObservableObject {
 
     @Published private(set) var items: [ClipboardItem] = []
     /// Each copy made in another app, for the 복사 방울 (`ClipboardOrbView`). Our own writes
-    /// move `lastChangeCount` along, so they don't count.
+    /// don't count (`ownWrite`).
     let copied = PassthroughSubject<Void, Never>()
 
     private let pasteboard = NSPasteboard.general
     private var lastChangeCount: Int = -1
     private var timer: Timer?
+    /// The last copy seen being taken in, after those before it.
+    private var taking: Task<Void, Never>?
     private let maxItems = 20
     /// Bigger images aren't kept: their thumbnail would be all there is to show.
     private let maxImageBytes = 50 * 1024 * 1024
 
     /// Copied images live here rather than in memory, and go when their item goes.
-    static let imageFolder: URL = {
+    nonisolated static let imageFolder: URL = {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         return caches.appendingPathComponent("com.charles.whitehousenotch/Clipboard", isDirectory: true)
     }()
 
     private init() {
-        // A verification copy shares the running app's cache.
-        if !CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--") }) {
-            try? FileManager.default.removeItem(at: Self.imageFolder)
-        }
+        Self.clearImageFolder()
         if AppSettings.shared.enableClipboardHistory { start() }
+    }
+
+    /// At launch and at quit: the history doesn't outlive the app.
+    static func clearImageFolder() {
+        // A verification copy shares the running app's cache.
+        guard !CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--") }) else { return }
+        try? FileManager.default.removeItem(at: imageFolder)
     }
 
     // MARK: - Lifecycle
@@ -59,9 +65,30 @@ final class ClipboardManager: ObservableObject {
     // MARK: - Polling
 
     private func poll() {
+        guard Self.looks == 0 else { return }
         let current = pasteboard.changeCount
         guard current != lastChangeCount else { return }
+        // Fewer than before: a copy from the phone was called off, and what was there before it is back.
+        let isCopy = current > lastChangeCount
         lastChangeCount = current
+        guard isCopy else { return }
+        taking = Task { [taking] in
+            await taking?.value
+            await take(current)
+        }
+    }
+
+    private func take(_ count: Int) async {
+        // Copied again meanwhile, the next poll takes that instead.
+        var isStillThere: Bool { timer != nil && pasteboard.changeCount == count }
+        let found = await Self.look(at: pasteboard.name, making: [.fileURL, .string])
+        guard isStillThere else { return }
+        // What the phone copied is said, and stays there: fetching it for the history brought up
+        // macOS's own "pasting from iPhone" window at every copy made on it (12-25).
+        if found.contains(Self.fromPhone) {
+            copied.send()
+            return
+        }
 
         // Skip transient / concealed (password manager) items
         let types = pasteboard.types ?? []
@@ -77,13 +104,105 @@ final class ClipboardManager: ObservableObject {
         // Only what the history can keep (files, an image, text) shows the orb: an app's own
         // format, such as Premiere's copied effect settings, kept it saying "copied" over
         // nothing (user report, 2026-11-17).
-        guard let item = readItem(types: types) else { return }
-        copied.send()
-
-        // Deduplicate against the most recent item
-        if let first = items.first, first.text == item.text, first.files == item.files, item.imageFile == nil {
-            return
+        let item = readItem()
+        // What has text and a picture of it, as cells copied in a spreadsheet have, is the text; a
+        // picture with only its own address beside it, as a browser may copy one, is the picture.
+        if item.map({ isAddress($0, types: types) }) ?? true,
+           let type = [NSPasteboard.PasteboardType.png, .tiff].first(where: types.contains) {
+            _ = await Self.look(at: pasteboard.name, making: [type])
+            guard isStillThere else { return }
+            if let image = readImage(type) {
+                copied.send()
+                // A full screen's picture takes 50 ms to write and shrink: six frames, on the main thread.
+                guard let item = await Task.detached(priority: .userInitiated, operation: { Self.imageItem(image) }).value else { return }
+                if timer == nil { deleteImage(item) } else { add(item) }
+                return
+            }
         }
+        guard let item else { return }
+        copied.send()
+        // Deduplicate against the most recent item
+        if let first = items.first, first.text == item.text, first.files == item.files { return }
+        add(item)
+    }
+
+    // MARK: - Asking what's there
+
+    /// What macOS marks a copy made on an iPhone or iPad with.
+    private nonisolated static let fromPhone = "com.apple.is-remote-clipboard"
+    private nonisolated static let looking = DispatchQueue(label: "com.charles.whitehousenotch.clipboard", qos: .userInitiated)
+    /// How many looks are out. Until they are back, `poll` asks nothing.
+    private static var looks = 0
+    /// The C interface sets itself up on first use, and two threads doing that at once crash.
+    private static let isSetUp: Void = {
+        let one = NSPasteboard.withUniqueName()
+        one.setString("-", forType: .string)
+        _ = types(on: one.name, making: [])
+        one.releaseGlobally()
+    }()
+
+    /// The types on the clipboard, with the `wanted` ones (nil: all) made if an app only promised
+    /// them, so that reading them doesn't wait. Away from the main thread: a phone's copy comes
+    /// over the air, which held the whole notch for 1.5 to 23 s each time (12-25). `NSPasteboard`
+    /// can't be asked there: it crashes when two threads use it. The C interface has an object of
+    /// its own for each look. macOS keeps one line for each clipboard: asked meanwhile, on any
+    /// thread, even the change count waits until the phone has answered.
+    private static func look(at board: NSPasteboard.Name, making wanted: [NSPasteboard.PasteboardType]?) async -> Set<String> {
+        _ = isSetUp
+        looks += 1
+        defer { looks -= 1 }
+        return await withCheckedContinuation { done in
+            looking.async { done.resume(returning: types(on: board, making: wanted)) }
+        }
+    }
+
+    /// Before the app uses the clipboard for a moment (`ComposerSender.paste`): a copy just made is
+    /// taken into the history first, and all of what's there made ready to be read, so that it can be
+    /// put back. False for the phone's copy, which would have to be fetched for that.
+    func lend() async -> Bool {
+        await taking?.value
+        if timer != nil { poll() }
+        await taking?.value
+        return await !Self.look(at: pasteboard.name, making: nil).contains(Self.fromPhone)
+    }
+
+    private nonisolated static func types(on name: NSPasteboard.Name, making wanted: [NSPasteboard.PasteboardType]?) -> Set<String> {
+        var created: Pasteboard?
+        var count = 0
+        guard PasteboardCreate(name.rawValue as CFString, &created) == noErr, let board = created else { return [] }
+        PasteboardSynchronize(board)
+        guard PasteboardGetItemCount(board, &count) == noErr, count > 0 else { return [] }
+        let items: [(id: PasteboardItemID, types: [String])] = (1...count).compactMap { index in
+            var id: PasteboardItemID?
+            var types: CFArray?
+            guard PasteboardGetItemIdentifier(board, index, &id) == noErr, let id,
+                  PasteboardCopyItemFlavors(board, id, &types) == noErr, let types = types as? [String] else { return nil }
+            return (id, types)
+        }
+        let all = Set(items.flatMap(\.types))
+        // Nor is a password asked for, or what an app passes to itself, except to be put back.
+        guard !all.contains(fromPhone),
+              wanted == nil || all.isDisjoint(with: ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"]) else { return all }
+        for item in items {
+            for type in item.types {
+                if let wanted {
+                    guard wanted.contains(where: { $0.rawValue == type }) else { continue }
+                } else {
+                    // Those the system would make itself from another.
+                    var flags = PasteboardFlavorFlags()
+                    PasteboardGetItemFlavorFlags(board, item.id, type as CFString, &flags)
+                    guard !flags.contains(.systemTranslated) else { continue }
+                }
+                var data: CFData?
+                PasteboardCopyItemFlavorData(board, item.id, type as CFString, &data)
+            }
+        }
+        return all
+    }
+
+    // MARK: - Taking it
+
+    private func add(_ item: ClipboardItem) {
         items.insert(item, at: 0)
         if items.filter({ !$0.isPinned }).count > maxItems,
            let oldest = items.lastIndex(where: { !$0.isPinned }) {
@@ -92,47 +211,60 @@ final class ClipboardManager: ObservableObject {
         }
     }
 
-    /// Files first (Finder also puts their names on the pasteboard as text), then an image,
-    /// then text.
-    private func readItem(types: [NSPasteboard.PasteboardType]) -> ClipboardItem? {
+    /// Files first (Finder also puts their names on the pasteboard as text), then text.
+    private func readItem() -> ClipboardItem? {
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self],
                                              options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             let names = urls.map(\.lastPathComponent)
             let text = names.count == 1 ? names[0] : L("\(names[0]) 외 \(names.count - 1)개", "\(names[0]) and \(names.count - 1) more", "\(names[0]) 和另外 \(names.count - 1) 个")
             return ClipboardItem(text: text, copiedAt: Date(), kind: .files(urls))
         }
-        if let type = [NSPasteboard.PasteboardType.png, .tiff].first(where: types.contains),
-           let data = pasteboard.data(forType: type), data.count <= maxImageBytes,
-           let image = NSImage(data: data), let item = imageItem(data: data, type: type, image: image) {
-            return item
-        }
-        guard let text = pasteboard.string(forType: .string),
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard let text = pasteboard.string(forType: .string), !words(of: text).isEmpty else { return nil }
         return ClipboardItem(text: text, copiedAt: Date())
     }
 
-    private func imageItem(data: Data, type: NSPasteboard.PasteboardType, image: NSImage) -> ClipboardItem? {
-        let folder = Self.imageFolder
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent(UUID().uuidString + (type == .png ? ".png" : ".tiff"))
-        guard (try? data.write(to: file)) != nil else { return nil }
-        let rep = image.representations.first
-        let pixels = CGSize(width: rep?.pixelsWide ?? Int(image.size.width), height: rep?.pixelsHigh ?? Int(image.size.height))
-        let label = L("이미지 \(Int(pixels.width))×\(Int(pixels.height))", "Image \(Int(pixels.width))×\(Int(pixels.height))", "图片 \(Int(pixels.width))×\(Int(pixels.height))")
-        return ClipboardItem(text: label, copiedAt: Date(),
-                             kind: .image(file: file, type: type, thumbnail: Self.thumbnail(of: image)))
+    /// U+FFFC stands where a picture is in copied text.
+    private func words(of text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FFFC}")))
     }
 
-    /// A 96 pt thumbnail, so the row doesn't hold the full image in memory.
-    private static func thumbnail(of image: NSImage) -> NSImage {
-        let side: CGFloat = 96
-        let scale = min(side / max(image.size.width, 1), side / max(image.size.height, 1), 1)
-        let size = NSSize(width: max(1, image.size.width * scale), height: max(1, image.size.height * scale))
-        let small = NSImage(size: size)
-        small.lockFocus()
-        image.draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .copy, fraction: 1)
-        small.unlockFocus()
-        return small
+    /// Text that is nothing but an address, and not a cell's: those come with a table or rich text.
+    private func isAddress(_ item: ClipboardItem, types: [NSPasteboard.PasteboardType]) -> Bool {
+        let words = words(of: item.text)
+        return item.files == nil && !words.contains(where: \.isWhitespace) && URL(string: words)?.scheme != nil
+            && !types.contains(.tabularText) && !types.contains(.rtf)
+    }
+
+    private struct CopiedImage: Sendable {
+        let data: Data
+        let type: NSPasteboard.PasteboardType
+        let width: Int, height: Int
+    }
+
+    /// The picture on the pasteboard, its header read: what isn't one is left out here.
+    private func readImage(_ type: NSPasteboard.PasteboardType) -> CopiedImage? {
+        guard let data = pasteboard.data(forType: type), data.count <= maxImageBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        return CopiedImage(data: data, type: type, width: width, height: height)
+    }
+
+    private nonisolated static func imageItem(_ image: CopiedImage) -> ClipboardItem? {
+        // A 96 pt thumbnail, so the row doesn't hold the full image in memory.
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 192,
+                       kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(image.data as CFData, nil),
+              let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        let folder = imageFolder
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent(UUID().uuidString + (image.type == .png ? ".png" : ".tiff"))
+        guard (try? image.data.write(to: file)) != nil else { return nil }
+        let size = "\(image.width)×\(image.height)"
+        return ClipboardItem(text: L("이미지 \(size)", "Image \(size)", "图片 \(size)"), copiedAt: Date(),
+                             kind: .image(file: file, type: image.type,
+                                          thumbnail: NSImage(cgImage: small, size: NSSize(width: Double(small.width) / 2, height: Double(small.height) / 2))))
     }
 
     private func deleteImage(_ item: ClipboardItem) {
@@ -155,7 +287,11 @@ final class ClipboardManager: ObservableObject {
             pasteboard.clearContents()
             pasteboard.setData(data, forType: type)
         }
-        // Update lastChangeCount so our own write doesn't appear as a new item
+        ownWrite()
+    }
+
+    /// What's there now the app put there: `poll` doesn't take it for a copy.
+    func ownWrite() {
         lastChangeCount = pasteboard.changeCount
     }
 

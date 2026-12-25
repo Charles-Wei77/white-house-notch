@@ -34,18 +34,37 @@ report() {  # level, message, hits
     [ "$1" = "error" ] && errors=$((errors + 1))
 }
 
-# Settings window text: menu paths take "->" and lists take commas (not ›, → or ·).
+# The text of the settings window: its own folder, and the settings pages kept beside the feature
+# they belong to (their files hold notch screens too, which may use ·).
+settings_lines() {
+    lines "ClangNotch/Views/Settings" "$1"
+    while read -r view file; do
+        range=$(awk -v start="^struct $view" '$0 ~ start { from = NR } from && /^}/ { print from, NR; exit }' "$file")
+        lines "$file" "$1" | awk -F: -v range="$range" 'BEGIN { split(range, r, " ") } $2 >= r[1] && $2 <= r[2]'
+    done <<'VIEWS'
+ClaudeUsageSettingsView ClangNotch/Views/ClaudeCode/UsageViews.swift
+TWorldSettingsView ClangNotch/Views/Network/TWorldUsageView.swift
+TetherPlacesSettingsView ClangNotch/Views/Network/TetherPlaceViews.swift
+VIEWS
+}
+
+# Settings window text: menu paths take "->" and lists take commas (not ›, → or ·), in every language.
 report error 'Settings text: write menu paths with "->" and lists with commas, not ›, → or ·. The notch screens are the exception.' \
-    "$(lines "ClangNotch/Views/Settings" 'L\("[^"]*(›|→|·)')"
+    "$(settings_lines '(L\(|^[[:space:]]*")(.*[^"])?("[^"]*)?(›|→|·)')"
 
 # What comes down from the notch is a 드롭다운 in the settings text; 방울 is a code name.
 report error 'Settings text: call it a 드롭다운 (복사 드롭다운), not 방울.' \
-    "$(lines "ClangNotch/Views/Settings" 'L\("[^"]*방울')"
+    "$(settings_lines 'L\("[^"]*방울')"
 
 # A test copy must leave the agents' own settings alone (its hooks on another port cut the installed
 # app off, 2026-12-19): what installs takes the port from HookInstall, which has none for a test copy.
 report error 'Hooks: take the port to install with from HookInstall.port (nil in a test copy), not from AppSettings.hookPort; that one is for the listener and the SSH tunnel.' \
     "$(lines "ClangNotch" '\.hookPort' | grep -v -e '/HookInstall.swift:' -e '/HookReceiver.swift:' -e '/RemoteClaudeManager.swift:')"
+
+# FileHandle's older write raises where the newer one throws: a process gone from the other end of a
+# pipe, a full disk. AppKit swallows the exception and the main queue never runs again (2026-12-24).
+report error 'FileHandle: write with "try? handle.write(contentsOf: data)"; handle.write(data) raises, and the app then stays there frozen.' \
+    "$(lines "ClangNotch" '\.write\(' | grep '\.swift:' | grep -vE '\.write\((contentsOf|to|toFile):|(AttentionLog|RealSendLog|Darwin|CodexAppIPC)\.write\(')"
 
 # Other sessions run test copies of the app; killing by name takes those down too.
 report error 'Scripts: kill the one instance by its pid (pgrep -f "^/Applications/ClangNotch.app/..."), never pkill or killall.' \
@@ -86,7 +105,7 @@ if [ "${1:-}" != "--all" ] && [ -z "${VERIFY_RUN:-}" ] && ! git diff --cached --
         else
             differs=$(git -c core.quotepath=false diff --cached --name-only -- . ':(exclude)*.md')
         fi
-        report warning 'Not verified: the code as staged is not a tree tools/verify.sh has passed on. It verifies the working tree as a whole, so stage all of what it ran on, or run it again (about two minutes, in the background) and look at its screenshots. These differ from the last tree that passed:' "$differs"
+        report warning 'Not verified: the code as staged is not a tree tools/verify.sh has passed on. It verifies the working tree as a whole, so stage all of what it ran on, or run it again (about a minute, in the background) and look at its screenshots. These differ from the last tree that passed:' "$differs"
     fi
 fi
 

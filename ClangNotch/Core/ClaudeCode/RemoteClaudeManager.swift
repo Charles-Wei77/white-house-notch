@@ -43,7 +43,7 @@ final class RemoteClaudeManager: ObservableObject {
 
     private init() {}
 
-    /// Launch: every host from scratch, without asking anything.
+    /// Launch, or the agent switched on or off: every host from scratch, without asking anything.
     func apply() {
         stopAll()
         sync()
@@ -54,7 +54,8 @@ final class RemoteClaudeManager: ObservableObject {
     func sync(asking: String? = nil) {
         let settings = AppSettings.shared
         // Connecting writes the hooks into the host's `~/.claude/settings.json`.
-        let wanted = HookInstall.allowed && settings.remoteClaudeEnabled ? SSHHost.list(settings.remoteClaudeHosts) : []
+        let wanted = HookInstall.allowed && settings.showSourceClaudeCode && settings.remoteClaudeEnabled
+            ? SSHHost.list(settings.remoteClaudeHosts) : []
         for host in hosts where !wanted.contains(host) { stop(host) }
         for host in wanted where !hosts.contains(host) {
             guard SSHHost.isValid(host) else {
@@ -251,13 +252,12 @@ final class RemoteClaudeManager: ObservableObject {
             uname >/dev/null 2>&1 || exit 9; set -e; mkdir -p ~/.claude; cat > \(remoteScriptPath); chmod +x \(remoteScriptPath); \
             command -v curl >/dev/null || { echo '\(L("호스트에 curl이 없습니다", "curl is missing on the host", "这台主机上没有 curl"))' >&2; exit 3; }; \
             command -v jq >/dev/null || command -v python3 >/dev/null || { echo '\(L("호스트에 jq나 python3가 없습니다", "jq or python3 is missing on the host", "这台主机上没有 jq 或 python3"))' >&2; exit 3; }; \
-            rm -f ~/.claude/clangnotch.sock; echo "$HOME"; \
-            if [ -f ~/.claude/settings.json ]; then cat ~/.claude/settings.json; fi
+            rm -f ~/.claude/clangnotch.sock; echo "$HOME"; f=~/.claude/settings.json; echo "$(\(Self.checksum))"; \
+            if [ -f "$f" ]; then cat "$f"; fi
             """, input: Data(script.utf8), interactive: interactive)
-        let (homeLine, current) = output.firstIndex(of: "\n").map {
-            (String(output[..<$0]), String(output[output.index(after: $0)...]))
-        } ?? (output, "")
-        let remoteHome = homeLine.trimmingCharacters(in: .whitespaces)
+        let parts = output.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+        let remoteHome = parts[0].trimmingCharacters(in: .whitespaces)
+        let read = parts.count > 1 ? parts[1] : "", current = parts.count > 2 ? parts[2] : ""
         guard remoteHome.hasPrefix("/") else { throw RemoteClaudeError(L("호스트의 홈 디렉터리를 읽지 못했습니다", "Couldn't read the host's home directory", "读不到这台主机的用户目录")) }
 
         var settings: [String: Any] = [:]
@@ -268,10 +268,10 @@ final class RemoteClaudeManager: ObservableObject {
             settings = parsed
         }
 
-        var hooks = settings["hooks"] as? [String: Any] ?? [:]
+        var hooks = try AgentSettingsFile.hooks(in: settings)
         var changed = false
         for event in hookEvents {
-            var groups = hooks[event] as? [[String: Any]] ?? []
+            var groups = try AgentSettingsFile.groups(event, in: hooks)
             let installed = groups.contains { group in
                 (group["hooks"] as? [[String: Any]])?.contains { $0["command"] as? String == hookCommand } == true
             }
@@ -283,7 +283,7 @@ final class RemoteClaudeManager: ObservableObject {
         // The question hook: held (up to 600 s) so the 질문 드롭다운 can answer from here, as
         // `PermissionHooks` does for this Mac's own sessions. Questions only: approving a
         // host's commands from the notch is not offered.
-        var askGroups = hooks["PermissionRequest"] as? [[String: Any]] ?? []
+        var askGroups = try AgentSettingsFile.groups("PermissionRequest", in: hooks)
         if !askGroups.contains(where: { group in
             (group["hooks"] as? [[String: Any]])?.contains { $0["command"] as? String == askCommand } == true
         }) {
@@ -297,14 +297,21 @@ final class RemoteClaudeManager: ObservableObject {
 
         let data = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         // A dropped connection ends the remote `cat` like a normal EOF, so the byte count is what
-        // proves the upload is whole. Copying into the file (not `mv`) keeps a dotfiles symlink.
+        // proves the upload is whole. It takes the file's place whole, with its permissions, and only
+        // while that is still the one read above; a dotfiles symlink is kept by writing through it.
         _ = try await ssh(host, command: """
-            f=~/.claude/settings.json; t="$f.clangnotch-tmp"; cat > "$t"; \
+            set -e; f=~/.claude/settings.json; t="$f.clangnotch-tmp"; rm -f "$t"; \
+            if [ -f "$f" ]; then cp -p "$f" "$t"; fi; cat > "$t"; \
             [ "$(wc -c < "$t")" -eq \(data.count) ] || { rm -f "$t"; echo '\(L("업로드가 중간에 끊겨 settings.json을 건드리지 않았습니다", "Upload was cut short; settings.json left untouched", "上传中断，settings.json 未做改动"))' >&2; exit 4; }; \
-            cp "$f" "$f.clangnotch-bak" 2>/dev/null || true; cat "$t" > "$f"; rm -f "$t"
+            [ "$(\(Self.checksum))" = "\(read)" ] || { rm -f "$t"; echo '\(L("그 사이 settings.json이 바뀌어 건드리지 않았습니다", "settings.json changed meanwhile; left untouched", "settings.json 刚被改过，未做改动"))' >&2; exit 5; }; \
+            cp "$f" "$f.clangnotch-bak" 2>/dev/null || true; \
+            if [ -L "$f" ]; then cat "$t" > "$f"; rm -f "$t"; else mv -f "$t" "$f"; fi
             """, input: data, interactive: interactive)
         return remoteHome
     }
+
+    /// What tells one state of the host's settings from another, in its shell; empty without the file.
+    private nonisolated static let checksum = #"{ cksum < "$f"; } 2>/dev/null || true"#
 
     /// Runs one command on `host`, feeding `input` to its stdin. Returns stdout.
     private nonisolated static func ssh(_ host: String, command: String, input: Data, interactive: Bool) async throws -> String {

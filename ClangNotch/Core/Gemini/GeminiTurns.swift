@@ -103,12 +103,13 @@ struct GeminiTurns {
         return finishes
     }
 
-    /// Cancelled (Esc), or its process is gone: the turn ends without a Done, and its subagents
-    /// with it (their `Stop` will never come: a killed run sends none).
-    mutating func endTurn(_ id: String) {
+    /// Cancelled (Esc), given up on an error, or its process is gone: the turn ends without a Done,
+    /// and its subagents with it (their `Stop` will never come: a killed run sends none).
+    mutating func endTurn(_ id: String, at now: Date) {
         held[id] = nil
         if var state = states[id], state.isTurnInProgress {
             end(&state)
+            state.unsettled = .brokenOff(at: now)
             states[id] = state
         }
         dropStrandedSubagents(of: id)
@@ -151,6 +152,7 @@ struct GeminiTurns {
         state.isTurnInProgress = true
         state.turnStartTime = now
         state.ended = nil
+        state.unsettled = nil
         state.activeTool = nil
     }
 
@@ -162,7 +164,10 @@ struct GeminiTurns {
 
     private func close(_ turn: Held, of id: String, _ state: inout GeminiState, at now: Date) -> Finish? {
         end(&state)
-        guard turn.answered else { return nil }
+        guard turn.answered else {
+            state.unsettled = .brokenOff(at: now)
+            return nil
+        }
         state.ended = TurnEnd(at: now)
         return Finish(id: id, elapsed: turn.started.map { now.timeIntervalSince($0) })
     }

@@ -2,21 +2,8 @@ import AppKit
 import SwiftUI
 
 /// The brief's window: one at a time, brought forward if already open, its frame kept
-/// between launches. ⌘W closes it even though the app has no menu bar of its own.
-private final class BriefWindow: NSWindow {
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags == .command, event.charactersIgnoringModifiers == "w" {
-            performClose(nil)
-            return true
-        }
-        if flags == .command, event.charactersIgnoringModifiers == "m" {
-            performMiniaturize(nil)
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-
+/// between launches.
+private final class BriefWindow: PageWindow {
     /// While the page moves (a card opening, a scroll), the window's regions are worked out once
     /// it has stopped, not on every frame. SwiftUI marks them stale each frame a hover area or
     /// tooltip moves, and AppKit then measured the title bar's drag margins over the whole page

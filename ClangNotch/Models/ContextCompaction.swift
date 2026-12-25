@@ -27,3 +27,32 @@ enum ContextCompaction {
         return L("컨텍스트 \(p)% · 곧 압축될 수 있음", "Context \(p)% · may compact soon", "上下文 \(p)% · 可能很快压缩")
     }
 }
+
+/// How many tokens Claude Code lets a conversation come to before it compacts it (`autoCompactWindow`
+/// in `~/.claude/settings.json`): a model's own value, else the one for all.
+struct ClaudeCompactWindow: Equatable, Sendable {
+    private var byModel: [String: Int?] = [:]
+    private var all: Int?
+
+    init() {}
+
+    init(settings file: URL) {
+        guard let data = try? Data(contentsOf: file),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        all = json["autoCompactWindow"] as? Int
+        for case let (model, settings as [String: Any]) in json["modelSettings"] as? [String: Any] ?? [:] {
+            // "auto" goes by the model's whole window, whatever is set for all.
+            if let value = settings["autoCompactWindow"] { byModel[Self.base(model)] = .some(value as? Int) }
+        }
+    }
+
+    /// nil: none is set, and what the model's whole window is isn't said here.
+    func tokens(for model: String) -> Int? { byModel[Self.base(model)] ?? all }
+
+    /// One name for a model in all the ways it is written: "claude-opus-5-5[1m]", "claude-opus-5-5-20261001"
+    /// and "us.anthropic.claude-opus-5-5-v1:0" are the transcript's "claude-opus-5-5".
+    static func base(_ model: String) -> String {
+        let name = model.lowercased(), start = name.range(of: "claude-")?.lowerBound ?? name.startIndex
+        return String(name[start...]).replacing(#/([-@]\d{8})?(-v\d+(:\d+)?)?(\[.*\])?$/#, with: "")
+    }
+}

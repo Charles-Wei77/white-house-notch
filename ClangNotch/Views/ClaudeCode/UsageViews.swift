@@ -211,10 +211,9 @@ struct UsageBarRow: View {
 
                 Spacer()
 
-                Text(data.formattedPercentage)
+                RollingNumber(data.formattedPercentage, value: data.percentage)
                     .font(.caption.monospacedDigit())
                     .foregroundColor(colorForLevel(data.usageLevel))
-                    .contentTransition(.numericText(value: data.percentage))
                     .animation(.smooth, value: data.percentage)
 
                 if let resetsAt = data.resetsAt {
@@ -448,16 +447,19 @@ struct ClaudeUsageSettingsView: View {
 
                     // Status indicator
                     HStack(spacing: 4) {
+                        // The first look takes a moment.
+                        let looking = !usageManager.isConfigured && usageManager.isLoading
                         Circle()
-                            .fill(usageManager.isConfigured ? Color.green : Color.orange)
+                            .fill(usageManager.isConfigured ? Color.green : looking ? .secondary : .orange)
                             .frame(width: 8, height: 8)
-                        Text(usageManager.isConfigured ? L("감지됨", "Detected", "已检测到") : L("감지 안 됨", "Not detected", "未检测到"))
+                        Text(usageManager.isConfigured ? L("감지됨", "Detected", "已检测到")
+                             : looking ? L("확인 중…", "Checking…", "检查中…") : L("감지 안 됨", "Not detected", "未检测到"))
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
                 }
 
-                Text(L("Claude Code가 이 Mac에 저장한 토큰 사용 · 따로 로그인이나 API 키 필요 없음 · 감지 안 되면 Claude Code에서 로그인", "Uses the token Claude Code stored on this Mac · no login or API key needed · sign in with Claude Code if not detected", "使用 Claude Code 存在这台 Mac 上的令牌 · 无需登录或 API 密钥 · 没检测到的话请先登录 Claude Code"))
+                Text(L("Claude Code가 이 Mac에 저장한 토큰 사용, 따로 로그인이나 API 키 필요 없음, 감지 안 되면 Claude Code에서 로그인", "Uses the token Claude Code stored on this Mac, no login or API key needed, sign in with Claude Code if not detected", "使用 Claude Code 存在这台 Mac 上的令牌，无需登录或 API 密钥，没检测到的话请先登录 Claude Code"))
                     .font(.caption2)
                     .foregroundColor(.secondary.opacity(0.7))
             }
@@ -501,20 +503,15 @@ struct ClaudeUsageSettingsView: View {
                 }
             }
         }
-        .onChange(of: settings.enableClaudeUsage) { _, newValue in
-            if newValue {
-                usageManager.startRefreshing()
-            } else {
-                usageManager.stopRefreshing()
-            }
-        }
+        .onChange(of: settings.claudeUsageRefreshMode) { usageManager.rescheduleRefresh() }
+        .onChange(of: settings.claudeUsageRefreshInterval) { usageManager.rescheduleRefresh() }
     }
 
     private var monitoringModeText: String {
         let minutes = Int(usageManager.currentMonitoringMode.interval / 60)
         return usageManager.currentMonitoringMode == .active
-            ? L("활성 · \(minutes)분마다", "Active · every \(minutes) min", "活跃 · 每 \(minutes) 分钟")
-            : L("대기 · \(minutes)분마다", "Idle · every \(minutes) min", "空闲 · 每 \(minutes) 分钟")
+            ? L("활성, \(minutes)분마다", "Active, every \(minutes) min", "活跃，每 \(minutes) 分钟")
+            : L("대기, \(minutes)분마다", "Idle, every \(minutes) min", "空闲，每 \(minutes) 分钟")
     }
 }
 

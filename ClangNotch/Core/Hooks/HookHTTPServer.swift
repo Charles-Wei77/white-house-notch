@@ -76,25 +76,61 @@ final class HookHTTPServer {
     var onRequest: ((Request) -> Void)?
     var onError: ((String) -> Void)?
 
+    /// These two on `queue` only.
     private var listener: NWListener?
+    private var stopped = true
     private let queue = DispatchQueue(label: "com.charles.whitehousenotch.hook.server", qos: .userInitiated)
     private var activeHandlers: [ObjectIdentifier: HTTPConnectionHandler] = [:]
 
-    func start(port: UInt16) throws {
-        let params = NWParameters.tcp
-        guard let endpointPort = NWEndpoint.Port(rawValue: port) else { return }
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: endpointPort)
-        let listener = try NWListener(using: params)
-        listener.newConnectionHandler = { [weak self] connection in
-            self?.handleConnection(connection)
+    /// `untilFree`: a port another copy still has is asked for again until that one is gone. Taken,
+    /// nothing throws, the listener only says so later: started while a copy under test had it, the app
+    /// never listened, and no permission or question came until its next start (found 2026-12-24).
+    func start(port: UInt16, untilFree: Bool) {
+        guard let port = NWEndpoint.Port(rawValue: port) else { return }
+        queue.async {
+            self.stopped = false
+            self.listen(on: port, untilFree: untilFree)
         }
-        listener.start(queue: queue)
-        self.listener = listener
     }
 
     func stop() {
-        listener?.cancel()
-        listener = nil
+        queue.sync {
+            stopped = true
+            listener?.cancel()
+            listener = nil
+        }
+    }
+
+    private func listen(on port: NWEndpoint.Port, untilFree: Bool) {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: port)
+        let listener: NWListener
+        do {
+            listener = try NWListener(using: params)
+        } catch {
+            onError?("could not listen on \(port): \(error)")
+            return
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.handleConnection(connection)
+        }
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            guard let self, let listener, self.listener === listener else { return }
+            switch state {
+            case .waiting(let error), .failed(let error):
+                self.onError?("could not listen on \(port): \(error)")
+                listener.cancel()
+                self.listener = nil
+                guard untilFree else { return }
+                self.queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    guard let self, self.listener == nil, !self.stopped else { return }
+                    self.listen(on: port, untilFree: true)
+                }
+            default: break
+            }
+        }
+        self.listener = listener
+        listener.start(queue: queue)
     }
 
     private func handleConnection(_ connection: NWConnection) {

@@ -1,5 +1,5 @@
+import AppKit
 import Combine
-import Foundation
 
 /// Antigravity app and CLI (`agy`) conversations (`GeminiHost`), shown as "Antigravity":
 /// turns from their hooks (`GeminiHooks`, read by `GeminiTurns`), the running tool, model,
@@ -11,6 +11,7 @@ import Foundation
 /// one long model call or command, so a running turn is checked while it runs: each second whether
 /// the process holding its presence lock (found once) is still there, every few seconds the logs
 /// for a cancel; a turn whose process wasn't found, after a minute without a word, by the lock.
+/// How such a turn ended is then read from the app's own record of it (`settleEnds`).
 @MainActor
 final class GeminiManager: ObservableObject {
     static let shared = GeminiManager()
@@ -31,6 +32,7 @@ final class GeminiManager: ObservableObject {
     /// Where each CLI conversation's `agy` runs, or the Antigravity app.
     private(set) var terminals: [String: TerminalLocation] = [:]
     private var terminalLooked: Set<String> = []
+    private let launchedAt = Date()
     /// Quiet this long, a running turn whose process isn't known yet is looked for again.
     private let quietBeforeProcessCheck: TimeInterval = 60
     private var processCheckedAt: [String: Date] = [:]
@@ -72,6 +74,9 @@ final class GeminiManager: ObservableObject {
     var sessionsWaitingOnYou: [GeminiSession] {
         availableSessions.filter { sessionStates[$0.id]?.standing.waitsOnYou == true }
     }
+
+    /// As `ClaudeCodeManager.setPutAway`.
+    func setPutAway(_ conversation: String, at: Date?) { turns.update(conversation) { $0.putAwayAt = at } }
 
     /// The working session with a plan, for the Current Tasks 카드; the latest one.
     var planSession: (name: String, steps: [ClaudeTodoItem])? {
@@ -128,6 +133,12 @@ final class GeminiManager: ObservableObject {
             return
         }
         if let cwd = json["cwd"] as? String, !cwd.isEmpty { cwds[id] = cwd }
+        // The process known is gone, and a hook comes from one that runs: another went on with the
+        // conversation. Taken for the old one's, its turn read as over a second after it began.
+        if let pid = pids[id], kill(pid, 0) != 0, errno == ESRCH {
+            pids[id] = nil
+            terminalLooked.remove(id)
+        }
         ensureSession(id: id, host: host, transcript: transcript, at: now)
         if turns.states[id]?.isTurnInProgress == true {
             refreshTranscript(id, force: true)
@@ -146,8 +157,9 @@ final class GeminiManager: ObservableObject {
             guard finish.elapsed != nil else { continue }
             lastActivityTime = Date()
             scheduleGraceRedraw()
-            lastCompletedTurn = CompletedTurn(sessionId: finish.id, answer: turns.states[finish.id]?.lastAnswer ?? "",
-                                              elapsed: finish.elapsed)
+            let state = turns.states[finish.id]
+            lastCompletedTurn = CompletedTurn(sessionId: finish.id, answer: state?.lastAnswer ?? "",
+                                              elapsed: finish.elapsed, inChat: state?.isChat == true)
         }
         updatePolling()
     }
@@ -211,6 +223,8 @@ final class GeminiManager: ObservableObject {
             Task { _ = await findTerminal(id, host: host) }
         }
         refreshSummaries()
+        let isProgram = summary(of: id, host: host)?.isProgram == true
+        turns.update(id) { $0.isProgram = isProgram }
         let session = makeSession(id: id, host: host, transcript: transcript, at: date)
         if let index = availableSessions.firstIndex(where: { $0.id == id }) {
             if availableSessions[index] != session { availableSessions[index] = session }
@@ -288,7 +302,7 @@ final class GeminiManager: ObservableObject {
             // ESRCH: gone.
             if let pid = pids[id], kill(pid, 0) != 0, errno == ESRCH {
                 pids[id] = nil
-                turns.endTurn(id)
+                turns.endTurn(id, at: now)
                 updateTasks(id)
                 continue
             }
@@ -296,7 +310,7 @@ final class GeminiManager: ObservableObject {
             updateTasks(id)
             guard state.isTurnInProgress else { continue }
             if cancelled.contains(id) {
-                turns.endTurn(id)
+                turns.endTurn(id, at: now)
                 continue
             }
             guard pids[id] == nil else { continue }
@@ -308,7 +322,7 @@ final class GeminiManager: ObservableObject {
                     let pid = await Task.detached(priority: .utility) {
                         SessionAppResolver.geminiProcess(conversationId: id, host: lockHost)
                     }.value
-                    if let pid { pids[id] = pid } else { turns.endTurn(id); updatePolling() }
+                    if let pid { pids[id] = pid } else { turns.endTurn(id, at: now); updatePolling() }
                 }
             }
         }
@@ -320,9 +334,11 @@ final class GeminiManager: ObservableObject {
               let modified = Self.modified(session.transcript) else { return }
         let changed = modified != transcriptDates[id]
         guard changed || force else { return }
-        transcriptDates[id] = modified
-        let summary = GeminiTranscript.read(session.transcript)
-        if let summary { transcripts[id] = summary }
+        if changed || transcripts[id] == nil, let read = GeminiTranscript.read(session.transcript) {
+            transcripts[id] = read
+            transcriptDates[id] = modified
+        }
+        let summary = transcripts[id]
         turns.update(id) { state in
             Self.apply(summary, to: &state, refreshTool: state.isTurnInProgress)
             if changed { state.lastUpdateTime = max(state.lastUpdateTime ?? modified, modified) }
@@ -336,6 +352,7 @@ final class GeminiManager: ObservableObject {
         state.outputTokens = summary.outputTokens ?? state.outputTokens
         state.cacheReadTokens = summary.cacheReadTokens ?? state.cacheReadTokens
         if let prompt = summary.lastUserPrompt, !prompt.isEmpty { state.lastUserPrompt = prompt }
+        state.isChat = summary.isChat
         state.lastAnswer = summary.lastAnswer
         if refreshTool { state.activeTool = summary.runningTool }
         if state.recentTools.isEmpty { state.recentTools = summary.finishedTools }
@@ -384,7 +401,8 @@ final class GeminiManager: ObservableObject {
         guard AppSettings.shared.showSourceGemini, !DemoMode.isActive, !scanning else { return }
         refreshSummaries()
         let listedAfter = SessionRetention.listedAfter()
-        let kept = SessionRetention.pinned.union(SessionRetention.unseen)
+        let automatedAfter = SessionRetention.listedAfter(automated: true)
+        let kept = SessionRetention.kept()
         let closed = SessionRetention.closed
         let seen = Set(availableSessions.map(\.id))
         var candidates: [Candidate] = []
@@ -395,16 +413,28 @@ final class GeminiManager: ObservableObject {
                 guard let modified = Self.modified(transcript) else { continue }
                 let working = turns.states[id]?.isTurnInProgress == true
                 guard working || kept.contains(id) || modified > listedAfter else { continue }
-                // Closed by hand: off the list until it is written to again.
+                // Closed by hand: off the list until it is written to again. So is one archived in the
+                // app while it asks something: there is nothing left to open.
                 if !working, let shut = closed[id], modified <= shut { continue }
+                if turns.states[id]?.standing == .asked, GeminiAnnotation.read(id)?.archived == true {
+                    SessionRetention.close([id])
+                    continue
+                }
+                // One a program started (`agy -p`) goes half an hour after it finished, as Claude's and
+                // Codex's do (28 in four days, 16 listed at once).
+                if !working, !kept.contains(id), modified <= automatedAfter,
+                   summary(of: id, host: host)?.isProgram == true { continue }
                 candidates.append(Candidate(id: id, host: host, transcript: transcript, modified: modified))
             }
         }
         // One not listed yet is looked for among the running processes first: tasks left running
-        // from before a relaunch go on under theirs (`updateTasks`).
+        // from before a relaunch go on under theirs (`updateTasks`). So is one whose `agy` may
+        // have been killed (`settleEnds`).
         func known(_ candidate: Candidate) -> Bool {
-            seen.contains(candidate.id) || kept.contains(candidate.id)
-                || turns.states[candidate.id]?.isTurnInProgress == true
+            let id = candidate.id, state = turns.states[id]
+            if candidate.host == .cli, pids[id] == nil, state?.unsettled != nil,
+               summary(of: id, host: .cli)?.run == .going { return false }
+            return seen.contains(id) || state?.isTurnInProgress == true
         }
         let hosts = Set(candidates.filter { !known($0) }.map(\.host))
         guard !hosts.isEmpty else {
@@ -440,7 +470,10 @@ final class GeminiManager: ObservableObject {
                 if let summary { transcripts[id] = summary }
                 Self.apply(summary, to: &state, refreshTool: false)
                 state.ended = summary?.endedAt.map { TurnEnd(at: $0) }
+                if state.ended == nil { state.unsettled = summary?.lastStepAt.map { .brokenOff(at: $0) } }
+                state.isProgram = self.summary(of: id, host: candidate.host)?.isProgram == true
                 state.lastUpdateTime = candidate.modified
+                state.putAwayAt = BillWithdrawals.shared.putAwayAt("gemini:\(id)")
                 turns.add(id, state)
                 added.append(id)
             }
@@ -459,6 +492,45 @@ final class GeminiManager: ObservableObject {
         // Tasks left running from before a relaunch, under a process still there.
         for id in added { updateTasks(id) }
         if !added.isEmpty { updatePolling() }
+        settleEnds()
+    }
+
+    /// How a turn ended that no answer ended, once Antigravity's own record of the run tells: given
+    /// up on an error, or broken off and not taken up again. One stopped by the user stays unsaid.
+    private func settleEnds() {
+        let now = Date()
+        for session in availableSessions {
+            guard let end = turns.states[session.id]?.unsettled,
+                  let run = summary(of: session.id, host: session.host)?.run else { continue }
+            if run == .cut || run == .going {
+                guard now.timeIntervalSince(max(end.knownFrom, launchedAt)) > TurnEnd.takenUpWithin,
+                      run == .cut || !isHeld(session, since: end.at) else { continue }
+            }
+            refreshTranscript(session.id, force: true)
+            let steps = transcripts[session.id]
+            let last = steps?.lastStepAt ?? end.at
+            let settled: TurnEnd? = switch run {
+            // Its `Stop` was missed when there is an answer.
+            case .over: steps?.endedAt.map { TurnEnd(at: $0) }
+            // The steps say when each began: tried again for minutes, it was at work until then.
+            case .failed: TurnEnd(at: max(last, end.knownFrom), failed: true)
+            case .cut, .going: .brokenOff(at: last, by: max(end.knownFrom, SessionAppResolver.macStarted ?? .distantPast))
+            }
+            turns.update(session.id) {
+                $0.unsettled = nil
+                $0.ended = settled
+            }
+        }
+    }
+
+    /// Whether what ran the conversation at `date` is still there: its `agy`, or the app, whose lock
+    /// is only on the conversation open in it.
+    private func isHeld(_ session: GeminiSession, since date: Date) -> Bool {
+        switch session.host {
+        case .cli: pids[session.id].map { kill($0, 0) == 0 || errno != ESRCH } == true
+        case .app: NSRunningApplication.runningApplications(withBundleIdentifier: GeminiHost.appBundleIdentifier)
+            .contains { $0.launchDate.map { $0 < date } != false }
+        }
     }
 
     // MARK: - Demo

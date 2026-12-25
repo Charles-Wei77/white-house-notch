@@ -47,6 +47,8 @@ final class BatteryManager: ObservableObject {
     @Published private(set) var macEnergyCapabilities: MacEnergyMode.Capabilities?
     @Published private(set) var macPower: MacPower?
     @Published private(set) var macEnergyChanging: MacEnergyMode?
+    /// The last change didn't take: the helper refused it, or pmset failed.
+    @Published private(set) var macEnergyRefused = false
     @Published private(set) var energyHelper: EnergyHelper.State = .notInstalled
     private var powerInTimer: Timer?
     private var smc: SMCReader?
@@ -64,7 +66,16 @@ final class BatteryManager: ObservableObject {
     /// 재장전을 21%처럼 임계값 바로 위로 잡으면 20↔21을 오가며 알림이 폭주한다.
     private let alertThreshold = 20
     private let rearmThreshold = 30
-    private var armed: [String: Bool] = [:]
+    /// 재시작해도 남긴다(`lowCardStage`처럼): 앱이 켜질 때마다 같은 알림을 또 보냈다(2026-12-24, 한 번에 17번).
+    private var armed: [String: Bool] = UserDefaults.standard.dictionary(forKey: BatteryManager.armedKey)
+        as? [String: Bool] ?? [:] {
+        didSet {
+            // A test copy has the installed app's settings: a low battery it saw would be told already.
+            guard armed != oldValue, HookInstall.allowed else { return }
+            UserDefaults.standard.set(armed, forKey: Self.armedKey)
+        }
+    }
+    private static let armedKey = "lowBatteryAlertArmed"
 
     /// 알림을 받으려면 탭을 안 보고 있어도 계속 돌아야 한다. 대신 평소엔 성기게.
     private let idleInterval: TimeInterval = 300
@@ -99,7 +110,7 @@ final class BatteryManager: ObservableObject {
         if devices.isEmpty, !lastSeen.isEmpty { merge([]) }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
             Task { @MainActor in
-                self.log("notif auth granted=\(granted) error=\(error?.localizedDescription ?? "none")")
+                debugLog("[Battery] notif auth granted=\(granted) error=\(error?.localizedDescription ?? "none")")
             }
         }
         setPolling(idleInterval)
@@ -214,7 +225,10 @@ final class BatteryManager: ObservableObject {
             let mode = MacEnergyMode.read()
             let watts = (IOPSCopyExternalPowerAdapterDetails()?.takeRetainedValue() as? [String: Any])?[kIOPSPowerAdapterWattsKey] as? Int
             await MainActor.run {
-                if self.macEnergyMode != mode { self.macEnergyMode = mode }
+                if self.macEnergyMode != mode {
+                    self.macEnergyMode = mode
+                    self.macEnergyRefused = false
+                }
                 if self.macAdapterWatts != watts { self.macAdapterWatts = watts }
             }
         }
@@ -229,6 +243,7 @@ final class BatteryManager: ObservableObject {
         powerInTimer?.invalidate()
         powerInTimer = nil
         smc = nil
+        if !on { macEnergyRefused = false }
         guard on, !DemoMode.isActive, let smc = SMCReader() else { macPower = nil; return }
         self.smc = smc
         energyHelper = EnergyHelper.state
@@ -269,11 +284,13 @@ final class BatteryManager: ObservableObject {
         guard energyHelper == .installed, macEnergyChanging == nil, mode != macEnergyMode,
               let capabilities = macEnergyCapabilities else { return }
         macEnergyChanging = mode
+        macEnergyRefused = false
         Task.detached(priority: .userInitiated) {
-            _ = EnergyHelper.set(mode, capabilities)
+            let set = EnergyHelper.set(mode, capabilities)
             let now = MacEnergyMode.read()
             await MainActor.run {
                 self.macEnergyChanging = nil
+                self.macEnergyRefused = !set
                 if self.macEnergyMode != now { self.macEnergyMode = now }
             }
         }
@@ -356,7 +373,6 @@ final class BatteryManager: ObservableObject {
         devices = Self.ordered(result)
 
         saveCache()
-        trace(fresh: freshIDs)
         checkAlerts()
         rearmLowBatteryBadge()
         // 기동 직후 캐시를 깔 때(아직 감시 전)는 타이머를 만들지 않는다.
@@ -535,10 +551,11 @@ final class BatteryManager: ObservableObject {
                   armed[device.id] ?? true else { continue }
 
             armed[device.id] = false
-            // 에어팟·헤드셋은 설정에 따라 드롭다운만 띄우고 시스템 알림은 건너뛴다.
+            // 에어팟·헤드셋은 설정에 따라 드롭다운만 띄우고 시스템 알림은 건너뛴다. 알림 스위치는
+            // 드롭다운 스위치 아래에만 보이므로, 드롭다운을 끄면 알림도 끈 것이다.
             let settings = AppSettings.shared
-            if device.isHeadphones, settings.airPodsLowBatteryDropdown,
-               !settings.airPodsLowBatteryNotification { continue }
+            if device.isHeadphones,
+               !(settings.airPodsLowBatteryDropdown && settings.airPodsLowBatteryNotification) { continue }
             notify(device)
         }
     }
@@ -586,13 +603,15 @@ final class BatteryManager: ObservableObject {
     private var lowCardStage: [String: Int] = UserDefaults.standard.dictionary(forKey: BatteryManager.lowCardStageKey)
         as? [String: Int] ?? [:] {
         didSet {
-            guard lowCardStage != oldValue else { return }
+            guard lowCardStage != oldValue, HookInstall.allowed else { return }
             UserDefaults.standard.set(lowCardStage, forKey: Self.lowCardStageKey)
         }
     }
     private static let lowCardStageKey = "lowBatteryCardStage"
 
     private func notify(_ device: BatteryDevice) {
+        // A copy under test leaves it to the installed app.
+        guard HookInstall.allowed else { return }
         let content = UNMutableNotificationContent()
         content.title = L("\(device.name) 배터리 부족", "\(device.name) battery low", "\(device.name) 电量低")
         content.body = L("\(device.displayLevel)% 남았습니다.", "\(device.displayLevel)% left.", "剩余 \(device.displayLevel)%。")
@@ -600,38 +619,7 @@ final class BatteryManager: ObservableObject {
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: "battery-\(device.id)", content: content, trigger: nil)
         )
-        log("alert \(device.name) \(device.displayLevel)%")
-    }
-
-    // MARK: - 진단
-
-    /// 아이폰이 목록에서 사라진다는 제보를 추적하기 위한 임시 기록.
-    /// 회차마다 어떤 기기가 실시간이고 어떤 게 캐시인지 남긴다.
-    private func trace(fresh: Set<String>) {
-        #if DEBUG
-        let line = devices.map { d in
-            "\(d.name)=\(d.percent)\(fresh.contains(d.id) ? "" : "?")"
-        }.joined(separator: " ")
-        log("[\(devices.count)] \(line)")
-        #endif
-    }
-
-    /// 개발용 빌드에서만 남긴다: 배포본이 개발 맥의 경로에 쓰려고 할 이유가 없다.
-    private func log(_ message: String) {
-        #if DEBUG
-        let path = NSHomeDirectory() + "/04.SideProjects/battery-hub/notch.log"
-        let entry = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
-        // 계속 도는 폴링이라 두면 무한히 자란다. 커지면 새로 시작.
-        let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int ?? 0
-        if size > 512 * 1024 { try? FileManager.default.removeItem(atPath: path) }
-        if let handle = FileHandle(forWritingAtPath: path) {
-            handle.seekToEndOfFile()
-            handle.write(Data(entry.utf8))
-            try? handle.close()
-        } else {
-            try? entry.write(toFile: path, atomically: true, encoding: .utf8)
-        }
-        #endif
+        debugLog("[Battery] alert \(device.name) \(device.displayLevel)%")
     }
 }
 

@@ -35,8 +35,6 @@ final class SystemControlOSD: ObservableObject {
     /// Bumped when a key is pressed again at an end of the range, to bounce that icon.
     @Published private(set) var minBounce = 0
     @Published private(set) var maxBounce = 0
-    /// Digits roll down while the value drops and up while it rises.
-    @Published private(set) var countsDown = false
 
     /// The window is the visible pill plus room for its shadow, as in BetterDisplay.
     static let pillSize = CGSize(width: 292, height: 64)
@@ -197,7 +195,6 @@ final class SystemControlOSD: ObservableObject {
         if shown, let previous = self.reading, previous.kind == reading.kind {
             if reading.fraction <= 0, previous.fraction <= 0 { minBounce += 1 }
             if reading.fraction >= 1, previous.fraction >= 1 { maxBounce += 1 }
-            if reading.fraction != previous.fraction { countsDown = reading.fraction < previous.fraction }
         }
         showGeneration += 1
 
@@ -251,7 +248,6 @@ final class SystemControlOSD: ObservableObject {
         }
         guard let new = showsBrightness ? Self.currentBrightnessReading() : Self.currentVolumeReading(),
               new != reading else { return }
-        if new.fraction != reading.fraction { countsDown = new.fraction < reading.fraction }
         withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) { self.reading = new }
         scheduleHide()
     }
@@ -359,8 +355,8 @@ final class SystemControlOSD: ObservableObject {
 
     /// Only the built-in display's brightness is read.
     private static func brightnessReading(fraction: Double) -> SystemControlReading {
-        let percent = fraction * 100
-        let badge = "\(Int(percent.rounded()))% • \(formatNits(builtInNits(percent: percent))) " + L("니트", "nits", "尼特")
+        let nits = builtInNits(at: fraction).map { " • \(formatNits($0)) " + L("니트", "nits", "尼特") }
+        let badge = "\(Int((fraction * 100).rounded()))%" + (nits ?? "")
         return SystemControlReading(kind: .brightness, title: L("내장 디스플레이", "Built-in Display", "内建显示器"), fraction: fraction, badge: badge)
     }
 
@@ -391,22 +387,24 @@ final class SystemControlOSD: ObservableObject {
         return unsafeBitCast(symbol, to: (@convention(c) (CGDirectDisplayID, Float) -> Int32).self)
     }()
 
-    /// Built-in panel nits at BetterDisplay's brightness percent, read off its OSD at all 17
-    /// key steps on this MacBook (2026-10-14). Below 25% BetterDisplay dims in software.
-    private static let builtInNitsTable: [(percent: Double, nits: Double)] = [
-        (0, 0), (6.25, 0.20), (12.5, 0.91), (18.75, 2.3), (25, 4.5), (31.25, 9.3), (37.5, 19),
-        (43.75, 36), (50, 60), (56.25, 92), (62.5, 134), (68.75, 185), (75, 246),
-        (81.25, 317), (87.5, 400), (93.75, 494), (100, 600),
-    ]
-
-    private static func builtInNits(percent: Double) -> Double {
-        let p = min(max(percent, 0), 100)
-        guard let upper = builtInNitsTable.firstIndex(where: { $0.percent >= p }), upper > 0 else {
-            return builtInNitsTable[0].nits
+    /// The built-in panel's nits at each of the brightness keys' steps, as the panel itself has them
+    /// (16.16 fixed point); every model has its own. Nil on a Mac that doesn't say.
+    private static let builtInNits: [Double]? = {
+        let backlight = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("backlight"))
+        guard backlight != 0 else { return nil }
+        defer { IOObjectRelease(backlight) }
+        let table = IORegistryEntryCreateCFProperty(backlight, "backlight-marketing-table" as CFString, kCFAllocatorDefault, 0)
+        guard let bytes = table?.takeRetainedValue() as? Data, bytes.count == 17 * MemoryLayout<UInt32>.size else { return nil }
+        return bytes.withUnsafeBytes { steps in
+            (0..<17).map { Double(UInt32(littleEndian: steps.loadUnaligned(fromByteOffset: $0 * 4, as: UInt32.self))) / 65536 }
         }
-        let (p0, n0) = builtInNitsTable[upper - 1]
-        let (p1, n1) = builtInNitsTable[upper]
-        let t = (p - p0) / (p1 - p0)
+    }()
+
+    private static func builtInNits(at fraction: Double) -> Double? {
+        guard let steps = builtInNits else { return nil }
+        let place = min(max(fraction, 0), 1) * Double(steps.count - 1)
+        let below = min(Int(place), steps.count - 2)
+        let (n0, n1, t) = (steps[below], steps[below + 1], place - Double(below))
         // The curve is close to exponential, so step geometrically between points (linearly next to 0).
         return n0 > 0 ? n0 * pow(n1 / n0, t) : n0 + (n1 - n0) * t
     }

@@ -18,9 +18,11 @@ extension ClangNotchContentView {
     /// 2026-11-12). The hook stays held while the notch is open.
     func claudeQuestionAnswer(for request: ClaudeInputRequest) -> (([String: Any]) -> Void)? {
         // A next-step box's buttons send a message in the app; the notch can't press them.
-        guard !request.isWrapUp, let sessionId = claudeSessionId(asking: request),
-              permissionCenter.answerableQuestionSessions.contains(sessionId) else { return nil }
+        guard !request.isWrapUp else { return nil }
         let center = permissionCenter
+        if center.answeredQuestions.contains(request.id) { return { _ in } }
+        guard let sessionId = claudeSessionId(asking: request),
+              center.answerableQuestionSessions.contains(sessionId) else { return nil }
         return { answers in center.answerQuestion(sessionId: sessionId, request: request, answers: answers) }
     }
 
@@ -48,6 +50,16 @@ extension ClangNotchContentView {
 
     /// Type size in the 질문 드롭다운: larger once it is enlarged, so the extra room reads.
     private var questionScale: CGFloat { questionExpanded ? 1.4 : 1 }
+
+    /// The question the dropdown is about.
+    var questionDown: String? { claudeInputRequest?.id ?? codexInputRequest?.id }
+
+    /// For a button of its card. The second of a double click can still reach a card on its way out,
+    /// and would put away or open the next question unread.
+    private func forThisQuestion(_ act: @escaping () -> Void) -> () -> Void {
+        let shown = questionDown
+        return { if shown == questionDown { act() } }
+    }
 
     private var questionHeader: some View {
         HStack(spacing: 10) {
@@ -89,7 +101,7 @@ extension ClangNotchContentView {
 
             // The go button sits at the bottom, as in the 완료 드롭다운 (`QuestionOptionsView`).
             DismissPill(expanded: $questionDismissOpen, scale: questionScale,
-                        onCollapse: { dismissQuestionNotice() }, onClear: { clearQuestionNotice() })
+                        onCollapse: forThisQuestion { putAwayQuestion() }, onClear: forThisQuestion { clearQuestionNotice() })
         }
     }
 
@@ -116,22 +128,20 @@ extension ClangNotchContentView {
 
     /// Set while the session's next-step hook waits on the notch (설정 › 실험 기능), so a
     /// button in the 다음 단계 드롭다운 answers the box from here.
-    private func nextStepAnswer(for request: ClaudeInputRequest, sessionId: String?) -> ((AgentInputOption) -> Void)? {
-        guard let sessionId, permissionCenter.answerableNextStepSessions.contains(sessionId) else { return nil }
+    func nextStepAnswer(for request: ClaudeInputRequest, sessionId: String?) -> ((AgentInputOption) -> Void)? {
+        guard let sessionId, permissionCenter.openNextSteps.contains(sessionId) else { return nil }
         let center = permissionCenter
-        return { option in
-            center.answerNextStep(sessionId: sessionId, requestId: request.id,
-                                  label: option.label, message: option.description)
-        }
+        return { center.answerNextStep(sessionId: sessionId, requestId: request.id, option: $0) }
     }
 
-    /// The 回复… field under those buttons: the user's own line, answered the same way.
+    /// The 回复… field under those buttons: the user's own line, answered the same way. With a line
+    /// begun in it the field outlasts the hook: sending that line copies it for Claude.
     func nextStepReply(for request: ClaudeInputRequest, sessionId: String?) -> ((String) -> Void)? {
-        guard let sessionId, permissionCenter.answerableNextStepSessions.contains(sessionId) else { return nil }
+        guard let sessionId, permissionCenter.openNextSteps.contains(sessionId) || Unsent.lines[request.id] != nil else { return nil }
         let center = permissionCenter
         return { text in
             center.replyNextStep(sessionId: sessionId, requestId: request.id, text: text)
-            NotchPanel.giveKeyboardBack()
+            typedLineSent()
         }
     }
 
@@ -153,16 +163,18 @@ extension ClangNotchContentView {
             projectName: sessionId.map { sessionLabel(.claude, $0) } ?? "",
             accent: agentAccent(.claude),
             openTitle: askingSessionOpenTitle,
-            onOpen: { goToAskingSession() },
+            onOpen: forThisQuestion { goToAskingSession() },
             dismissOpen: $questionDismissOpen,
             // Collapses only, like the 질문 드롭다운; Answer and the NEEDS YOU 카드 stay.
-            onDismiss: { dismissQuestionNotice() },
-            onClear: { clearQuestionNotice() },
+            onDismiss: forThisQuestion { putAwayQuestion() },
+            onClear: forThisQuestion { clearQuestionNotice() },
             withdrawn: withdrawals.undoable[request.id] != nil,
             onWithdraw: { claudeCodeManager.withdrawInputRequest(id: request.id, undoable: true) },
             onUndoWithdraw: { withdrawals.undoRequest(request.id) },
             onPick: nextStepAnswer(for: request, sessionId: sessionId),
-            onReply: nextStepReply(for: request, sessionId: sessionId)
+            onReply: nextStepReply(for: request, sessionId: sessionId),
+            sending: sessionId.flatMap { permissionCenter.nextStepsOnTheWay[$0] },
+            note: permissionCenter.noteBox == request.id ? permissionCenter.deliveryNote : nil
         )
     }
 
@@ -174,7 +186,13 @@ extension ClangNotchContentView {
                 plainQuestionContent
             }
         }
+        // A card of its own for each: a double click on an answer answered the next question too.
+        .id(questionDown)
     }
+
+    /// Its answer has gone out and isn't in the conversation yet.
+    func isAnswered(_ request: ClaudeInputRequest) -> Bool { permissionCenter.answeredQuestions.contains(request.id) }
+    func isAnswered(_ request: CodexInputRequest) -> Bool { codexManager.answeringInputRequestIDs.contains(request.id) }
 
     private var plainQuestionContent: some View {
         VStack(spacing: 8) {
@@ -182,18 +200,16 @@ extension ClangNotchContentView {
 
             if let request = codexInputRequest {
                 ScrollView(.vertical) {
-                    QuestionOptionsView(questions: request.questions, sourceName: "Codex", accentColor: .blue,
-                                        onSubmit: codexQuestionAnswer, goTitle: askingSessionOpenTitle,
-                                        onGo: { goToAskingSession() }, scale: questionScale)
-                        .id(request.id)
+                    QuestionOptionsView(requestId: request.id, questions: request.questions, sourceName: "Codex", accentColor: .blue,
+                                        onSubmit: codexQuestionAnswer, isAnswered: isAnswered(request), goTitle: askingSessionOpenTitle,
+                                        onGo: forThisQuestion { goToAskingSession() }, scale: questionScale)
                         .background(ThinScrollers())
                 }
             } else if let request = claudeInputRequest {
                 ScrollView(.vertical) {
-                    QuestionOptionsView(questions: request.questions, sourceName: "Claude", accentColor: .orange,
-                                        onSubmit: claudeQuestionAnswer, goTitle: askingSessionOpenTitle,
-                                        onGo: { goToAskingSession() }, scale: questionScale)
-                        .id(request.id)
+                    QuestionOptionsView(requestId: request.id, questions: request.questions, sourceName: "Claude", accentColor: .orange,
+                                        onSubmit: claudeQuestionAnswer, isAnswered: isAnswered(request), goTitle: askingSessionOpenTitle,
+                                        onGo: forThisQuestion { goToAskingSession() }, scale: questionScale)
                         .background(ThinScrollers())
                 }
             }
@@ -220,12 +236,15 @@ extension ClangNotchContentView {
     }
 
     struct QuestionOptionsView: View {
+        let requestId: String
         let questions: [AgentInputQuestion]
         let sourceName: String
         let accentColor: Color
         /// Set while the agent's hook waits on the notch: options become buttons and the
         /// picks go back as `[question: label]` (a label list for multi-select).
         var onSubmit: (([String: Any]) -> Void)? = nil
+        /// They have gone back: what was picked stays as it is.
+        var isAnswered = false
         /// NEEDS YOU 카드: the footer becomes a button that goes to the session's GUI or
         /// terminal (it looked like one before and did nothing). `openTitle` names where.
         var openTitle: String? = nil
@@ -333,6 +352,8 @@ extension ClangNotchContentView {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .onAppear { picks = Unsent.picks[requestId] ?? [:] }
+            .onChange(of: picks) { Unsent.picks[requestId] = picks }
         }
 
         private func optionText(_ option: AgentInputOption) -> some View {
@@ -370,6 +391,7 @@ extension ClangNotchContentView {
         }
 
         private func pick(_ option: Int, in question: Int, multiSelect: Bool) {
+            guard !isAnswered else { return }
             if multiSelect {
                 picks[question, default: []].formSymmetricDifference([option])
             } else {
@@ -392,6 +414,7 @@ extension ClangNotchContentView {
     /// The waiting questions whose dropdown may show: not the ones whose conversation was on
     /// screen when they came (`AttentionGate`). The open panel's NEEDS YOU cards list them all.
     var noticeClaudeRequests: [ClaudeInputRequest] {
+        guard settings.showSourceClaudeCode else { return [] }
         let released = claudeCodeManager.pendingInputRequests.filter { attention.isReleased($0.id) }
         // A question holds its agent mid-turn; a next-step box's turn is over.
         return released.filter { !$0.isWrapUp } + released.filter(\.isWrapUp)
@@ -414,7 +437,7 @@ extension ClangNotchContentView {
     /// Everything of a conversation's that is down or waits to come down goes past the gate.
     func observeWaiting() {
         var pending: [AttentionGate.Pending] = []
-        for (sessionId, state) in claudeCodeManager.sessionStates {
+        for (sessionId, state) in claudeCodeManager.sessionStates where settings.showSourceClaudeCode {
             for request in state.pendingInputRequests {
                 // A next-step box's turn has rung its own end (`handleClaudeQuestions`).
                 pending.append(.init(id: request.id, what: request.isWrapUp ? "next step" : "question",
@@ -437,25 +460,50 @@ extension ClangNotchContentView {
     }
 
     /// The user opened a conversation: its dropdown goes, as with 只关闭, and its finish gives up
-    /// its turn. What waits behind the dropdown comes down as it did before, not because of this.
+    /// its turn.
     func handleOpenedConversation(_ seen: Set<String>) {
         pendingDoneNotices.removeAll { seen.contains($0.id) }
         // A card already folding away keeps what it shows until it is tucked in.
         if let doneNotice, seen.contains(doneNotice.id), !foldingPeek { dismissDoneNotice() }
-        if showQuestionNotice, let shown = claudeInputRequest?.id ?? codexInputRequest?.id, seen.contains(shown) {
-            dismissQuestionNotice()
+        if showQuestionNotice, let questionDown, seen.contains(questionDown) {
+            putAwayQuestion()
+        }
+    }
+
+    /// The keyboard is in the field of the box that is down, and it still waits: another question
+    /// rings and comes after it. It used to take the card away under the typing, and the keys went
+    /// nowhere. A permission has a deadline, and a bill comes first anyway: those do come over it.
+    private var cardIsTypedIn: Bool {
+        notchVM.notchState == .peeking && showQuestionNotice && !showDecisionNotice && fieldTypedIn != nil
+            && noticeClaudeRequests.contains { $0.id == questionDown }
+    }
+
+    /// The keyboard has left the notch: the question that came meanwhile has its turn. It has rung.
+    func bringDownWhatWaited() {
+        guard let agent = cameWhileTyping else { return }
+        cameWhileTyping = nil
+        if agent == .codex {
+            handleCodexQuestions(old: noticeCodexRequests, noticeCodexRequests)
+        } else {
+            handleClaudeQuestions(old: noticeClaudeRequests, noticeClaudeRequests)
         }
     }
 
     func handleClaudeQuestions(old: [ClaudeInputRequest], _ requests: [ClaudeInputRequest]) {
         if let request = nextClaudeRequest {
             guard request != claudeInputRequest else { return }
+            let waits = request.id != questionDown && cardIsTypedIn
             // `old == requests` is the launch pass: a question already waiting stays quiet.
-            // A next-step box comes seconds before its turn's end, which plays the
-            // done sound; chiming for the box too made every such turn ring twice.
-            if old != requests, request.id != claudeInputRequest?.id, !request.isWrapUp {
+            // A next-step box comes seconds before its turn's end, which rings;
+            // chiming for the box too made every such turn ring twice.
+            if old != requests, request.id != claudeInputRequest?.id, !request.isWrapUp,
+               !waits || !old.contains(where: { $0.id == request.id }) {
                 let sessionId = claudeCodeManager.sessionStates.first { $0.value.pendingInputRequests.contains { $0.id == request.id } }?.key
                 NotchSounds.playAttention(for: sessionId)
+            }
+            guard !waits else {
+                cameWhileTyping = .claude
+                return
             }
             triggerClaudeInputNotice(request)
         } else if claudeInputRequest != nil {
@@ -471,9 +519,14 @@ extension ClangNotchContentView {
     func handleCodexQuestions(old: [CodexInputRequest], _ requests: [CodexInputRequest]) {
         if let request = nextCodexRequest {
             guard request != codexInputRequest else { return }
-            if old != requests, request.id != codexInputRequest?.id {
+            let waits = cardIsTypedIn
+            if old != requests, request.id != codexInputRequest?.id, !waits || !old.contains(where: { $0.id == request.id }) {
                 let sessionId = codexManager.sessionStates.first { $0.value.pendingInputRequest?.id == request.id }?.key
                 NotchSounds.playAttention(for: sessionId)
+            }
+            guard !waits else {
+                cameWhileTyping = .codex
+                return
             }
             triggerCodexInputNotice(request)
         } else if codexInputRequest != nil {
@@ -494,7 +547,15 @@ extension ClangNotchContentView {
         codexInputRequest = request
         claudeInputRequest = nil
 
-        showInputNotice(questions: request.questions, sourceName: "Codex", accentColor: .blue)
+        showInputNotice(requestId: request.id, questions: request.questions, sourceName: "Codex", accentColor: .blue)
+    }
+
+    /// The next-step box on screen got taller or shorter: fit the dropdown to it again.
+    func refitNextStep() {
+        if showQuestionNotice, !showDecisionNotice, let request = claudeInputRequest, request.isWrapUp,
+           claudeCodeManager.pendingInputRequests.contains(where: { $0.id == request.id }) {
+            triggerClaudeInputNotice(request)
+        }
     }
 
     func triggerClaudeInputNotice(_ request: ClaudeInputRequest) {
@@ -507,20 +568,20 @@ extension ClangNotchContentView {
 
         if request.isWrapUp {
             showQuestionNotice = true
-            guard !showDecisionNotice else { return }
+            guard !showDecisionNotice, !decisionWaits else { return }
             resetClosedJellyReveal()
             notchVM.peek(duration: nil, additionalHeight: peekHeight(for: wrapUpDropdown(request), width: permissionNotchWidth),
-                         width: permissionNotchWidth)
+                         width: permissionNotchWidth, upTo: expandedQuestionSize().height)
             return
         }
-        showInputNotice(questions: request.questions, sourceName: "Claude", accentColor: .orange)
+        showInputNotice(requestId: request.id, questions: request.questions, sourceName: "Claude", accentColor: .orange)
     }
 
-    private func showInputNotice(questions: [AgentInputQuestion], sourceName: String, accentColor: Color) {
+    private func showInputNotice(requestId: String, questions: [AgentInputQuestion], sourceName: String, accentColor: Color) {
 
         let content = VStack(spacing: 8) {
             questionHeader
-            QuestionOptionsView(questions: questions, sourceName: sourceName, accentColor: accentColor,
+            QuestionOptionsView(requestId: requestId, questions: questions, sourceName: sourceName, accentColor: accentColor,
                                 onSubmit: sourceName == "Claude" ? claudeQuestionAnswer : codexQuestionAnswer,
                                 goTitle: askingSessionOpenTitle, onGo: {})
         }
@@ -530,7 +591,7 @@ extension ClangNotchContentView {
         let additionalHeight = ceil(NSHostingView(rootView: content).fittingSize.height) + 12
         showQuestionNotice = true
         // The 권한 드롭다운 has a deadline; the question shows once it's gone.
-        guard !showDecisionNotice else { return }
+        guard !showDecisionNotice, !decisionWaits else { return }
         resetClosedJellyReveal()
         // A re-fit (answer buttons arriving) keeps a dropdown the user made bigger.
         if questionExpanded, notchVM.notchState == .peeking {
@@ -570,7 +631,7 @@ extension ClangNotchContentView {
             } else {
                 focusSession(.codex, session.id)
             }
-            dismissQuestionNotice()
+            putAwayQuestion()
         } else if let request = claudeInputRequest,
                   let session = claudeCodeManager.sessionsAwaitingInput.first(where: {
                       claudeCodeManager.sessionStates[$0.id]?.pendingInputRequests.contains { $0.id == request.id } == true
@@ -580,11 +641,25 @@ extension ClangNotchContentView {
             } else {
                 focusSession(.claude, session.id)
             }
-            dismissQuestionNotice()
+            putAwayQuestion()
         } else {
             expandedMode = .ai
             resetClosedJellyReveal()
             notchVM.open(size: openPanelSize(for: .ai))
+        }
+    }
+
+    /// ×, Esc, its conversation opened, or seen in the open panel: the question goes for good, though
+    /// it stays on its row and its page, and the next one that waits comes down. Until 2026-12-24 it
+    /// stayed first in line and kept later ones away.
+    func putAwayQuestion() {
+        if showQuestionNotice, let questionDown { attention.putAway(questionDown) }
+        if let request = nextClaudeRequest {
+            triggerClaudeInputNotice(request)
+        } else if let request = nextCodexRequest {
+            triggerCodexInputNotice(request)
+        } else {
+            dismissQuestionNotice()
         }
     }
 

@@ -80,7 +80,7 @@ struct BriefDepartment: Identifiable, Equatable {
 /// them (a long text's length and ends). Hashing every character of the session texts again on
 /// each rebuild cost as much as cleaning them had.
 struct BriefTextKey: Hashable {
-    enum Treatment: Hashable { case short(Int), question, department }
+    enum Treatment: Hashable { case short(Int), leftOpen, department, timeSaid }
     let treatment: Treatment
     let texts: [NSString]
 
@@ -103,7 +103,7 @@ struct BriefTextKey: Hashable {
 enum BriefText {
     // Compiled once. A new NSRegularExpression for every text on every rebuild was a quarter of
     // the brief's main-thread time (2026-12-10).
-    private static let markdownLink = regex("\\[([^\\]]*)\\]\\([^)]*\\)")
+    private static let markdownLink = regex("\\[([^\\]]*)\\]\\((?:<[^>\\n]*>|[^)]*)\\)")
     private static let address = regex("(https?|obsidian|file)://\\S+")
     private static let webAddress = regex("https?://\\S+|obsidian://\\S+")
     private static let marks = regex("[#*`>|_]+")
@@ -111,7 +111,6 @@ enum BriefText {
     private static let heartbeat = regex("(?s)<heartbeat>.*?<message>(.*?)</message>.*")
     /// A table's rule row and a list item's marker, which read as "------" and "- " once flat.
     private static let layout = regex("(?m)^[ \\t|:]*-{3,}[ \\t|:-]*$|^[ \\t]*[-+][ \\t]+")
-    private static let questionMarks = regex("[*`#>|]+")
     private static let spaces = regex("\\s+")
 
     private static func regex(_ pattern: String) -> NSRegularExpression {
@@ -139,7 +138,7 @@ enum BriefText {
     static func short(_ text: String?, _ limit: Int = 90) -> String {
         remembered(BriefTextKey(.short(limit), [text ?? ""])) {
             // Markdown links keep only their text; bare addresses go.
-            var t = replace(SessionStanding.withoutTrailingCitations(text ?? ""), heartbeat, "$1")
+            var t = replace(SessionStanding.withoutTrailingCitations(ReplyBlock.namingFiles(text ?? "")), heartbeat, "$1")
             t = replace(t, layout, "")
             t = replace(t, markdownLink, "$1")
             t = replace(t, address, "")
@@ -149,35 +148,31 @@ enum BriefText {
         } ?? ""
     }
 
-    /// The question a session stopped on: only its last two lines count, and the last one alone
-    /// when the question has words after it.
-    static func lastQuestion(_ text: String?) -> String? {
+    /// What a session's last reply leaves to the user, as the notch counts it: its 没收尾：… or the
+    /// question it closes on (`SessionStanding.ending`).
+    static func leftOpen(_ text: String?, inChat: Bool = false) -> String? {
         guard let text, !text.isEmpty else { return nil }
-        return remembered(BriefTextKey(.question, [text])) { question(in: text) }
+        return remembered(BriefTextKey(.leftOpen, [text, inChat ? "chat" : ""])) {
+            guard case .open(let line) = SessionStanding.ending(of: text, inChat: inChat) else { return nil }
+            return line.hasPrefix("没收尾") ? short(line, 110) : question(in: line)
+        }
     }
 
-    private static func question(in text: String) -> String? {
-        let ending = SessionStanding.ending(of: text)
-        guard ending != .finished else { return nil }
-        var clean = replace(SessionStanding.withoutTrailingCitations(text), markdownLink, "$1")
-        clean = replace(clean, webAddress, "")
-        clean = replace(clean, questionMarks, "")
-        let lines = clean.split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        func fromSentence(before end: String.Index, of line: String) -> String {
-            let stops: Set<Character> = ["。", "！", "!", "；", ";"]
-            let sentence = line[..<end].lastIndex(where: { stops.contains($0) })
-                .map { String(line[line.index(after: $0)...]).trimmingCharacters(in: .whitespaces) } ?? line
-            return short(sentence.isEmpty ? line : sentence, 110)
-        }
-        for line in lines.suffix(2).reversed() where line.hasSuffix("？") || line.hasSuffix("?") {
-            return fromSentence(before: line.endIndex, of: line)
-        }
-        // One that goes on with how to answer, as the notch counts it (`SessionStanding.ending`).
-        guard case .open(let status) = ending, !status.hasPrefix("没收尾"), let line = lines.last,
-              let mark = line.firstIndex(where: { "？?".contains($0) }) else { return nil }
-        return fromSentence(before: mark, of: line)
+    /// A closing line from its question on. One that goes on with how to answer counts from the
+    /// question, else the last sentence is it.
+    private static func question(in line: String) -> String {
+        let line = replace(replace(line, markdownLink, "$1"), webAddress, "").trimmingCharacters(in: .whitespaces)
+        let marks: Set<Character> = ["？", "?"], stops: Set<Character> = ["。", "！", "!", "；", ";"]
+        let endsOnIt = line.last.map(marks.contains) == true
+        let mark = endsOnIt ? line.endIndex : line.firstIndex(where: marks.contains) ?? line.endIndex
+        let start = line[..<mark].lastIndex(where: stops.contains).map(line.index(after:)) ?? line.startIndex
+        return short(String(line[start...]), 110)
+    }
+
+    /// 请求授权：Bash · git push.
+    static func permission(_ tool: String, _ detail: String) -> String {
+        (["请求授权"] + [[tool, short(detail, 90)].filter { !$0.isEmpty }.joined(separator: " · ")].filter { !$0.isEmpty })
+            .joined(separator: "：")
     }
 
     static func ago(_ date: Date?, now: Date = Date()) -> String {
@@ -187,6 +182,12 @@ enum BriefText {
         if d < 3600 { return "\(Int(d / 60)) 分钟" }
         if d < 86_400 { return "\(Int(d / 3600)) 小时" }
         return "\(Int(d / 86_400)) 天"
+    }
+
+    /// 刚刚, or N 分钟前.
+    static func since(_ date: Date, now: Date = Date()) -> String {
+        let ago = ago(date, now: now)
+        return ago == "刚刚" ? ago : ago + "前"
     }
 
     /// 已候 N 分钟.
@@ -199,13 +200,15 @@ enum BriefText {
     static func folder(of cwd: String) -> String {
         if cwd.contains("scratch-workspaces") { return "临时会话" }
         if cwd.contains("/Documents/Codex/") { return "Codex 临时目录" }
-        let name = URL(fileURLWithPath: cwd).lastPathComponent
-        return cwd.isEmpty || name.isEmpty || name == "/" ? "—" : name
+        // Not a file URL's: making one asks the disk whether the folder is there, for each session.
+        let name = (cwd as NSString).lastPathComponent
+        return name.isEmpty || name == "/" ? "—" : name
     }
 
+    private static let home = FileManager.default.homeDirectoryForCurrentUser.path
+
     static func tilde(_ path: String) -> String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
+        path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
     }
 }
 
@@ -238,10 +241,18 @@ struct BriefSession: Identifiable, Equatable {
     let liveClaude: ClaudeSession?
     let liveCodex: CodexSession?
     var liveGemini: GeminiSession? = nil
-    /// The 没收尾 line its last reply ends on, if it does.
-    var leftOpen: String? = nil
+    /// How its last turn ended. nil for a standing order's run that the user has gone on with.
+    var ended: TurnEnd? = nil
+    /// Whether that turn has come to an end isn't settled yet: it still counts as under way.
+    var isOpen = false
     /// When it was started, where the ledger knows.
     var started: Date? = nil
+
+    /// What stopped its last turn short of an end; nil where nothing did.
+    var cutShort: String? {
+        guard status == .idle, let ended, ended.stoppedShort else { return nil }
+        return ended.failed ? "出错停下了" : "中断了"
+    }
 
     /// The same session with another status (撤案 turns a waiting one quiet).
     func with(status: BriefStatus) -> BriefSession {
@@ -275,25 +286,37 @@ struct BriefSession: Identifiable, Equatable {
 }
 
 extension PermissionRequestItem {
-    var canApproveInBrief: Bool { risks.isEmpty && !text.isTooLong }
+    /// 准许 is for what the bill shows to its end (`BriefBill.quote`), by the rule of the notch's card.
+    @MainActor var canApproveInBrief: Bool {
+        text.action(blockedByRisk: !risks.isEmpty, allowUnread: AppSettings.shared.permissionAllowUnread,
+                    expanded: false, seenEnd: false) == .allow
+    }
+
+    /// Why it can't be, in the bill's words.
+    @MainActor var briefNote: String? {
+        if canApproveInBrief { return nil }
+        if !risks.isEmpty { return "有风险迹象，请回原会话确认" }
+        return text.isTooLong ? "命令过长，请回原会话确认" : "这里显示不全，请在刘海的权限卡上看完再批"
+    }
 }
 
 /// What a waiting session asks, and whether the brief can answer it in place.
 enum SessionAsk: Equatable {
     /// AskUserQuestion; answerable while its hook waits on the app.
     case claudeQuestion(ClaudeInputRequest, sessionId: String, answerable: Bool)
-    /// The desktop app's next-step box; answerable while its Stop hook waits (实验功能).
-    case claudeNextStep(ClaudeInputRequest, sessionId: String, answerable: Bool)
+    /// The desktop app's next-step box; answerable while its Stop hook waits (实验功能), `sending`
+    /// for the seconds an answer is being typed there.
+    case claudeNextStep(ClaudeInputRequest, sessionId: String, answerable: Bool, sending: Bool = false)
     case codexQuestion(CodexInputRequest, sessionId: String, answerable: Bool)
     /// A tool approval; `item` while the notch still holds it.
     case permission(PermissionRequestItem?)
-    /// A question found at the end of its last message: answered in the session itself.
+    /// What its last message leaves open (`BriefText.leftOpen`): answered in the session itself.
     case text
 
     // Session rows persist across requests. Picks and typed replies belong to just one request.
     var requestID: String? {
         switch self {
-        case .claudeQuestion(let request, _, _), .claudeNextStep(let request, _, _): request.id
+        case .claudeQuestion(let request, _, _), .claudeNextStep(let request, _, _, _): request.id
         case .codexQuestion(let request, _, _): request.id
         case .permission(let item): item?.id.uuidString
         case .text: nil
@@ -314,13 +337,19 @@ struct BriefBill: Identifiable, Equatable {
 }
 
 extension BriefBill {
+    /// It and what it asks now: a session's bill keeps its id from one request to the next.
+    var question: [String?] {
+        if case .session(_, let ask) = kind { return [id, ask.requestID] }
+        return [id]
+    }
+
     /// What the card shows of it: the card's text, or what the session asks.
     var quote: String? {
         switch kind {
         case .autoloop(let card): return card.plan == nil ? card.body : nil
         case .session(let session, let ask):
             switch ask {
-            case .claudeNextStep(let request, _, _):
+            case .claudeNextStep(let request, _, _, _):
                 let recap = request.recap.map { BriefText.short($0, 220) }
                 let q = request.questions.first?.question ?? session.question ?? ""
                 return [recap, q].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -328,10 +357,18 @@ extension BriefBill {
                 return request.questions.count > 1 ? nil : (request.questions.first?.question ?? session.question)
             case .codexQuestion(let request, _, _):
                 return request.questions.count > 1 ? nil : (request.questions.first?.question ?? session.question)
-            default:
+            case .permission(let item?) where item.text.isWhole:
+                return "请求授权：\(item.toolName)\n" + item.text.lines.joined(separator: "\n")
+            case .permission, .text:
                 return session.question
             }
         }
+    }
+
+    /// Nothing of a permission is cut.
+    var quoteLineLimit: Int? {
+        if case .session(_, .permission) = kind { return nil }
+        return 7
     }
 
     /// AUTOLOOP · 法案 #12, CLAUDE CODE · 下一步.
@@ -358,6 +395,8 @@ struct BriefRoutine: Identifiable, Equatable {
     let detail: String
     let isAutoloop: Bool
     let stale: Bool
+    /// Its latest run came to its end and left what it is there to write.
+    var isDone = false
     let state: String
     /// Where its writings are, for the ones that write something to read.
     var shelf: ReadingShelf? = nil
@@ -474,6 +513,8 @@ final class PresidentsBriefModel: ObservableObject {
     /// Counts the openings, so what one of them set going doesn't land in a later one.
     private var opening = 0
     private var toastCount = 0
+    /// The last line of `PermissionRequestCenter.deliveryNote` this window has shown.
+    private var flashedNote: String?
     private var ledgerTimer: Timer?
     private var clockTimer: Timer?
     private var routineTitles: [String: String] = [:]   // task id → session title
@@ -483,11 +524,6 @@ final class PresidentsBriefModel: ObservableObject {
     private let sample = CommandLine.arguments.contains("--white-house-sample")
     private var sampleAnswered = Set<String>()
     #endif
-
-    private static func leftOpen(_ reply: String?) -> String? {
-        if case .open(let line) = SessionStanding.ending(of: reply), line.hasPrefix("没收尾") { return line }
-        return nil
-    }
 
     static let cabinetWindow: TimeInterval = 72 * 3600
     static let workingWindow: TimeInterval = 180
@@ -554,11 +590,16 @@ final class PresidentsBriefModel: ObservableObject {
             .sink { [weak self] _ in self?.refreshLedger() }
             .store(in: &cancellables)
 
-        // A next-step answer that couldn't be sent says so here too.
-        PermissionRequestCenter.shared.$deliveryNote
+        // An answer that couldn't be sent says so here too: once, not at every opening while the notch keeps the line.
+        let center = PermissionRequestCenter.shared
+        center.$deliveryNote
+            .dropFirst(center.deliveryNote == flashedNote ? 1 : 0)
             .compactMap { $0 }
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] text in self?.flash(text) }
+            .sink { [weak self] text in
+                self?.flashedNote = text
+                self?.flash(text)
+            }
             .store(in: &cancellables)
 
         // Reads the standing tasks, and the ledger in the background.
@@ -628,7 +669,7 @@ final class PresidentsBriefModel: ObservableObject {
         let reading = await BriefLedger.shared.read(night: night)
         for entry in reading.entries {
             _ = BriefText.short(entry.summarized, 120)
-            if entry.mayAsk { _ = BriefText.lastQuestion(entry.lastText) }
+            if entry.mayAsk { _ = BriefText.leftOpen(entry.closing, inChat: entry.isChat) }
         }
         return reading
     }
@@ -654,6 +695,7 @@ final class PresidentsBriefModel: ObservableObject {
 
     /// The scheduler's standing tasks, titled as `brief.json` titles them, else by their own name.
     private func loadTasks() {
+        shelfDates = [:]
         let home = FileManager.default.homeDirectoryForCurrentUser
         tasks = DemoMode.isActive ? DemoBrief.tasks : ScheduledTask.standing(
             in: home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"))
@@ -666,6 +708,19 @@ final class PresidentsBriefModel: ObservableObject {
 
     // MARK: Building
 
+    /// What a refresh asked again of every standing order, 3.5 ms of its 11 on the main thread
+    /// (2026-12-25): how its last reply closes, by the text, and when its folder was last written.
+    private var closings: [BriefTextKey: SessionStanding.Ending] = [:]
+    private var shelfDates: [String: (word: Date, written: Date?)] = [:]
+
+    /// Read again once the run has said more, and with the tasks (`loadTasks`).
+    private func lastWritten(on shelf: ReadingShelf, after word: Date) -> Date? {
+        if let known = shelfDates[shelf.taskId], known.word == word { return known.written }
+        let written = shelf.lastWritten()
+        shelfDates[shelf.taskId] = (word, written)
+        return written
+    }
+
     func rebuild(ledgerLoaded: Bool? = nil) {
         let now = Date()
         var snap = BriefSnapshot()
@@ -675,15 +730,22 @@ final class PresidentsBriefModel: ObservableObject {
 
         var sessions: [BriefSession] = []
         var asks: [String: SessionAsk] = [:]
+        // The last reply of each, for the standing orders: how one closes is worked out for their
+        // latest runs only. For all 278 sessions it held the main thread 38 ms at each refresh.
+        var replies: [String: (text: String?, inChat: Bool)] = [:]
         var liveIds = Set<String>()
-        let ledgerById = Dictionary(ledgerEntries.map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.when > b.when ? a : b })
+        // One conversation's transcript can stand in two folders: it was moved, and the old one stayed.
+        // The one written last is the one in use.
+        let ledgerById = Dictionary(ledgerEntries.map { ($0.id, $0) }, uniquingKeysWith: { a, b in
+            (a.when, a.modified) > (b.when, b.modified) ? a : b
+        })
 
         // Claude, live.
         let claude = ClaudeCodeManager.shared
         let center = PermissionRequestCenter.shared
         for live in claude.availableSessions {
             let conversation = claude.conversationId(for: live) ?? live.id
-            liveIds.insert(conversation)
+            guard liveIds.insert(conversation).inserted else { continue }
             let state = claude.sessionStates[live.id]
             let entry = ledgerById[conversation]
             let cwd = state?.cwd.isEmpty == false ? state!.cwd : (live.workspacePath ?? entry?.cwd ?? "")
@@ -693,27 +755,44 @@ final class PresidentsBriefModel: ObservableObject {
             let title = nonEmpty(state?.title) ?? nonEmpty(entry?.title) ?? BriefText.short(firstPrompt ?? "未命名会话", 40)
             if BriefDepartment.isAutoloopRun(title: title) { continue }
             let lastAssistant = state?.recentMessages.last.flatMap { $0.role == .assistant ? $0.text : nil }
-                ?? (entry?.lastRole == "assistant" ? entry?.lastText : nil)
+                ?? (entry?.lastRole == "assistant" ? nonEmpty(entry?.closing) : nil)
+            let inChat = state?.isChat ?? entry?.isChat ?? false
             var status = BriefStatus.idle
             var question: String?
             var ask: SessionAsk?
-            let permission = center.queue.first { $0.agent == .claude && $0.sessionId == live.id }
+            let permission = center.queue.first { $0.agent == .claude && $0.sessionId == live.id && !$0.isAskedByTheApp }
             if state?.isActive == true {
                 status = .working
             }
+            // Held by the notch, else at Claude's own prompt: too long or flagged, or its time here
+            // ran out. Named by its tool: a 撤案 goes by these words, and must not cover the next one.
+            // A background agent's prompt has none of the session's own: of theirs, the one that has
+            // stood the longest.
+            let held = state.flatMap { $0.needsPermission ? $0 : nil }
+            let heldTool = held?.activeTools.first ?? held?.subagents.compactMap(\.tool).min { $0.startTime < $1.startTime }
+            let asksFor = permission.map { ($0.toolName, $0.text.full) }
+                ?? held.map { _ in (heldTool?.displayName ?? "", heldTool?.argument ?? "") }
+            let permissionQuestion = asksFor.map(BriefText.permission)
             if let permission, permission.canApproveInBrief {
                 status = .waiting
                 ask = .permission(permission)
-                question = "请求授权：\(permission.toolName) · \(BriefText.short(permission.text.full, 90))"
-            } else if let request = state?.pendingInputRequests.first {
+                question = permissionQuestion
+            } else if let request = state?.pendingInputRequests.first(where: { !$0.isWrapUp || status != .working }) {
                 status = .waiting
                 question = request.questions.first?.question ?? "等你回答"
                 ask = request.isWrapUp
                     ? .claudeNextStep(request, sessionId: live.id,
-                                      answerable: center.answerableNextStepSessions.contains(live.id))
+                                      answerable: center.openNextSteps.contains(live.id),
+                                      sending: center.nextStepsOnTheWay[live.id] != nil)
                     : .claudeQuestion(request, sessionId: live.id,
-                                      answerable: center.answerableQuestionSessions.contains(live.id))
-            } else if status != .working, let q = BriefText.lastQuestion(lastAssistant) {
+                                      answerable: center.answerableQuestionSessions.contains(live.id)
+                                          || center.answeredQuestions.contains(request.id))
+            } else if let permissionQuestion {
+                status = .waiting
+                ask = .permission(permission)
+                question = permissionQuestion
+            } else if status != .working, state?.origin?.kind != .program, entry?.isProgram != true,
+                      let q = BriefText.leftOpen(lastAssistant, inChat: inChat) {
                 status = .waiting
                 question = q
                 ask = .text
@@ -730,8 +809,9 @@ final class PresidentsBriefModel: ObservableObject {
                 folder: BriefText.folder(of: cwd), dept: BriefDepartment.classify(cwdT, title),
                 status: status, routine: routineTitleSet.contains(title) || entry?.title.map(routineTitleSet.contains) == true,
                 question: question, summary: summary, ts: ts, liveClaude: live, liveCodex: nil,
-                leftOpen: Self.leftOpen(lastAssistant), started: entry?.started)
+                ended: state?.ended, isOpen: state?.unsettled != nil, started: entry?.started)
             sessions.append(session)
+            replies[session.id] = (lastAssistant, inChat)
             if let ask { asks[session.id] = ask }
         }
 
@@ -751,33 +831,42 @@ final class PresidentsBriefModel: ObservableObject {
             var question: String?
             var ask: SessionAsk?
             if state?.isActive == true { status = .working }
-            if let request = state?.pendingInputRequest {
+            if let permission = center.queue.first(where: { $0.agent == .codex && $0.sessionId == live.id }) {
+                status = .waiting
+                question = BriefText.permission(permission.toolName, permission.text.full)
+                ask = .permission(permission)
+            } else if let request = state?.pendingInputRequest {
                 status = .waiting
                 question = request.questions.first?.question ?? "等你回答"
                 ask = .codexQuestion(request, sessionId: live.id,
                                      answerable: codexAnswers && codex.canAnswerFromNotch(request, sessionId: live.id))
-            } else if status != .working, let q = BriefText.lastQuestion(lastText) {
+            } else if status != .working, state?.isProgram != true,
+                      let q = BriefText.leftOpen(lastText, inChat: state?.isChat ?? entry?.isChat ?? false) {
                 status = .waiting
                 question = q
                 ask = .text
             }
             var summary = BriefText.short(lastText, 120)
             if status == .working, let tool = state?.activeTools.first {
-                summary = "正在 \(tool.toolName)" + (tool.argument.map { "：\(BriefText.short($0, 80))" } ?? "")
+                summary = "正在 \(tool.toolName)" + ((tool.purpose ?? tool.argument).map { "：\(BriefText.short($0, 80))" } ?? "")
             } else if summary.isEmpty, let prompt = state?.lastUserPrompt {
                 summary = BriefText.short(prompt, 120)
             }
             let session = BriefSession(
                 id: "codex:\(live.id)", source: .codex, conversationId: live.id, title: title,
-                folder: BriefText.folder(of: live.cwd), dept: BriefDepartment.classify(cwdT, title, String(lastText.prefix(200))),
+                folder: BriefText.folder(of: live.cwd),
+                // Without a name it goes by its folder: its last words, its title here, are others with
+                // each reply, and took it to another department.
+                dept: BriefDepartment.classify(cwdT, codex.threadNames[live.id]),
                 status: status, routine: false, question: question, summary: summary,
-                ts: state?.lastUpdateTime ?? entry?.when ?? live.timestamp, liveClaude: nil, liveCodex: live)
+                ts: state?.lastUpdateTime ?? entry?.when ?? live.timestamp, liveClaude: nil, liveCodex: live,
+                ended: state?.ended)
             sessions.append(session)
             if let ask { asks[session.id] = ask }
         }
 
-        // Antigravity, live. It asks nothing through a hook, so only a question its last
-        // answer ends with waits here.
+        // Antigravity, live. It asks nothing through a hook, so only what its last answer leaves
+        // open waits here.
         let gemini = GeminiManager.shared
         for live in gemini.availableSessions {
             liveIds.insert(live.id)
@@ -787,10 +876,10 @@ final class PresidentsBriefModel: ObservableObject {
             let cwdT = BriefText.tilde(cwd)
             if BriefDepartment.closed.contains(where: cwdT.contains) { continue }
             let prompt = state?.lastUserPrompt ?? entry?.firstPrompt
-            let title = nonEmpty(live.title) ?? nonEmpty(BriefText.short(prompt ?? "", 40)) ?? "Antigravity 会话"
+            let title = nonEmpty(live.title) ?? nonEmpty(BriefText.short(entry?.firstPrompt ?? prompt ?? "", 40)) ?? "Antigravity 会话"
             let answer = state?.lastAnswer ?? ""
             let working = state?.isActive == true
-            let question = working ? nil : BriefText.lastQuestion(answer)
+            let question = working || state?.isProgram == true ? nil : BriefText.leftOpen(answer, inChat: state?.isChat == true)
             var summary = BriefText.short(answer.isEmpty ? prompt ?? "" : answer, 120)
             if working, let tool = state?.activeTool {
                 summary = "正在 \(tool.displayName)" + (tool.argument.map { "：\(BriefText.short($0, 80))" } ?? "")
@@ -800,13 +889,14 @@ final class PresidentsBriefModel: ObservableObject {
                 folder: BriefText.folder(of: cwd), dept: BriefDepartment.classify(cwdT, title),
                 status: working ? .working : question != nil ? .waiting : .idle, routine: false,
                 question: question, summary: summary, ts: state?.lastUpdateTime ?? live.timestamp,
-                liveClaude: nil, liveCodex: nil, liveGemini: live)
+                liveClaude: nil, liveCodex: nil, liveGemini: live, ended: state?.ended)
             sessions.append(session)
             if question != nil { asks[session.id] = .text }
         }
 
         // The quiet ones, from the ledger.
-        for entry in ledgerEntries where !liveIds.contains(entry.id) {
+        var listed = liveIds
+        for entry in ledgerEntries where ledgerById[entry.id] == entry && listed.insert(entry.id).inserted {
             let cwdT = BriefText.tilde(entry.cwd)
             if BriefDepartment.closed.contains(where: cwdT.contains) { continue }
             let isCodex = entry.source == .codex
@@ -827,42 +917,60 @@ final class PresidentsBriefModel: ObservableObject {
             if isCodex, BriefLedger.isProgramRun(originator: entry.originator) { continue }
             let recent = now.timeIntervalSince(entry.modified)
             let working = switch entry.source {
-            case .claude: recent < Self.workingWindow && !(entry.lastRole == "assistant" && entry.lastStop == "end_turn")
+            case .claude: recent < Self.workingWindow && entry.lastStop != "end_turn"
             case .codex: entry.codexState == "started" && recent < 600
             case .gemini: recent < Self.workingWindow && entry.lastRole != "assistant"
             }
-            let q = entry.mayAsk ? BriefText.lastQuestion(entry.lastText) : nil
+            // Its box still stands in the Claude app, as while its row was listed: not after 收尾了, nor
+            // once the notch has seen its process go. One in seventy has a box: how all the others
+            // close, worked out as well, held each refresh 34 ms (2026-12-25).
+            let box = entry.box == nil || entry.isProgram || claude.sawExit(of: entry.id)
+                || SessionStanding.ending(of: entry.closing, inChat: entry.isChat) == .finished ? nil : entry.box
+            let q = box?.questions.first?.question
+                ?? (entry.mayAsk ? BriefText.leftOpen(entry.closing, inChat: entry.isChat) : nil)
             let status: BriefStatus = working ? .working : (q != nil ? .waiting : .idle)
             let session = BriefSession(
                 id: "\(key):\(entry.id)", source: entry.source,
                 conversationId: entry.id, title: title, folder: BriefText.folder(of: entry.cwd),
-                dept: isCodex ? BriefDepartment.classify(cwdT, title, String(entry.lastText.prefix(200)))
-                              : BriefDepartment.classify(cwdT, title),
+                dept: BriefDepartment.classify(cwdT, isCodex ? codex.threadNames[entry.id] : title),
                 status: status, routine: entry.source == .claude && routineTitleSet.contains(title), question: q,
                 summary: BriefText.short(entry.summarized, 120),
                 ts: entry.when, liveClaude: nil, liveCodex: nil,
-                leftOpen: isCodex || entry.lastRole == "assistant" ? Self.leftOpen(entry.lastText) : nil,
-                started: entry.started)
+                ended: entry.ended, started: entry.started)
             sessions.append(session)
-            if q != nil, !working { asks[session.id] = .text }
+            replies[session.id] = (isCodex || entry.lastRole == "assistant" ? entry.closing : nil, entry.isChat)
+            if q != nil, !working { asks[session.id] = box.map { .claudeNextStep($0, sessionId: entry.id, answerable: false) } ?? .text }
         }
 
-        // 撤案: a waiting session withdrawn for the question it is on reads as quiet, in the
-        // bills and the cabinet's 待签 counts alike, until it asks something else.
+        for i in sessions.indices where sessions[i].routine && ledgerById[sessions[i].conversationId]?.goneOnWith == true {
+            sessions[i].ended = nil
+        }
+
+        // 撤案: a waiting session withdrawn for what it waits on reads as quiet, in the bills and the
+        // cabinet's 待签 counts alike, until it asks something else. What its last words leave open
+        // goes by when they were said, as in the notch: the same words after another turn ask anew.
+        // Closing its row by hand there puts all of it away too: two 没收尾 closed days before were
+        // 待签 here (2026-12-24).
         let withdrawals = BillWithdrawals.shared
+        var putAway = Set<String>()
         sessions = sessions.map { session in
             guard session.status == .waiting else { return session }
             let ask = asks[session.id] ?? .text
-            let fingerprint = BillWithdrawals.fingerprint(for: ask, question: session.question)
-            var hidden = withdrawals.hidesSession(session.id, fingerprint: fingerprint)
-            if case .text = ask, withdrawals.hidesText(session.id, lastSaid: session.ts) { hidden = true }
-            guard hidden else { return session }
+            let hidden = if case .text = ask {
+                withdrawals.hidesText(session.id, lastSaid: session.ended?.at ?? session.ts)
+            } else {
+                withdrawals.hidesSession(session.id, fingerprint: BillWithdrawals.fingerprint(for: ask, question: session.question))
+            }
+            guard hidden || SessionRetention.isClosed(session.conversationId, since: session.ts) else { return session }
             asks[session.id] = nil
+            putAway.insert(session.id)
             return session.with(status: .idle)
         }
-        let recent = sessions.filter { !$0.routine && now.timeIntervalSince($0.ts) < Self.cabinetWindow }
+        let recent = sessions.filter { now.timeIntervalSince($0.ts) < Self.cabinetWindow }
 
         // 待签法案: open cards and sessions that wait on the user, the newest first (`NewestFirst`).
+        // A standing order's run too: its line there is the next run's once that starts, and what
+        // it asked was then nowhere (3 of 467 runs asked; for 2 the next came first, 2026-12-24).
         // `openCards`: a card being withdrawn is already off the desk.
         let autoloop = AutoloopManager.shared
         var bills: [BriefBill] = autoloop.openCards.map { card in
@@ -888,66 +996,81 @@ final class PresidentsBriefModel: ObservableObject {
         snap.bills = bills.sorted { NewestFirst.precedes($0.since, id: $0.id, $1.since, id: $1.id) }
         snap.withdrawnToday = withdrawals.today.count
 
-        // 内阁.
+        // 内阁. Standing orders have a section of their own.
+        let atWork = recent.filter { !$0.routine }
         snap.cabinet = BriefDepartment.everyone.compactMap { dep in
-            let items = recent.filter { $0.dept == dep.id }
+            let items = atWork.filter { $0.dept == dep.id }
                 .sorted { ($0.status.rawValue, -$0.ts.timeIntervalSince1970) < ($1.status.rawValue, -$1.ts.timeIntervalSince1970) }
             return items.isEmpty ? nil : BriefCabinetCard(department: dep, sessions: items)
         }
-        snap.workingCount = recent.filter { $0.status == .working }.count
-        snap.busyDepartments = Set(recent.filter { $0.status != .idle }.map(\.dept)).count
+        snap.workingCount = atWork.filter { $0.status == .working }.count
+        snap.busyDepartments = Set(atWork.filter { $0.status != .idle }.map(\.dept)).count
 
-        // 例行公事: scheduled tasks, then autoloop's rules.
+        // 例行公事: scheduled tasks, then autoloop's rules. The latest run is the one started last: a
+        // reply in yesterday's, or one that ran long, has the last word but isn't it.
         var lastRun: [String: BriefSession] = [:]
-        for session in sessions where session.source == .claude && (lastRun[session.title]?.ts ?? .distantPast) < session.ts {
+        for session in sessions where session.source == .claude {
+            if let known = lastRun[session.title], known.started ?? known.ts >= session.started ?? session.ts { continue }
             lastRun[session.title] = session
         }
+        let onDesk = Set(recent.filter { $0.status == .waiting }.map(\.id)).union(putAway)
         var alerts: [BriefAlert] = autoloop.runAlerts.map {
             BriefAlert(id: "run-\($0.id)", title: "autoloop #\($0.id) · \($0.rule)", detail: $0.message)
         }
+        var closingsNow: [BriefTextKey: SessionStanding.Ending] = [:]
         for task in tasks {
             let title = routineTitles[task.id] ?? task.name ?? task.id
-            let limit = task.lateAfter
             let latest = lastRun[title]
             let run = latest?.ts
-            let missing = task.shouldHaveRun(by: now, within: BriefLedger.window)
-            let late = ledgerReadHere && (run.map { now.timeIntervalSince($0) > limit } ?? missing)
-            // 办结 only for a run that came to its end and left what it is there to write.
-            let outcome = latest.map { session in
-                RoutineOutcome.judge(working: session.status == .working, waiting: session.status == .waiting,
-                                     leftOpen: session.leftOpen, startedAt: session.started, endedAt: session.ts,
-                                     shelfWritten: shelves[task.id].map { $0.lastWritten() })
+            let late = ledgerReadHere && task.isLate(lastRun: latest.map { $0.started ?? $0.ts }, by: now, within: BriefLedger.window)
+            // 办结 only for a run that came to its end and left what it is there to write. One that had
+            // stopped short may have gone on since the last opening: it waits for this one's reading.
+            let unsure = !ledgerReadHere && latest?.ended?.stoppedShort == true
+            let outcome = unsure ? nil : latest.map { session in
+                let reply = replies[session.id], inChat = reply?.inChat ?? false
+                let key = BriefTextKey(.leftOpen, [reply?.text ?? "", inChat ? "chat" : ""])
+                let ending = closings[key] ?? SessionStanding.ending(of: reply?.text, inChat: inChat)
+                closingsNow[key] = ending
+                return RoutineOutcome.judge(working: session.status == .working || session.isOpen, waiting: session.status == .waiting,
+                                     ending: ending, ended: session.ended, startedAt: session.started,
+                                     lastAt: session.ts, shelfWritten: shelves[task.id].map { lastWritten(on: $0, after: session.ts) })
             }
             let stale = late || outcome?.delivered == false
             let state: String
             if let run, let outcome {
-                let ago = BriefText.ago(run, now: now)
+                let ago = BriefText.since(run, now: now)
                 switch outcome {
                 case .underway: state = "正在办"
-                case .waiting: state = "\(ago)前停下 · 等你批示"
-                case .unfinished: state = "\(ago)前停下 · 没办完"
-                case .nothingWritten: state = "\(ago)前跑完 · 没见产出"
-                case .done: state = late ? "\(ago)前办结 · 已逾期" : "\(ago)前办结"
+                case .waiting: state = "\(ago)停下 · 等你批示"
+                case .unfinished: state = "\(ago)停下 · 没办完"
+                case .goesOn: state = late ? "\(ago)停下 · 已逾期" : "\(ago)停下 · 还在接着办"
+                case .nothingWritten: state = "\(ago)跑完 · 没见产出"
+                case .done: state = late ? "\(ago)办结 · 已逾期" : "\(ago)办结"
                 }
             } else {
-                state = !ledgerReadHere ? "查阅中…" : missing ? "8 天内未见记录" : "还没办过"
+                state = !ledgerReadHere ? "查阅中…" : late ? (task.hasDates ? "到点没见运行" : "8 天内未见记录")
+                    : task.shouldHaveRun(by: now, within: BriefLedger.window) ? "还没到日子" : "还没办过"
             }
             snap.routines.append(BriefRoutine(id: "task-\(task.id)", title: title,
-                                              detail: Self.schedule(of: task.description),
-                                              isAutoloop: false, stale: stale, state: state,
+                                              detail: BriefText.remembered(BriefTextKey(.timeSaid, [task.description])) { task.timeSaid }
+                                                  ?? BriefText.short(task.description, 18),
+                                              isAutoloop: false, stale: stale, isDone: outcome == .done, state: state,
                                               shelf: shelves[task.id]))
-            if stale {
-                let hours = Int(limit / 3600)
+            // What a run asks of the user is a bill, or was put away: here only a run that is missing.
+            let asked = latest.map { onDesk.contains($0.id) } == true
+            if stale, late || !asked {
                 let detail: String
-                switch outcome {
+                switch asked ? nil : outcome {
                 case .waiting: detail = latest?.question.map { "停在一个问题上：\(BriefText.short($0, 60))" } ?? "停下来等你批示"
                 case .unfinished(let line): detail = BriefText.short(line, 80)
                 case .nothingWritten: detail = "跑完了，但它的目录里没有这次的新文件"
-                default: detail = run == nil ? "8 天内没有运行记录" : "上次办结已过 \(hours) 小时"
+                default: detail = task.hasDates ? "到了日子，没见运行记录" : run == nil ? "8 天内没有运行记录"
+                    : "超过 \(Int(task.lateAfter / 3600)) 小时没有再运行"
                 }
                 alerts.append(BriefAlert(id: "stale-\(task.id)", title: title, detail: detail))
             }
         }
+        closings = closingsNow
         let formatter = DateFormatter()
         formatter.dateFormat = "MM-dd HH:mm"
         for line in autoloop.lines {
@@ -1054,16 +1177,6 @@ final class PresidentsBriefModel: ObservableObject {
         return text
     }
 
-    /// "每天 19:45" from "每天 19:45 写一张…": the description up to its time, else its start.
-    static func schedule(of description: String) -> String {
-        if let regex = try? NSRegularExpression(pattern: "^[^，,。]*?\\d{1,2}:\\d{2}(\\s*/\\s*[^\\d]*\\d{1,2}:\\d{2})?\\)?"),
-           let match = regex.firstMatch(in: description, range: NSRange(description.startIndex..., in: description)),
-           let range = Range(match.range, in: description) {
-            return String(description[range]).trimmingCharacters(in: .whitespaces)
-        }
-        return BriefText.short(description, 18)
-    }
-
     // MARK: Actions
 
     func sign(_ card: AutoloopCard, option: Int) {
@@ -1086,36 +1199,46 @@ final class PresidentsBriefModel: ObservableObject {
         AutoloopManager.shared.remember(card)
     }
 
+    /// The request whose answer the toast tells of. Its card stays until the page follows, a quarter
+    /// second on, and the second of a double click read 未处理 over 已准许.
+    private var answered: String?
+
+    private func justAnswered(_ request: String) -> Bool { toast != nil && answered == request }
+
     func answerClaude(sessionId: String, request: ClaudeInputRequest, answers: [String: Any]) {
+        guard !justAnswered(request.id) else { return }
         let sent = PermissionRequestCenter.shared.answerQuestion(sessionId: sessionId, request: request, answers: answers)
-        flash(sent ? "已签署，送回 Claude" : "未发送，请核对当前问题")
+        flash(sent ? "已签署，送回 Claude" : "未发送，请核对当前问题", answered: sent ? request.id : nil)
     }
 
     func answerNextStep(sessionId: String, request: ClaudeInputRequest, option: AgentInputOption) {
-        PermissionRequestCenter.shared.answerNextStep(sessionId: sessionId, requestId: request.id,
-                                                      label: option.label, message: option.description) { [weak self] in
+        let started = PermissionRequestCenter.shared.answerNextStep(sessionId: sessionId, requestId: request.id, option: option) { [weak self] in
             self?.flash("已签署：\(option.label)")
         }
+        if started { flash("正在送回 Claude") }
     }
 
     func replyNextStep(sessionId: String, request: ClaudeInputRequest, text: String) {
-        PermissionRequestCenter.shared.replyNextStep(sessionId: sessionId, requestId: request.id, text: text) { [weak self] in
+        let started = PermissionRequestCenter.shared.replyNextStep(sessionId: sessionId, requestId: request.id, text: text) { [weak self] in
             self?.flash("已批示，送回 Claude")
         }
+        if started { flash("正在送回 Claude") }
     }
 
     func answerCodex(_ request: CodexInputRequest, sessionId: String, answers: [String: Any]) {
+        guard !justAnswered(request.id) else { return }
         let started = CodexManager.shared.answerInputRequest(request, sessionId: sessionId, answers: answers)
-        flash(started ? "正在送回 Codex" : "未发送，请核对当前问题")
+        flash(started ? "正在送回 Codex" : "未发送，请核对当前问题", answered: started ? request.id : nil)
     }
 
     func decide(_ item: PermissionRequestItem, allow: Bool) {
-        guard item.canApproveInBrief,
+        guard !justAnswered(item.id.uuidString) else { return }
+        guard !allow || item.canApproveInBrief,
               PermissionRequestCenter.shared.decide(item.id, allow ? .allow : .deny) else {
             flash("未处理，请回原会话确认")
             return
         }
-        flash(allow ? "已准许" : "已驳回")
+        flash(allow ? "已准许" : "已驳回", answered: item.id.uuidString)
     }
 
     /// The same places the notch goes: the session's terminal or app, or for a quiet session
@@ -1135,9 +1258,15 @@ final class PresidentsBriefModel: ObservableObject {
         } else {
             switch session.source {
             case .claude:
-                let link = SessionAppResolver.claudeDesktopSession(conversationId: session.conversationId)
-                    .flatMap { SessionAppLauncher.claudeLink(session: $0) }
-                SessionAppLauncher.open(.claude, at: link)
+                // Reads the app's whole session store: off the main thread.
+                let conversation = session.conversationId
+                Task {
+                    let link = await Task.detached(priority: .userInitiated) {
+                        SessionAppResolver.claudeDesktopSession(conversationId: conversation)
+                            .flatMap { SessionAppLauncher.claudeLink(session: $0) }
+                    }.value
+                    SessionAppLauncher.open(.claude, at: link)
+                }
             case .codex:
                 SessionAppLauncher.open(.codex, at: SessionAppLauncher.codexLink(thread: session.conversationId))
             case .gemini:
@@ -1180,8 +1309,9 @@ final class PresidentsBriefModel: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    private func flash(_ text: String) {
+    private func flash(_ text: String, answered request: String? = nil) {
         toast = text
+        answered = request
         toastCount += 1
         let shown = toastCount
         Task { @MainActor in

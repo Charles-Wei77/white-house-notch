@@ -180,7 +180,14 @@ struct SpeedTestView: View {
     /// The numbers stay on screen for a few minutes after a run, so say how old they are.
     /// Only here — the closed-notch dropdown is only ever shown right after a test.
     private func measuredAtRow(_ finishedAt: Date) -> some View {
-        let seconds = Int(Date().timeIntervalSince(finishedAt))
+        // Nothing else redraws it while the numbers stay.
+        TimelineView(.periodic(from: finishedAt, by: 30)) { context in
+            measuredAtRow(finishedAt, now: context.date)
+        }
+    }
+
+    private func measuredAtRow(_ finishedAt: Date, now: Date) -> some View {
+        let seconds = Int(now.timeIntervalSince(finishedAt))
         let ago: String = {
             switch seconds {
             case ..<60:    return L("방금", "just now", "刚刚")
@@ -234,14 +241,11 @@ private struct SpeedMetricCard: View {
             }
             .foregroundColor(active ? accent : NotchPalette.ink.opacity(0.5))
 
-            Text(value)
+            RollingNumber(value)
                 .font(.system(size: 16, weight: .semibold, design: .rounded))
                 .foregroundColor(NotchPalette.ink)
                 .monospacedDigit()
-                .contentTransition(.numericText())
                 .animation(.smooth(duration: 0.25), value: value)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
 
             Text(unit)
                 .font(.system(size: 10))

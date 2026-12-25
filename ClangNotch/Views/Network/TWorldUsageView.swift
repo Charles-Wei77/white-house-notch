@@ -124,11 +124,12 @@ struct TWorldSettingsView: View {
         Section {
             SettingToggle(L("사용", "Enabled", "启用"),
                           L("한국 SKT 가입자용. 요금제에서 공유해 줄 수 있는 데이터(통합공유 데이터) 남은 양을 T world에서 10분마다 읽어, 아래 핫스팟에 연결돼 있을 때 속도 탭과 메뉴바에 표시",
-                            "For SKT (Korea) subscribers. Reads how much of the data your plan lets you share (통합공유 데이터) is left from T world every 10 min, shown in the Speed tab and the menu bar while connected to the hotspot below", "面向 SKT（韩国）用户。每 10 分钟从 T world 读取套餐中可共享流量（통합공유 데이터）的剩余量，连上下面的热点时显示在测速标签页和菜单栏里"),
+                            "For SKT (Korea) subscribers. Reads how much of the data your plan lets you share (통합공유 데이터) is left from T world every 10 min, shown in the Speed tab and the menu bar while connected to the hotspot below", "面向 SKT（韩国）用户。每 10 分钟从 T world 读取套餐中可共享流量（통합공유 데이터）的剩余量，连上下面的热点时显示在网速标签页和菜单栏里"),
                           isOn: $settings.enableTWorld)
                 .onChange(of: settings.enableTWorld) { _, _ in Task { await session.syncWithSettings() } }
             // Tethering detection reads the same SSID, so it stays editable with the switch off.
-            TextField(L("아이폰 핫스팟 SSID", "iPhone hotspot SSID", "iPhone 热点 SSID"), text: $settings.tworldHotspotSSID)
+            TextField(L("아이폰 핫스팟 SSID", "iPhone hotspot SSID", "iPhone 热点 SSID"), text: $settings.tworldHotspotSSID,
+                      prompt: Text(L("예: 나의 iPhone", "e.g. My iPhone", "例如：我的 iPhone")))
             Text(L("맥이 이 이름의 Wi-Fi(아이폰 개인용 핫스팟)에 연결되면 테더링 중으로 봄. 잔량 표시와 아래 테더링 장소 알림이 함께 씀",
                    "The Mac counts as tethering while it is on the Wi-Fi with this name (the iPhone's Personal Hotspot). Used by the balance and by the tethering place alerts below", "Mac 连着这个名字的 Wi-Fi（iPhone 的个人热点）时算作网络共享。余额和下面的网络共享地点提醒会用到"))
                 .font(.caption).foregroundColor(.secondary)

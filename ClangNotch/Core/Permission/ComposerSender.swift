@@ -6,10 +6,12 @@ import ApplicationServices
 /// gets a message from the user. This is the only way an answer goes in: a hook's output is
 /// marked by Claude Code as not user input (`NextStepHooks`).
 ///
-/// Nothing is typed unless the app shows that very session: its window's web page carries the
-/// session's title ("<title> - Claude Code", read 2026-11-18 from Claude 4.23118), the title is
-/// held by no other session in the app's store, the window has exactly one composer, and that
-/// composer is empty (so nothing the user is writing is overwritten or sent).
+/// Nothing is typed unless the app shows that very session: its window's web page has the session's
+/// id in its address (`AttentionRule.conversations`; half of the open ones share their name with
+/// another), the window has exactly one composer, and that composer is empty (so nothing the user
+/// is writing is overwritten or sent). Nothing is sent unless it still does then: they can open
+/// another conversation at any moment, and the composer goes along. Three of 139 answers were sent
+/// into the one they had gone back to, the last on 2026-12-19.
 ///
 /// Read-only discovery was run against the app on 2026-11-18; typing and sending were not, so
 /// no message would land in a real session. The composer is a ProseMirror field
@@ -18,7 +20,8 @@ enum ComposerSender {
     /// A Claude desktop app session the notch can type into.
     struct Target: Sendable {
         let link: URL
-        let title: String
+        /// The app's id for it (`local_…`).
+        let session: String
     }
 
     enum Outcome: Sendable {
@@ -29,8 +32,10 @@ enum ComposerSender {
         /// held. `log` is for realsend.log, `note` says why to the user.
         case notVerified(log: String, note: String)
         /// Something went wrong after the hook was released. `inComposer`: the answer is in
-        /// the composer, unsent.
-        case failed(note: String, inComposer: Bool)
+        /// the composer, unsent; nil when it may be.
+        case failed(note: String, inComposer: Bool?)
+        /// It was sent off, but not seen to go. Its conversation tells: there it is the user's own line.
+        case unsure(note: String)
     }
 
     static let claudeBundle = "com.anthropic.claudefordesktop"
@@ -40,7 +45,7 @@ enum ComposerSender {
     @MainActor private static var askedForTrust = false
 
     /// Whether ClangNotch may drive other apps through Accessibility. Asks macOS once per launch
-    /// (its own dialog, pointing at 设置 › 隐私与安全性 › 辅助功能).
+    /// (its own dialog, pointing at `MacPermission.path`).
     @MainActor
     static func ensureTrusted() -> Bool {
         if AXIsProcessTrusted() { return true }
@@ -54,12 +59,8 @@ enum ComposerSender {
 
     // MARK: Target
 
-    /// The app's link and title for a desktop-app session (`local_…`); nil when the title is
-    /// missing or another live session in the app has the same one, so it can't be told apart.
     static func claudeTarget(desktopSession: String) -> Target? {
-        guard let link = SessionAppLauncher.claudeLink(session: desktopSession),
-              let title = SessionAppResolver.claudeDesktopTitle(session: desktopSession) else { return nil }
-        return Target(link: link, title: title)
+        SessionAppLauncher.claudeLink(session: desktopSession).map { Target(link: $0, session: desktopSession) }
     }
 
     // MARK: Sending
@@ -85,22 +86,22 @@ enum ComposerSender {
 
         // Up to 4s for the app to come forward on the session. The same composer has to show
         // twice in a row, so a page caught halfway through switching sessions doesn't count.
-        var composer: AXUIElement?
-        var candidate: AXUIElement?
+        var shown: Composer?
+        var candidate: Composer?
         var lastReason: Reason = .notShown
         for _ in 0..<27 {
             try? await Task.sleep(for: .milliseconds(150))
-            switch await check(app: app, pid: pid, title: target.title) {
+            switch await check(app: app, pid: pid, session: target.session) {
             case .success(let found):
-                if let candidate, CFEqual(candidate, found) { composer = found }
+                if let candidate, CFEqual(candidate.field, found.field) { shown = found }
                 candidate = found
             case .failure(let reason):
                 candidate = nil
                 lastReason = reason
             }
-            if composer != nil || lastReason == .typing || lastReason == .split { break }
+            if shown != nil || lastReason == .typing || lastReason == .split { break }
         }
-        guard let composer else {
+        guard let shown else {
             await restore(previous)
             debugLog("[RealSend] Not verified: \(lastReason.text)")
             return .notVerified(log: lastReason.text, note: lastReason.note)
@@ -114,47 +115,80 @@ enum ComposerSender {
         // to drop its 停止 button, but a message sent mid-turn is still the user's own.
         for _ in 0..<20 {
             try? await Task.sleep(for: .milliseconds(150))
-            if !hasStopButton(near: composer) { break }
+            if !hasStopButton(near: shown.field) { break }
         }
 
         // Checked again right before typing: still in front, still this session, still empty.
-        let field: AXUIElement
-        switch await check(app: app, pid: pid, title: target.title) {
-        case .success(let found): field = found
+        let composer: Composer
+        switch await check(app: app, pid: pid, session: target.session) {
+        case .success(let found): composer = found
         case .failure(let reason):
             await restore(previous)
             return .failed(note: reason.note, inComposer: false)
         }
+        let field = composer.field
 
-        var typed = insert(text, into: field)
-        if !typed, isEmpty(value(of: field)) {
-            typed = await paste(text, into: field, pid: pid)
+        let typed = insert(text, into: composer)
+        var mayBeIn = typed != nil
+        if typed != true, isEmpty(value(of: field)), await paste(text, into: composer, pid: pid) { mayBeIn = true }
+        // And once more with the words in, right before they go.
+        let button = sendButton(near: field)
+        let isIn = normalized(value(of: field)) == normalized(text)
+        guard composer.isOnItsPage == true else {
+            // The user went there in Claude themselves: they stay.
+            if isIn { return .failed(note: "Claude 切到了别的会话，回答留在了那边的输入框里", inComposer: false) }
+            if typed == true { return .failed(note: "Claude 切到了别的会话，回答还在原来那个的输入框里", inComposer: true) }
+            return .failed(note: "Claude 切到了别的会话", inComposer: mayBeIn ? nil : false)
         }
-        guard typed else {
+        guard isIn else {
             await restore(previous)
             let inComposer = !isEmpty(value(of: field))
             return .failed(note: inComposer ? "回答已在 Claude 输入框里，但没发出" : "回答没能放进 Claude 输入框",
                            inComposer: inComposer)
         }
 
-        if let button = sendButton(near: field) {
+        if let button {
             AXUIElementPerformAction(button, kAXPressAction as CFString)
         } else {
             postKey(36, flags: [], to: pid)   // Return
         }
+        // Gone from its composer, it was sent. Another conversation's is empty as well, and one that
+        // can't be read says nothing: the app has quit, or drawn it afresh.
         var sent = false
         for attempt in 0..<14 {
             try? await Task.sleep(for: .milliseconds(150))
-            if isEmpty(value(of: field)) { sent = true; break }
-            // A key sent to the process may not reach the page: once more through the system,
-            // only while Claude is still in front with just our text in the composer.
-            if attempt == 3, await stillOurs(field, pid: pid, holding: text) { postKey(36, flags: [], to: nil) }
+            let left = value(of: field)
+            // The user went there themselves: they stay.
+            if composer.isOnItsPage == false { return .unsure(note: "Claude 切到了别的会话，回答可能没发出") }
+            if let left {
+                if isEmpty(left) { sent = true; break }
+                // A key sent to the process may not reach the page: once more through the system,
+                // only while Claude is still in front with just our text in the composer.
+                if attempt == 3, await stillOurs(composer, pid: pid, holding: text) { postKey(36, flags: [], to: nil) }
+            } else if case .success = await check(app: app, pid: pid, session: target.session) {
+                sent = true
+                break
+            }
         }
         await restore(previous)
-        return sent ? .sent : .failed(note: "回答已在 Claude 输入框里，可能没发出", inComposer: true)
+        return sent ? .sent : .unsure(note: "回答已在 Claude 输入框里，可能没发出")
     }
 
     // MARK: Checks
+
+    /// The app's composer, found on the page of the session it is for.
+    private struct Composer {
+        let field: AXUIElement
+        let page: AXUIElement
+        let session: String
+
+        /// Nil when the page doesn't say: the app is busy, or gone.
+        var isOnItsPage: Bool? { ComposerSender.shows(page, session) }
+    }
+
+    private static func shows(_ page: AXUIElement, _ session: String) -> Bool? {
+        (attribute(page, kAXURLAttribute) as? URL).map { AttentionRule.conversations(at: [$0.absoluteString]).contains(session) }
+    }
 
     private enum Reason: Error {
         case notShown, notFront, otherSession, noComposer, split, typing
@@ -182,22 +216,22 @@ enum ComposerSender {
         }
     }
 
-    /// The composer of the session titled `title`, if the app shows it in front and it is empty.
-    private static func check(app: AXUIElement, pid: pid_t, title: String) async -> Result<AXUIElement, Reason> {
+    /// The composer of `session`, if the app shows it in front and it is empty.
+    private static func check(app: AXUIElement, pid: pid_t, session: String) async -> Result<Composer, Reason> {
         let front = await MainActor.run { NSWorkspace.shared.frontmostApplication?.processIdentifier }
         guard front == pid, let window = element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute)
         else { return .failure(.notFront) }
-        var pages: [String] = []
+        var pages: [AXUIElement] = []
         var composers: [AXUIElement] = []
         walk(window) { element, role in
-            if role == "AXWebArea", let name = attribute(element, kAXTitleAttribute) as? String, !name.isEmpty {
-                pages.append(name)
+            if role == "AXWebArea" {
+                pages.append(element)
             } else if role == "AXTextArea", (attribute(element, "AXDOMClassList") as? [String])?.contains("ProseMirror") == true,
                       !isSideChat(element) {
                 composers.append(element)
             }
         }
-        guard pages.contains(where: { isPage($0, of: title) }) else {
+        guard let page = pages.first(where: { shows($0, session) == true }) else {
             return .failure(pages.isEmpty ? .noComposer : .otherSession)
         }
         // A second session side by side: which composer is whose can't be told.
@@ -208,14 +242,7 @@ enum ComposerSender {
             RealSendLog.write("composer not empty: \(describe(composer))")
             return .failure(.typing)
         }
-        return .success(composer)
-    }
-
-    /// "<title> - Claude Code": a page's title less the app's own suffix.
-    private static func isPage(_ page: String, of title: String) -> Bool {
-        if page == title { return true }
-        guard let dash = page.range(of: " - ", options: .backwards) else { return false }
-        return page[..<dash.lowerBound] == title
+        return .success(Composer(field: composer, page: page, session: session))
     }
 
     /// The side-chat panel has a composer of its own (labelled 支线对话提示词, the session's own
@@ -253,10 +280,13 @@ enum ComposerSender {
     // MARK: Typing
 
     /// Through Accessibility: focus the composer and replace its (empty) selection, which
-    /// Chromium turns into an ordinary text insertion the editor sees.
-    private static func insert(_ text: String, into field: AXUIElement) -> Bool {
+    /// Chromium turns into an ordinary text insertion the editor sees. Whether the words then stood
+    /// there; nil when its page had gone and none were put in.
+    private static func insert(_ text: String, into composer: Composer) -> Bool? {
+        let field = composer.field
         AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         usleep(80_000)
+        guard composer.isOnItsPage == true else { return nil }
         AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString)
         for _ in 0..<6 {
             usleep(60_000)
@@ -266,31 +296,40 @@ enum ComposerSender {
     }
 
     /// The fallback: the text on the pasteboard and ⌘V into the focused composer. The user's
-    /// clipboard is put back afterwards.
-    private static func paste(_ text: String, into field: AXUIElement, pid: pid_t) async -> Bool {
-        let saved = await MainActor.run { () -> [[String: Data]] in
+    /// clipboard is put back afterwards, unless they copied something meanwhile: that is theirs,
+    /// neither pasted nor replaced. What they copied on the phone can't be put back. Whether ⌘V was
+    /// pressed.
+    private static func paste(_ text: String, into composer: Composer, pid: pid_t) async -> Bool {
+        let field = composer.field
+        let canPutBack = await ClipboardManager.shared.lend()
+        guard isEmpty(value(of: field)), composer.isOnItsPage == true else { return false }
+        let (saved, ours) = await MainActor.run { () -> ([[String: Data]], Int) in
             let board = NSPasteboard.general
-            let copies = (board.pasteboardItems ?? []).map { item -> [String: Data] in
+            let copies = (canPutBack ? board.pasteboardItems ?? [] : []).map { item -> [String: Data] in
                 var copy: [String: Data] = [:]
                 for type in item.types { if let data = item.data(forType: type) { copy[type.rawValue] = data } }
                 return copy
             }
-            board.clearContents()
+            board.prepareForNewContents(with: .currentHostOnly)
             board.setString(text, forType: .string)
-            return copies
+            ClipboardManager.shared.ownWrite()
+            return (copies, board.changeCount)
         }
         AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         try? await Task.sleep(for: .milliseconds(80))
-        postKey(9, flags: .maskCommand, to: pid)   // V
-        var ok = false
+        let isThere = composer.isOnItsPage == true
+        if isThere { postKey(9, flags: .maskCommand, to: pid) }   // V
         for attempt in 0..<10 {
             try? await Task.sleep(for: .milliseconds(80))
-            if normalized(value(of: field)) == normalized(text) { ok = true; break }
-            if attempt == 4, await stillOurs(field, pid: pid, holding: "") { postKey(9, flags: .maskCommand, to: nil) }
+            guard composer.isOnItsPage == true, normalized(value(of: field)) != normalized(text) else { break }
+            if attempt == 4, NSPasteboard.general.changeCount == ours, await stillOurs(composer, pid: pid, holding: "") {
+                postKey(9, flags: .maskCommand, to: nil)
+            }
         }
         try? await Task.sleep(for: .milliseconds(150))
         await MainActor.run {
             let board = NSPasteboard.general
+            guard board.changeCount == ours else { return }
             board.clearContents()
             let items = saved.map { copy -> NSPasteboardItem in
                 let item = NSPasteboardItem()
@@ -298,8 +337,9 @@ enum ComposerSender {
                 return item
             }
             if !items.isEmpty { board.writeObjects(items) }
+            ClipboardManager.shared.ownWrite()
         }
-        return ok
+        return isThere
     }
 
     /// A key straight to Claude's process, or with no `pid` through the system to the app in
@@ -313,12 +353,12 @@ enum ComposerSender {
         }
     }
 
-    /// Claude still in front, with focus in this composer and nothing in it but `text`.
-    private static func stillOurs(_ field: AXUIElement, pid: pid_t, holding text: String) async -> Bool {
+    /// Claude still in front on this session, with focus in its composer and nothing in it but `text`.
+    private static func stillOurs(_ composer: Composer, pid: pid_t, holding text: String) async -> Bool {
         let front = await MainActor.run { NSWorkspace.shared.frontmostApplication?.processIdentifier }
         let app = AXUIElementCreateApplication(pid)
-        guard front == pid, let focused = element(app, kAXFocusedUIElementAttribute), CFEqual(focused, field) else { return false }
-        return normalized(value(of: field)) == normalized(text)
+        guard front == pid, let focused = element(app, kAXFocusedUIElementAttribute), CFEqual(focused, composer.field) else { return false }
+        return normalized(value(of: composer.field)) == normalized(text) && composer.isOnItsPage == true
     }
 
     // MARK: Buttons by the composer
@@ -406,7 +446,7 @@ enum RealSendLog {
         let stamp = ISO8601DateFormatter().string(from: Date())
         let data = Data("\(stamp) \(line)\n".utf8)
         if let handle = try? FileHandle(forWritingTo: file) {
-            handle.seekToEndOfFile(); handle.write(data); try? handle.close()
+            handle.seekToEndOfFile(); try? handle.write(contentsOf: data); try? handle.close()
         } else {
             try? data.write(to: file)
         }

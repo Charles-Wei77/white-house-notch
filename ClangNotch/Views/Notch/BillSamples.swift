@@ -52,7 +52,7 @@ enum BillSamples {
             handoff("f", "verify", "验收", "orbit-api", [("sent", ""), ("failed", "AuthChecks")]),
         ].compactMap { $0 }
         let now = ISO8601DateFormatter().date(from: "2026-11-30T15:00:00-05:00") ?? Date()
-        return HandoffLedger.lines(all, now: now) { _ in .none }["sample"] ?? []
+        return HandoffLedger.lines(all, now: now)["sample"] ?? []
     }
 
     static let plan = card(#"{"id":28,"kind":"ask","title":"把退款数据接进周报","text":"计划\n1. 给报表加「退款」一列 | reports/refunds.py\n2. 周报模板多一行退款 | report/weekly.md.j2\n3. 拿上周的数据重出一遍周报核对 | 只读，不发布\n不动：历史数据、已发布的周报\n概括：改 2 个文件，重出一遍上周周报核对","options":["批准","驳回"],"recommend":0,"rule":"ledger-reports 财务周报"}"#)

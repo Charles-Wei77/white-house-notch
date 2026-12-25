@@ -1,8 +1,56 @@
 import Foundation
+import os
 
 @main
 struct HookHTTPServerChecks {
+    /// A port nothing has now, and whether something on this Mac answers there.
+    static func freePort() -> UInt16 {
+        for port in UInt16.random(in: 40_000..<50_000)... where !answers(port) { return port }
+        preconditionFailure("no free port")
+    }
+
+    static func answers(_ port: UInt16) -> Bool {
+        let end = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(end) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(end, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
+        }
+    }
+
+    static func wait(_ seconds: Double, until done: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if done() { return true }
+            usleep(50_000)
+        }
+        return done()
+    }
+
+    /// The app started while a copy under test had its port: it listens once that copy is gone.
+    static func checkTakenPort() {
+        let port = freePort(), copy = HookHTTPServer(), app = HookHTTPServer(), second = HookHTTPServer()
+        copy.start(port: port, untilFree: false)
+        precondition(wait(3) { answers(port) })
+        let taken = OSAllocatedUnfairLock(initialState: 0)
+        app.onError = { _ in taken.withLock { $0 += 1 } }
+        second.onError = { _ in taken.withLock { $0 += 1 } }
+        second.start(port: port, untilFree: false)
+        app.start(port: port, untilFree: true)
+        precondition(wait(3) { taken.withLock { $0 } >= 2 }, "Both hear that the port is taken")
+        copy.stop()
+        precondition(wait(5) { answers(port) }, "The app takes the port once it is free")
+        app.stop()
+        precondition(wait(3) { !answers(port) }, "The copy under test did not wait for it, and stopped is stopped")
+        usleep(1_300_000)
+        precondition(!answers(port))
+    }
+
     static func main() {
+        checkTakenPort()
         func head(_ lines: String...) -> String { lines.joined(separator: "\r\n") }
         func accepts(_ header: String) -> Bool {
             if case .accept = HookHTTPServer.verdict(forHeader: header) { return true }

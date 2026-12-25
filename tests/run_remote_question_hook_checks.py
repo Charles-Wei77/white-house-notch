@@ -1,13 +1,14 @@
 """Exercise the installed hook script's jq and Python paths without a network request."""
 import json
 import os
-from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 import time
+from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 source = (root / "ClangNotch/Core/ClaudeCode/RemoteClaudeManager.swift").read_text()
@@ -47,3 +48,55 @@ with tempfile.TemporaryDirectory(prefix="clangnotch-hook-checks-") as folder:
                 assert body["tool_input"] == {"command": "x" * 200}
                 assert "tool_output" not in body
         print(f"PASS: {'jq' if use_jq else 'Python'} hook preserves questions and descriptions; ordinary tool fields stay trimmed")
+
+
+# The two commands that put the entries into a host's settings, in a home of their own: read and
+# written over ssh a while apart, so what is saved there meanwhile must not be written over.
+checksum = source.split('let checksum = #"', 1)[1].split('"#', 1)[0]
+reads, writes = [
+    re.sub(r"\\\n\s*", "", re.sub(r'\\\(L\("[^"]*", "([^"]*)", "[^"]*"\)\)', r"\1", command.split('"""', 1)[0]))
+    .replace(r"\(Self.checksum)", checksum)
+    .replace(r"\(remoteScriptPath)", "~/.claude/hook.sh")
+    for command in source.split('try await ssh(host, command: """\n')[1:3]
+]
+new = json.dumps({"hooks": {"Stop": []}, "kept": "设置"}, ensure_ascii=False).encode()
+
+
+def install(shell, home, meanwhile=None, sent=new):
+    env = dict(os.environ, HOME=str(home))
+    out = subprocess.run([shell, "-c", reads], input=b"#!/bin/sh\n", env=env, check=True, capture_output=True).stdout.decode()
+    at, seen, was = (out + "\n\n").split("\n", 2)
+    assert at == str(home)
+    if meanwhile:
+        meanwhile()
+    command = writes.replace(r"\(data.count)", str(len(new))).replace(r"\(read)", seen)
+    assert r"\(" not in reads + command, "Something of the command isn't filled in here"
+    result = subprocess.run([shell, "-c", command], input=sent, env=env, check=False, capture_output=True)
+    assert not (home / ".claude/settings.json.clangnotch-tmp").exists(), "The upload is not left lying about"
+    return was.strip(), result.returncode
+
+
+def check_install(shell):
+    with tempfile.TemporaryDirectory(prefix="clangnotch-remote-settings-") as folder:
+        home = Path(folder)
+        settings = home / ".claude/settings.json"
+        assert install(shell, home) == ("", 0) and settings.read_bytes() == new, "The first settings of a host"
+        settings.write_text('{"mine": 1}')
+        settings.chmod(0o600)
+        assert install(shell, home) == ('{"mine": 1}', 0) and settings.read_bytes() == new
+        assert settings.stat().st_mode & 0o777 == 0o600, "Its permissions stay"
+        assert (home / ".claude/settings.json.clangnotch-bak").read_text() == '{"mine": 1}'
+        assert install(shell, home, lambda: settings.write_text('{"mine": 2}'))[1] == 5
+        assert settings.read_text() == '{"mine": 2}', "Saved between the reading and the writing: left as it is"
+        assert install(shell, home, sent=new[:9])[1] == 4 and settings.read_text() == '{"mine": 2}', "Cut short"
+        settings.unlink()
+        assert install(shell, home, lambda: settings.write_text('{"mine": 3}'))[1] == 5 and settings.read_text() == '{"mine": 3}'
+        dotfile = home / "dotfile.json"
+        settings.rename(dotfile)
+        settings.symlink_to(dotfile)
+        assert install(shell, home)[1] == 0 and settings.is_symlink() and dotfile.read_bytes() == new, "A dotfiles link stays one"
+
+
+for shell in ["/bin/sh", "/bin/dash"]:
+    check_install(shell)
+print("PASS: a host's settings are replaced whole, and only while they are the ones that were read")

@@ -40,9 +40,14 @@ final class TypingSounds: ObservableObject {
 
     private var input: TypingSoundInput?
     private let shortcut = TypingSoundShortcut()
-    private var outputListener: AudioObjectPropertyListenerBlock?
+    private var watchingOutput = false
     /// The output whose mute and volume are listened to.
-    private var levelWatch: (device: AudioObjectID, listener: AudioObjectPropertyListenerBlock)?
+    private var levelWatch: AudioObjectID?
+    /// A function, not a block (`AudioMixerManager.outputChanged`).
+    nonisolated private static let soundChanged: AudioObjectPropertyListenerProc = { _, _, _, _ in
+        Task { @MainActor in TypingSounds.shared.outputChanged() }
+        return noErr
+    }
 
     private init() {
         shortcut.pressed = { [weak self] in self?.toggle() }
@@ -146,27 +151,23 @@ final class TypingSounds: ObservableObject {
 
     /// Hears of `device`'s mute and volume changing, and no longer of the one before.
     private func watchLevel(of device: AudioObjectID?) {
-        guard device != levelWatch?.device else { return }
+        guard device != levelWatch else { return }
         var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute,
                                                  mScope: kAudioDevicePropertyScopeOutput,
                                                  mElement: kAudioObjectPropertyElementMain)
         let selectors = [kAudioDevicePropertyMute, kAudioHardwareServiceDeviceProperty_VirtualMainVolume]
-        if let (old, listener) = levelWatch {
+        if let old = levelWatch {
             for selector in selectors {
                 address.mSelector = selector
-                AudioObjectRemovePropertyListenerBlock(old, &address, .main, listener)
+                AudioObjectRemovePropertyListener(old, &address, Self.soundChanged, nil)
             }
-            levelWatch = nil
         }
+        levelWatch = device
         guard let device else { return }
-        let listener: AudioObjectPropertyListenerBlock = { _, _ in
-            Task { @MainActor in TypingSounds.shared.outputChanged() }
-        }
         for selector in selectors {
             address.mSelector = selector
-            AudioObjectAddPropertyListenerBlock(device, &address, .main, listener)
+            AudioObjectAddPropertyListener(device, &address, Self.soundChanged, nil)
         }
-        levelWatch = (device, listener)
     }
 
     /// The default output: its UID, its name as macOS shows it, and what it is.
@@ -206,22 +207,17 @@ final class TypingSounds: ObservableObject {
     /// Hears of the sound output changing, while the sounds are on.
     private func watchOutput(_ watch: Bool) {
         let system = AudioObjectID(kAudioObjectSystemObject)
-        if watch, outputListener == nil {
-            let listener: AudioObjectPropertyListenerBlock = { _, _ in
-                Task { @MainActor in TypingSounds.shared.outputChanged() }
-            }
-            guard AudioObjectAddPropertyListenerBlock(system, &Self.defaultOutputAddress, .main, listener) == noErr
-            else { return }
-            outputListener = listener
-        } else if !watch, let listener = outputListener {
-            AudioObjectRemovePropertyListenerBlock(system, &Self.defaultOutputAddress, .main, listener)
-            outputListener = nil
+        if watch, !watchingOutput {
+            watchingOutput = AudioObjectAddPropertyListener(system, &Self.defaultOutputAddress, Self.soundChanged, nil) == noErr
+        } else if !watch, watchingOutput {
+            AudioObjectRemovePropertyListener(system, &Self.defaultOutputAddress, Self.soundChanged, nil)
+            watchingOutput = false
         }
     }
 
     private func outputChanged() {
         // Without a sound or the permission there is nothing to start, and no reason to ask again.
-        guard outputListener != nil, status == .on || status == .paused else { return }
+        guard watchingOutput, status == .on || status == .paused else { return }
         listen()
     }
 
@@ -404,13 +400,12 @@ final class TypingSoundOutput {
     }
 }
 
-/// A listen-only tap for key and mouse-button presses, on a thread of its own: the main
-/// thread isn't woken for every key, and a busy main thread doesn't delay the sound.
+/// Key and mouse-button presses, only listened to. Not on the main thread: that one isn't woken for
+/// every key, and busy it doesn't delay the sound.
 final class TypingSoundInput {
     private let mixer: TypingSoundMixer
     private let output: TypingSoundOutput
-    private var tap: CFMachPort?
-    private var runLoop: CFRunLoop?
+    private var tap: EventTap?
     init(mixer: TypingSoundMixer, output: TypingSoundOutput) {
         self.mixer = mixer
         self.output = output
@@ -418,61 +413,21 @@ final class TypingSoundInput {
 
     /// False when macOS refuses the tap (no permission). Already listening, it stays as it is.
     func start() -> Bool {
-        guard tap == nil else { return true }
-        // No `.flagsChanged`: the modifiers make no sound.
-        let types: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
-        let mask = types.reduce(CGEventMask(0)) { $0 | 1 << $1.rawValue }
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: mask,
-            callback: { _, type, event, context in
-                if let context {
-                    Unmanaged<TypingSoundInput>.fromOpaque(context).takeUnretainedValue().handle(type, event)
-                }
-                return Unmanaged.passUnretained(event)
-            },
-            userInfo: Unmanaged.passUnretained(self).toOpaque()),
-              let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
-        else { return false }
-        self.tap = tap
-        let ready = DispatchSemaphore(value: 0)
-        // The thread holds on to `self` until its run loop stops, past a callback still running.
-        let thread = Thread { [self] in
-            runLoop = CFRunLoopGetCurrent()
-            CFRunLoopAddSource(runLoop, source, .commonModes)
-            ready.signal()
-            CFRunLoopRun()
+        if tap == nil {
+            // No `.flagsChanged`: the modifiers make no sound.
+            let types: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+            tap = EventTap("TypingSounds", at: .cgSessionEventTap, options: .listenOnly,
+                           mask: types.reduce(0) { $0 | 1 << $1.rawValue }) { [mixer, output] type, event in
+                mixer.trigger(type == .keyDown ? .forKey(Int(event.getIntegerValueField(.keyboardEventKeycode))) : .mouse)
+                output.touch()
+                return event
+            }
         }
-        thread.name = "TypingSounds"
-        thread.qualityOfService = .userInteractive
-        thread.start()
-        ready.wait()
-        CGEvent.tapEnable(tap: tap, enable: true)
-        return true
+        return tap != nil
     }
 
     func stop() {
-        guard let tap else { return }
-        CGEvent.tapEnable(tap: tap, enable: false)
-        CFMachPortInvalidate(tap)
-        if let runLoop { CFRunLoopStop(runLoop) }
-        self.tap = nil
-    }
-
-    private func handle(_ type: CGEventType, _ event: CGEvent) {
-        switch type {
-        case .tapDisabledByTimeout, .tapDisabledByUserInput:
-            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
-        case .keyDown:
-            play(.forKey(Int(event.getIntegerValueField(.keyboardEventKeycode))))
-        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            play(.mouse)
-        default:
-            break
-        }
-    }
-
-    private func play(_ kind: TypingSoundKind) {
-        mixer.trigger(kind)
-        output.touch()
+        tap?.stop()
+        tap = nil
     }
 }

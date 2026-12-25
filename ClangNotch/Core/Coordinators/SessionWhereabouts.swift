@@ -1,9 +1,32 @@
 import AppKit
 
-/// Where a listed session is, whichever agent it is, and the way there: the notch's cards, its
-/// list, its badges and the brief all go by this one.
+/// A listed session, whichever agent it is: what it is called, where it is, and the way there. The
+/// notch's cards, its list, its badges and the brief all go by this one.
 @MainActor
 enum SessionWhereabouts {
+    /// What its row calls it; nil while it has no name.
+    static func name(_ agent: AgentKind, _ sessionId: String) -> String? {
+        let name: String? = switch agent {
+        case .claude: ClaudeCodeManager.shared.sessionStates[sessionId]?.name
+        case .codex: CodexManager.shared.threadNames[sessionId]
+        case .gemini: GeminiManager.shared.availableSessions.first { $0.id == sessionId }?.title
+        }
+        return name.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The path it works in; empty when it has none.
+    static func path(_ agent: AgentKind, _ sessionId: String) -> String {
+        switch agent {
+        case .claude: ClaudeCodeManager.shared.availableSessions.first { $0.id == sessionId }?.workspacePath ?? ""
+        case .codex: CodexManager.shared.availableSessions.first { $0.id == sessionId }?.cwd ?? ""
+        case .gemini: GeminiManager.shared.availableSessions.first { $0.id == sessionId }?.cwd ?? ""
+        }
+    }
+
+    static func folder(_ agent: AgentKind, _ sessionId: String) -> SessionFolder {
+        SessionFolder(path: path(agent, sessionId))
+    }
+
     /// Where opening the session goes: its terminal, desktop app or editor.
     static func destination(_ agent: AgentKind, _ sessionId: String) -> SessionAppDestination? {
         switch agent {
@@ -17,6 +40,34 @@ enum SessionWhereabouts {
             return CodexManager.shared.appDestination(for: session)
         case .gemini:
             return GeminiManager.shared.destination(for: sessionId)
+        }
+    }
+
+    static func isListed(_ agent: AgentKind, _ sessionId: String) -> Bool {
+        switch agent {
+        case .claude: ClaudeCodeManager.shared.availableSessions.contains { $0.id == sessionId }
+        case .codex: CodexManager.shared.availableSessions.contains { $0.id == sessionId }
+        case .gemini: GeminiManager.shared.availableSessions.contains { $0.id == sessionId }
+        }
+    }
+
+    static func isWorking(_ agent: AgentKind, _ sessionId: String) -> Bool {
+        let standing = switch agent {
+        case .claude: ClaudeCodeManager.shared.sessionStates[sessionId]?.standing
+        case .codex: CodexManager.shared.sessionStates[sessionId]?.standing
+        case .gemini: GeminiManager.shared.sessionStates[sessionId]?.standing
+        }
+        return standing == .working
+    }
+
+    /// The session as the brief's items name it.
+    static func briefId(_ agent: AgentKind, _ sessionId: String) -> String {
+        switch agent {
+        case .claude:
+            "claude:" + (ClaudeCodeManager.shared.availableSessions.first { $0.id == sessionId }
+                .flatMap(ClaudeCodeManager.shared.conversationId(for:)) ?? sessionId)
+        case .codex: "codex:" + sessionId
+        case .gemini: "gemini:" + sessionId
         }
     }
 
@@ -51,7 +102,7 @@ enum SessionWhereabouts {
         switch agent {
         case .claude:
             guard let session = ClaudeCodeManager.shared.availableSessions.first(where: { $0.id == sessionId }) else { return false }
-            opened = ClaudeCodeManager.shared.focusIDE(for: session, onlyIfFound: onlyIfFound)
+            opened = await ClaudeCodeManager.shared.focusIDE(for: session, onlyIfFound: onlyIfFound)
         case .codex:
             guard let session = CodexManager.shared.availableSessions.first(where: { $0.id == sessionId }) else { return false }
             opened = await CodexManager.shared.focusApp(for: session, onlyIfFound: onlyIfFound)

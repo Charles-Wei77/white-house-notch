@@ -32,9 +32,12 @@ final class SoftwareVolume {
     private var building = false
     /// A tap that couldn't be made isn't retried for the same setup (no permission, say).
     private var failedKey: String?
-    private var deviceListener: AudioObjectPropertyListenerBlock?
-    private var keyTap: CFMachPort?
-    private var keyTapSource: CFRunLoopSource?
+    /// A function, not a block (`AudioMixerManager.outputChanged`).
+    nonisolated private static let audioChanged: AudioObjectPropertyListenerProc = { _, _, _, _ in
+        Task { @MainActor in SoftwareVolume.shared.apply() }
+        return noErr
+    }
+    private var keyTap: EventTap?
     /// The output the keys are taken for, kept current by `apply()` so the key tap can decide
     /// without asking CoreAudio on every event.
     private var keyTarget: String?
@@ -53,15 +56,11 @@ final class SoftwareVolume {
     func start() {
         guard !running else { return }
         running = true
-        let listener: AudioObjectPropertyListenerBlock = { _, _ in
-            Task { @MainActor in SoftwareVolume.shared.apply() }
-        }
         var address = Self.defaultOutputAddress
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
+        AudioObjectAddPropertyListener(AudioObjectID(kAudioObjectSystemObject), &address, Self.audioChanged, nil)
         // Helpers of excluded apps that start later must be left out of the tap too.
         var processes = Self.processListAddress
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &processes, .main, listener)
-        deviceListener = listener
+        AudioObjectAddPropertyListener(AudioObjectID(kAudioObjectSystemObject), &processes, Self.audioChanged, nil)
         startKeyTap()
         apply()
     }
@@ -82,13 +81,10 @@ final class SoftwareVolume {
     func stop() {
         guard running else { return }
         running = false
-        if let deviceListener {
-            var address = Self.defaultOutputAddress
-            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, deviceListener)
-            var processes = Self.processListAddress
-            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &processes, .main, deviceListener)
-        }
-        deviceListener = nil
+        var address = Self.defaultOutputAddress
+        AudioObjectRemovePropertyListener(AudioObjectID(kAudioObjectSystemObject), &address, Self.audioChanged, nil)
+        var processes = Self.processListAddress
+        AudioObjectRemovePropertyListener(AudioObjectID(kAudioObjectSystemObject), &processes, Self.audioChanged, nil)
         stopKeyTap()
         apply()
     }
@@ -116,62 +112,47 @@ final class SoftwareVolume {
 
     private func startKeyTap() {
         guard keyTap == nil else { return }
-        let mask = CGEventMask(1 << NX_SYSDEFINED)
-        guard let tap = CGEvent.tapCreate(
-            tap: .cghidEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: { _, type, event, _ in
-                // Main run loop, so on the main thread.
-                MainActor.assumeIsolated { SoftwareVolume.shared.handle(type, event) }
-            },
-            userInfo: nil
-        ) else {
-            debugLog("[SoftwareVolume] key tap failed (Accessibility?)")
-            return
+        keyTap = EventTap("VolumeKeys", at: .cghidEventTap, options: .defaultTap, mask: CGEventMask(1 << NX_SYSDEFINED)) { _, event in
+            // Media keys are subtype 8. Every press and release of the mouse comes by too, as subtype 7.
+            guard let key = NSEvent(cgEvent: event), key.subtype.rawValue == 8 else { return event }
+            let (data, modifiers) = (key.data1, key.modifierFlags)
+            // By the main run loop, not the main queue: that one stands still for as long as a
+            // question asked from a Task is up, and every app's keys and pointer with it.
+            var taken = false
+            let answered = DispatchSemaphore(value: 0)
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+                taken = MainActor.assumeIsolated { SoftwareVolume.shared.takes(data, modifiers) }
+                answered.signal()
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+            answered.wait()
+            return taken ? nil : event
         }
-        guard let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
-            CFMachPortInvalidate(tap)
-            return
-        }
-        keyTap = tap
-        keyTapSource = source
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
+        if keyTap == nil { debugLog("[SoftwareVolume] key tap failed (Accessibility?)") }
     }
 
     private func stopKeyTap() {
-        if let keyTap { CGEvent.tapEnable(tap: keyTap, enable: false); CFMachPortInvalidate(keyTap) }
-        if let keyTapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), keyTapSource, .commonModes) }
+        keyTap?.stop()
         keyTap = nil
-        keyTapSource = nil
     }
 
-    private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let keyTap { CGEvent.tapEnable(tap: keyTap, enable: true) }
-            return Unmanaged.passUnretained(event)
-        }
-        // Media keys: subtype 8, key in the high half of data1, 0xA down / 0xB up after it.
-        guard let ns = NSEvent(cgEvent: event), ns.subtype.rawValue == 8 else {
-            return Unmanaged.passUnretained(event)
-        }
-        let key = (ns.data1 & 0xFFFF_0000) >> 16
-        let isDown = (ns.data1 & 0xFF00) >> 8 == 0xA
-        let isRepeat = ns.data1 & 0x1 != 0
+    /// A media key: which one in the high half of `data`, 0xA down / 0xB up after it. Taken, macOS
+    /// doesn't get it.
+    private func takes(_ data: Int, _ modifiers: NSEvent.ModifierFlags) -> Bool {
+        let key = (data & 0xFFFF_0000) >> 16
+        let isDown = (data & 0xFF00) >> 8 == 0xA
+        let isRepeat = data & 0x1 != 0
         // A running Key Test takes every key, these too: lit, not applied.
-        if KeyTester.shared.mediaKey(key, isDown: isDown) { return nil }
+        if KeyTester.shared.mediaKey(key, isDown: isDown) { return true }
         guard let uid = keyTarget, [Self.soundUp, Self.soundDown, Self.mute].contains(key) else {
             // Outputs and displays macOS can set itself: with 볼륨, 밝기 표시 바꾸기 on the 조절창
             // sets them, so no system banner; off, the key goes to macOS as usual.
-            guard AppSettings.shared.centerSystemBanners else { return Unmanaged.passUnretained(event) }
-            let fine = ns.modifierFlags.isSuperset(of: [.option, .shift])
-            return SystemControlOSD.shared.handleKey(key, isDown: isDown, isRepeat: isRepeat, fine: fine)
-                ? nil : Unmanaged.passUnretained(event)
+            return AppSettings.shared.centerSystemBanners
+                && SystemControlOSD.shared.handleKey(key, isDown: isDown, isRepeat: isRepeat,
+                                                     fine: modifiers.isSuperset(of: [.option, .shift]))
         }
         if isDown && (key != Self.mute || !isRepeat) { pressed(key, for: uid) }
-        return nil
+        return true
     }
 
     /// Brings the tap in line with the output device, the level and the per-app sessions.
@@ -230,7 +211,7 @@ final class SoftwareVolume {
 
     // MARK: - Core Audio
 
-    private static var defaultOutputAddress = AudioObjectPropertyAddress(
+    static var defaultOutputAddress = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDefaultOutputDevice,
         mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 

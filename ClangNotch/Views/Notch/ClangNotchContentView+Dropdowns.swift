@@ -85,9 +85,9 @@ extension ClangNotchContentView {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard showSpeedNotice, notchVM.notchState == .closed else { return }
-                    // 측정이 끝나면 직접 접으므로, 여기 시간제한은 멈춘 측정용 안전장치다.
                     resetClosedJellyReveal()
-                    notchVM.peek(duration: 90)
+                    // What came while the panel was open and still waits goes first.
+                    restorePeek()
                 }
             }
         case .peeking:
@@ -131,7 +131,7 @@ extension ClangNotchContentView {
     /// space, and the monitor repeats the alert while tethering continues.
     func triggerTetherNotice(_ placeName: String) {
         guard notchVM.notchState == .closed, !showQuestionNotice, !showSpeedNotice,
-              !showDecisionNotice, doneNotice == nil else { return }
+              !showDecisionNotice, !decisionWaits, doneNotice == nil else { return }
         tetherPlaceName = placeName
         resetClosedJellyReveal()
         notchVM.peek(duration: nil, additionalHeight: 64)
@@ -168,7 +168,7 @@ extension ClangNotchContentView {
         permissionCenter.close(item)
     }
 
-    private func permissionDropdown(_ item: PermissionRequestItem, expanded: Bool? = nil) -> some View {
+    func permissionDropdown(_ item: PermissionRequestItem, expanded: Bool? = nil) -> some View {
         PermissionDropdownView(
             item: item, position: 1, total: permissionCenter.queue.count, accent: agentAccent(item.agent),
             inTerminal: item.sessionId.flatMap { SessionWhereabouts.destination(item.agent, $0) }?.isTerminal ?? false,
@@ -185,6 +185,8 @@ extension ClangNotchContentView {
             // "In terminal" also brings that terminal forward, where the prompt will be.
             if decision == .terminal, let sessionId = item.sessionId {
                 focusSession(item.agent, sessionId)
+                // From its card in the open panel, which folds behind it.
+                if notchVM.notchState == .open { closeNotch() }
             }
         }
         .id(item.id) // A new request must never inherit the previous scroll position or read state.
@@ -203,13 +205,20 @@ extension ClangNotchContentView {
             mediaNotice = playing
             return true
         }
-        guard notchVM.notchState == .closed, !foldingPeek, !hasNoticeAfter() else { return false }
+        guard notchVM.notchState == .closed, !foldingPeek, !hasNoticeAfter(), !decisionWaits else { return false }
         mediaNotice = playing
         resetClosedJellyReveal()
         notchVM.peek(duration: nil, additionalHeight: peekHeight(for: mediaDropdown(playing), width: mediaNotchWidth),
                      width: mediaNotchWidth)
-        scheduleMediaNoticeDismiss(after: Double(settings.foldSecondsMedia) + Self.peekSettleTime)
+        startMediaClock(after: Double(settings.foldSecondsMedia) + Self.peekSettleTime)
         return true
+    }
+
+    /// As `startDoneClock`.
+    private func startMediaClock(after seconds: Double) {
+        mediaNoticeUntil = Date().addingTimeInterval(seconds)
+        scheduleMediaNoticeDismiss(after: seconds)
+        if notchHovered { mediaNoticeTask?.cancel() }
     }
 
     func scheduleMediaNoticeDismiss(after seconds: Double) {
@@ -296,10 +305,11 @@ extension ClangNotchContentView {
     /// own prompt); the dropdown follows the oldest one still waiting.
     func handlePermissionQueue(_ queue: [PermissionRequestItem]) {
         if let first = queue.first {
-            guard notchVM.notchState != .open else { return }
+            // Behind the open panel too, where its card is in the Agents tab.
             if first.id != shownPermission?.id { NotchSounds.playAttention(for: first.sessionId) }
-            showPermissionNotice = true
             shownPermission = first
+            guard notchVM.notchState != .open else { return }
+            showPermissionNotice = true
             resetClosedJellyReveal()
             notchVM.peek(duration: nil, additionalHeight: peekHeight(for: permissionDropdown(first), width: permissionNotchWidth),
                          width: permissionNotchWidth)
@@ -334,7 +344,7 @@ extension ClangNotchContentView {
             onSign: { autoloop.sign(card, option: $0) },
             onAnnotate: { text in
                 autoloop.annotate(card, text: text)
-                NotchPanel.giveKeyboardBack()
+                typedLineSent()
             },
             onDefer: { autoloop.defer_(card) },
             onWithdraw: { BillWithdrawals.shared.withdraw(card: card, reason: nil) },
@@ -344,6 +354,7 @@ extension ClangNotchContentView {
             onTogglePlan: { autoloop.togglePlan(card) },
             onRemember: autoloop.canRemember(card) ? { autoloop.remember(card) } : nil
         )
+        .id(card.id)
     }
 
     /// The bill on screen got taller or shorter: fit the dropdown to it again.
@@ -353,18 +364,24 @@ extension ClangNotchContentView {
         }
     }
 
+    /// A permission or a bill that waits, shown yet or not: one that came behind the open panel is
+    /// first in line once the panel has folded (`restorePeek`), and what comes during the fold
+    /// doesn't go ahead of it.
+    var decisionWaits: Bool { !permissionCenter.queue.isEmpty || !autoloop.billQueue.isEmpty }
+
     /// Mirrors `handlePermissionQueue`: a new ask card drops the notch the way a Claude
-    /// permission request does; a permission request that is up keeps the dropdown first.
+    /// permission request does; a permission request keeps the dropdown first.
     func handleBillQueue(_ queue: [AutoloopCard]) {
         if let first = queue.first {
-            guard notchVM.notchState != .open, !showPermissionNotice else { return }
+            guard !showPermissionNotice, permissionCenter.queue.isEmpty else { return }
             if first.id != shownBill?.id { NotchSounds.playAttention(for: nil) }
-            showBillNotice = true
             shownBill = first
+            guard notchVM.notchState != .open else { return }
+            showBillNotice = true
             resetClosedJellyReveal()
             // A little spare under the 批示 row, which measures short off screen.
             notchVM.peek(duration: nil, additionalHeight: peekHeight(for: billDropdown(first), width: permissionNotchWidth) + 10,
-                         width: permissionNotchWidth)
+                         width: permissionNotchWidth, upTo: expandedQuestionSize().height)
         } else if showBillNotice {
             if notchVM.notchState == .peeking, !hasNoticeAfter(bill: true) {
                 foldPeek {
@@ -424,14 +441,21 @@ extension ClangNotchContentView {
         } else if showQuestionNotice, let request = codexInputRequest {
             triggerCodexInputNotice(request)
         } else if showSpeedNotice {
+            // 측정이 끝나면 직접 접으므로, 여기 시간제한은 멈춘 측정용 안전장치다.
             notchVM.peek(duration: 90)
         } else if tetherPlaceName != nil {
             notchVM.peek(duration: nil, additionalHeight: 64)
         } else if let doneNotice {
             notchVM.peek(duration: nil, additionalHeight: peekHeight(for: doneDropdown(doneNotice), width: permissionNotchWidth),
                          width: permissionNotchWidth)
-        } else if !pendingDoneNotices.isEmpty {
-            pendingDoneNotices.removeAll { Date().timeIntervalSince($0.at) >= Self.doneNoticeKeep }
+            // Under the card that covered it its time ran on: it starts again.
+            startDoneClock(after: Double(settings.foldSecondsDone))
+        } else if !pendingDoneNotices.isEmpty, ui.isVisible {
+            // Nor one answered, put away or closed by hand while it waited: nothing waits there now.
+            let waiting = Set(waitingOnYou.map(\.sessionId))
+            pendingDoneNotices.removeAll {
+                Date().timeIntervalSince($0.at) >= Self.doneNoticeKeep || !waiting.contains($0.turn.sessionId)
+            }
             if pendingDoneNotices.isEmpty {
                 notchVM.fold()
             } else {
@@ -462,27 +486,43 @@ extension ClangNotchContentView {
         }
     }
 
-    /// A turn that ended: what it leaves to the user comes down, one that is simply done gets the
-    /// tick on the wing (`AttentionRule.finish`).
+    /// A turn that ended: what it leaves to the user rings and comes down, one that is simply done
+    /// gets the tick on the wing (`AttentionRule.finish`). In the open panel its row says it, and
+    /// only what is left to the user still rings.
     func handleCompletedTurn(_ turn: CompletedTurn, _ source: AgentKind) {
-        guard notchVM.notchState != .open else { return }
+        // The program that ran it reads its end itself.
+        guard !isProgram(source, turn.sessionId) else { return }
         let conversation = AttentionGate.conversation(for: source, sessionId: turn.sessionId)
         Task {
             var onScreen: Bool?
             if let conversation { onScreen = await attention.isOnScreen(conversation) }
-            guard notchVM.notchState != .open else { return }
+            let isOpen = notchVM.notchState == .open
+            if isOpen, sessionDetail?.sessionId == turn.sessionId { onScreen = true }
             let finish = AttentionRule.finish(
                 onScreen: onScreen, appInFront: SessionWhereabouts.isAppInFront(source, turn.sessionId),
                 nextStepBox: source == .claude && claudeCodeManager.sessionStates[turn.sessionId]?.endsOnNextStep == true,
-                leavesOpen: turn.leftOpen != nil)
+                ending: turn.ending)
             guard finish != .nothing else {
-                AttentionLog.write("held: done \(turn.id.uuidString.suffix(8)), its conversation is on screen")
+                AttentionLog.write("held: done \(turn.id.uuidString.suffix(8)), "
+                                   + (onScreen == true ? "its conversation is on screen" : "it goes on by itself"))
                 return
             }
-            NotchSounds.playDone(for: turn.sessionId)
+            // A message the user had queued follows in the same moment: what this one asked is answered.
+            guard turn.leftOpen == nil || !SessionWhereabouts.isWorking(source, turn.sessionId) else {
+                AttentionLog.write("held: done \(turn.id.uuidString.suffix(8)), it is at work again")
+                return
+            }
+            let leftToUser = finish != .wing || turn.leftOpen != nil
+            guard leftToUser || !isOpen else { return }
+            if leftToUser {
+                NotchSounds.playAttention(for: turn.sessionId)
+            } else {
+                NotchSounds.playDone(for: turn.sessionId)
+            }
             if settings.doneHapticsEnabled, !NotchSounds.isMuted(turn.sessionId) {
                 TrackpadHaptics.tap(strength: settings.notchHapticStrength)
             }
+            guard !isOpen else { return }
             switch finish {
             case .card: letDownDone(turn, source)
             case .wing: showDoneFlash(source, turn: turn)
@@ -491,12 +531,28 @@ extension ClangNotchContentView {
         }
     }
 
-    /// Now, or in its turn when another dropdown holds the notch.
+    private func isProgram(_ source: AgentKind, _ sessionId: String) -> Bool {
+        switch source {
+        case .claude: claudeCodeManager.sessionStates[sessionId]?.origin?.kind == .program
+        case .codex: codexManager.sessionStates[sessionId]?.isProgram == true
+        case .gemini: geminiManager.sessionStates[sessionId]?.isProgram == true
+        }
+    }
+
+    /// The notch shows again after a full-screen app or Mission Control: a finish that came meanwhile
+    /// comes down now, and one that was down starts its time again.
+    func notchBackOnScreen() {
+        guard !foldingPeek, doneNotice != nil || !pendingDoneNotices.isEmpty else { return }
+        restorePeek()
+    }
+
+    /// Now, or in its turn when another dropdown holds the notch or nobody can see it.
     private func letDownDone(_ turn: CompletedTurn, _ source: AgentKind) {
         let notice = DoneNotice(source: source, turn: turn, projectName: sessionLabel(source, turn.sessionId))
         // Behind another session's finish too: it had only just come down.
         let behindAnotherFinish = doneNotice.map { $0.turn.sessionId != turn.sessionId } == true
-        if showDecisionNotice || showQuestionNotice || showSpeedNotice || tetherPlaceName != nil || behindAnotherFinish {
+        if showDecisionNotice || decisionWaits || showQuestionNotice || showSpeedNotice || tetherPlaceName != nil
+            || behindAnotherFinish || !ui.isVisible {
             pendingDoneNotices.removeAll { $0.turn.sessionId == notice.turn.sessionId }
             pendingDoneNotices.append(notice)
         } else {
@@ -512,7 +568,14 @@ extension ClangNotchContentView {
         notchVM.peek(duration: nil, additionalHeight: peekHeight(for: doneDropdown(notice), width: permissionNotchWidth),
                      width: permissionNotchWidth)
         // 설정 › 노치 › 드롭다운 머무는 시간, from when it is all the way down.
-        scheduleDoneNoticeDismiss(after: Double(settings.foldSecondsDone) + Self.peekSettleTime)
+        startDoneClock(after: Double(settings.foldSecondsDone) + Self.peekSettleTime)
+    }
+
+    /// A pointer that is there already holds the card, as one that comes to it does.
+    private func startDoneClock(after seconds: Double) {
+        doneNoticeUntil = Date().addingTimeInterval(seconds)
+        scheduleDoneNoticeDismiss(after: seconds)
+        if notchHovered { doneNoticeTask?.cancel() }
     }
 
     /// How long a dropdown takes to come all the way down (`notchOpenSpring`); its time to stay
@@ -524,8 +587,19 @@ extension ClangNotchContentView {
         doneNoticeTask = Task {
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
-            await MainActor.run { dismissDoneNotice() }
+            await MainActor.run { endDoneNotice() }
         }
+    }
+
+    /// Its time is up. With a permission, a bill or a question down over it, or the notch hidden for a
+    /// full-screen app, it waits its turn again (`doneNoticeKeep`) instead of going unseen.
+    private func endDoneNotice() {
+        guard let notice = doneNotice, showDecisionNotice || showQuestionNotice || !ui.isVisible else { return dismissDoneNotice() }
+        doneNotice = nil
+        if !pendingDoneNotices.contains(where: { $0.turn.sessionId == notice.turn.sessionId }) {
+            pendingDoneNotices.append(notice)
+        }
+        if !ui.isVisible { restorePeek() }
     }
 
     func dismissDoneNotice() {

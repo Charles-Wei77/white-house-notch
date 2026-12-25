@@ -29,19 +29,71 @@ enum CodexActivityScan {
         while position > 0 {
             if fileSize - position >= scanBudget { return latest }
             let start = position > UInt64(chunkSize) ? position - UInt64(chunkSize) : 0
-            handle.seek(toFileOffset: start)
-            let chunk = handle.readData(ofLength: Int(position - start))
-            var cursor = chunk.count
-            while let newline = lastNewline(in: chunk, before: cursor) {
-                let lineStart = start + UInt64(newline) + 1
-                if take(activityDate(ofLineIn: handle, from: lineStart, to: lineEnd)) { return latest }
-                lineEnd = start + UInt64(newline)
-                cursor = newline
+            // Each block and its lines go when it's done, not when the walk is.
+            let isRecent = autoreleasepool {
+                handle.seek(toFileOffset: start)
+                let chunk = handle.readData(ofLength: Int(position - start))
+                var cursor = chunk.count
+                while let newline = lastNewline(in: chunk, before: cursor) {
+                    let lineStart = start + UInt64(newline) + 1
+                    if take(activityDate(ofLineIn: handle, from: lineStart, to: lineEnd)) { return true }
+                    lineEnd = start + UInt64(newline)
+                    cursor = newline
+                }
+                return false
             }
+            if isRecent { return latest }
             position = start
         }
         _ = take(activityDate(ofLineIn: handle, from: 0, to: lineEnd))
         return latest
+    }
+
+    /// Whether a turn is still open: the newest line that starts or ends one starts it. All of the
+    /// model's work follows such a line in the same file (4,780 turns in 62 days, 2026-12-24), but
+    /// for what a copy of another thread brought along. Looked for as far back as a turn has been
+    /// long: 100 MB, at 1 ms a megabyte.
+    static func isTurnOpen(in file: URL) -> Bool { openTurn(in: file) != nil }
+
+    /// The turn that is still open: its id, empty when its line has none, and what it works under,
+    /// its newest `turn_context`, passed on the way back to its start.
+    static func openTurn(in file: URL) -> (id: String, context: [String: Any]?)? {
+        let marks = ["task_started", "task_complete", "turn_aborted"]
+        var contexts: [[String: Any]] = []
+        let newest = JSONLTail.newest(in: file, holding: (marks + ["turn_context"]).map { "\"type\":\"\($0)\"" }, limit: 4 * scanBudget) { line -> [String: Any]? in
+            guard let payload = line["payload"] as? [String: Any] else { return nil }
+            if line["type"] as? String == "turn_context" { contexts.append(payload) }
+            return marks.contains(payload["type"] as? String ?? "") ? payload : nil
+        }
+        guard let newest, newest["type"] as? String == "task_started" else { return nil }
+        let id = newest["turn_id"] as? String ?? ""
+        return (id, contexts.first { $0["turn_id"] as? String == id })
+    }
+
+    /// The last question an open turn asked, and what has been said to it since, oldest first: the
+    /// call, its output and the user's messages. Empty when it asked nothing.
+    static func question(in file: URL) -> [[String: Any]] {
+        var since: [[String: Any]] = []
+        let asked: [String: Any]?? = newestItem(in: file, holding: ["request_user_input", "\"role\":\"user\"", "\"type\":\"task_started\""]) { item in
+            switch item["type"] as? String {
+            case "task_started": return .some(nil)
+            case "message" where item["role"] as? String == "user": since.append(item)
+            case "function_call", "custom_tool_call":
+                if (item["name"] as? String)?.hasPrefix("request_user_input") == true { return item }
+            default: break
+            }
+            return nil
+        }
+        guard let call = asked ?? nil, let id = call["call_id"] as? String else { return [] }
+        let output = newestItem(in: file, holding: [id]) { item -> [String: Any]?? in
+            guard item["call_id"] as? String == id else { return nil }
+            return .some((item["type"] as? String)?.hasSuffix("_output") == true ? item : nil)
+        } ?? nil
+        return [call] + [output].compactMap { $0 } + since.reversed()
+    }
+
+    private static func newestItem<T>(in file: URL, holding marks: [String], _ read: ([String: Any]) -> T?) -> T? {
+        JSONLTail.newest(in: file, holding: marks, limit: 4 * scanBudget) { ($0["payload"] as? [String: Any]).flatMap(read) }
     }
 
     private static func lastNewline(in data: Data, before end: Int) -> Int? {
@@ -75,6 +127,8 @@ enum CodexActivityScan {
               let eventType = payload["type"] as? String,
               counts(type: type, eventType: eventType, turnID: payload["turn_id"] as? String ?? "",
                      assistant: payload["role"] as? String == "assistant", phase: payload["phase"] as? String ?? ""),
+              // One without its time heads a copy of another thread: a side chat that has had no turn.
+              eventType != "turn_aborted" || payload["completed_at"] is NSNumber,
               let timestamp = json["timestamp"] as? String else { return nil }
         return JSONLDate.parse(timestamp)
     }

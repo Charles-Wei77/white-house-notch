@@ -33,7 +33,7 @@ def line(signature, source=view):
 # Keep the actual views, sizing and timers; agent state and navigation are stubbed.
 dropdowns = (root / "ClangNotch/Views/Notch/AgentDropdownViews.swift").read_text()
 questions = "".join(block(signature, source=dropdowns, indent="") for signature in [
-    "struct DropdownButton:", "struct DismissPill:", "private struct DismissPillOption:",
+    "struct DropdownButton:", "struct DismissPill:", "private struct DismissPillOption:", "@MainActor enum Unsent",
 ])
 questions += '''
 @MainActor final class CodexQuestionLayoutFixture {
@@ -45,13 +45,17 @@ questions += '''
     var questionDismissOpen = false
     var askingSessionOrigin: (label: String, host: String?)? { nil }
     func clearQuestionNotice() {}
+    func putAwayQuestion() {}
     var showPermissionNotice = false
     var showBillNotice = false
+    var decisionWaits = false
     var claudeQuestionAnswer: (([String: Any]) -> Void)? = nil
     var codexQuestionAnswer: (([String: Any]) -> Void)? = nil
     var askingSessionOpenTitle = "Go"
     init(notchVM: NotchViewModel) { self.notchVM = notchVM }
     func goToAskingSession() {}
+    func isAnswered(_ request: ClaudeInputRequest) -> Bool { false }
+    func isAnswered(_ request: CodexInputRequest) -> Bool { false }
     // The 다음 단계 드롭다운 has its own view; this fixture checks the plain question.
     func wrapUpDropdown(_ request: ClaudeInputRequest) -> some View { EmptyView() }
     func peekHeight<V: View>(for view: V, width: CGFloat) -> CGFloat { 0 }
@@ -59,14 +63,16 @@ questions += '''
     // Nothing else holds the dropdown here, so restoring it means closing it.
     func restorePeek() { notchVM.close() }
 '''
-for signature in ["var showDecisionNotice:", "var questionScale:", "let codexGlowColor"]:
+for signature in ["var showDecisionNotice:", "var questionScale:", "var questionDown:", "let codexGlowColor"]:
     questions += line(signature)
+questions += block("func forThisQuestion(").replace("== questionDown", "== self.questionDown")
 for signature in ["var questionNoticeColor:",
                   "var questionContent:", "var plainQuestionContent:",
                   "struct QuestionOptionsView:"]:
-    questions += block(signature).replace("{ goToAskingSession() }", "{ self.goToAskingSession() }")
+    questions += (block(signature).replace("{ goToAskingSession() }", "{ self.goToAskingSession() }")
+                  .replace("isAnswered: isAnswered(", "isAnswered: self.isAnswered("))
 questions += (block("var questionHeader:")
-              .replace("dismissQuestionNotice()", "self.dismissQuestionNotice()")
+              .replace("putAwayQuestion()", "self.putAwayQuestion()")
               .replace("clearQuestionNotice()", "self.clearQuestionNotice()")
               .replace("$questionDismissOpen", "Binding(get: { self.questionDismissOpen }, set: { self.questionDismissOpen = $0 })"))
 for signature in ["func triggerCodexInputNotice(", "func triggerClaudeInputNotice(",
@@ -102,9 +108,9 @@ struct SessionDetailTarget: Equatable {
     let sessionId: String
 }
 @MainActor final class TallyFixture {
-    struct Manager {
+    struct Manager<State> {
         var sessionsWaitingOnYou: [FixtureSession] = []
-        var sessionStates: [String: ClaudeCodeState] = [:]
+        var sessionStates: [String: State] = [:]
     }
     struct Settings {
         var showSourceClaudeCode = true
@@ -119,9 +125,9 @@ struct SessionDetailTarget: Equatable {
         }
         var rows: [String: Row] = [:]
     }
-    var claudeCodeManager = Manager()
-    var codexManager = Manager()
-    var geminiManager = Manager()
+    var claudeCodeManager = Manager<ClaudeCodeState>()
+    var codexManager = Manager<CodexState>()
+    var geminiManager = Manager<GeminiState>()
     var settings = Settings()
     var unseen = Unseen()
 '''
@@ -155,6 +161,7 @@ struct FixtureSession { let id: String }
         var state = CodexState()
         var sessionStates: [String: CodexState] = [:]
         var pendingInputRequests: [CodexInputRequest] = []
+        var sessionsNeedingPermission: [Int] = []
         var availableSessions: [FixtureSession] = []
         var hasAnySessionActivity: Bool { state.isActive || sessionStates.values.contains { $0.isActive } }
         var workingCount: Int { sessionStates.values.filter { $0.standing == .working }.count }
@@ -195,7 +202,7 @@ for signature in ["static let wingLabelCap", "static let besideIconSize",
                   "let codexBrightColor", "let codexIndicatorColor"]:
     questions += line(signature)
 for signature in ["struct WingTool {", "static func wingCountWidth(", "static func signWidth(",
-                  "var claudeHasRealActivity:", "var codexHasRealActivity:",
+                  "var claudeHasRealActivity:", "var claudeHasActivity:", "var codexHasRealActivity:",
                   "var geminiHasRealActivity:", "func glow(", "var isClaudeQuestionWait:",
                   "var isCodexQuestionWait:", "var hasPermissionNeeded:", "var showsDone:"]:
     questions += block(signature)
@@ -223,6 +230,7 @@ with tempfile.TemporaryDirectory(prefix="clangnotch-layout-checks-") as folder:
         str(root / "ClangNotch/Models/CodexModels.swift"),
         str(root / "ClangNotch/Models/AgentInputModels.swift"),
         str(root / "ClangNotch/Models/ClaudeCodeModels.swift"),
+        str(root / "ClangNotch/Models/JSONLLineBuffer.swift"),
         str(root / "ClangNotch/Models/GeminiModels.swift"),
         str(root / "ClangNotch/Views/Notch/NotchShape.swift"),
         str(root / "ClangNotch/Views/Notch/DoneCheckmarkView.swift"),

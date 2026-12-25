@@ -395,7 +395,7 @@ final class AirPodsLidWatcher: NSObject, CBCentralManagerDelegate {
         let line = "\(time) \(text)\n"
         if let handle = try? FileHandle(forWritingTo: file) {
             handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
+            try? handle.write(contentsOf: Data(line.utf8))
             try? handle.close()
         } else {
             try? Data(line.utf8).write(to: file)

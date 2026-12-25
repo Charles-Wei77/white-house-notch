@@ -36,15 +36,20 @@ enum AttentionRule {
         case nothing
     }
 
-    /// Only a turn that leaves something to the user comes down (`leavesOpen`: 没收尾, a closing
-    /// question). One that is simply done never does, whoever started it: 收尾的不弹出 (the user,
-    /// 2026-12-21, after an evening of 31 cards of which 6 wanted them). The conversation they have
-    /// open says nothing. `onScreen` is nil when it can't be told which conversation shows (a
-    /// terminal, an editor, Antigravity): with that app in front the wing is enough.
-    static func finish(onScreen: Bool?, appInFront: Bool, nextStepBox: Bool, leavesOpen: Bool) -> Finish {
+    /// Only a turn that leaves something to the user comes down. One that is simply done never
+    /// does, whoever started it: 收尾的不弹出 (the user, 2026-12-21, after an evening of 31 cards of
+    /// which 6 wanted them). 没收尾 with the rest the agent's own isn't done either: no tick and no
+    /// sound, its message box says it. The conversation they have open says nothing. `onScreen` is
+    /// nil when it can't be told which conversation shows (a terminal, an editor, Antigravity):
+    /// with that app in front the wing is enough.
+    static func finish(onScreen: Bool?, appInFront: Bool, nextStepBox: Bool, ending: SessionStanding.Ending) -> Finish {
         if onScreen == true { return .nothing }
         if nextStepBox { return .box }
-        return leavesOpen && !(onScreen == nil && appInFront) ? .card : .wing
+        switch ending {
+        case .open: return onScreen == nil && appInFront ? .wing : .card
+        case .goesOn: return .nothing
+        case .finished, .plain: return .wing
+        }
     }
 }
 
@@ -206,6 +211,12 @@ final class AttentionGate: ObservableObject {
     }
 
     func unwatch(_ id: String) { watched[id] = nil }
+
+    /// The user has dealt with it here: as if its conversation had been opened.
+    func putAway(_ id: String) {
+        unwatch(id)
+        seen.insert(id)
+    }
 }
 
 /// What the gate decided and why, one line each, in ~/Library/Logs/WhiteHouseNotch/attention.log
@@ -221,7 +232,7 @@ enum AttentionLog {
         let stamp = ISO8601DateFormatter().string(from: Date())
         let data = Data("\(stamp) \(line)\n".utf8)
         if let handle = try? FileHandle(forWritingTo: file) {
-            handle.seekToEndOfFile(); handle.write(data); try? handle.close()
+            handle.seekToEndOfFile(); try? handle.write(contentsOf: data); try? handle.close()
         } else {
             try? data.write(to: file)
         }

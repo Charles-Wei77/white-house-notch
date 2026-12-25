@@ -23,7 +23,8 @@ struct ArrangedDisplay: Identifiable, Equatable {
             guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
             else { return nil }
             return ArrangedDisplay(id: id, frame: CGDisplayBounds(id),
-                                   isSidecar: screen.localizedName.contains("Sidecar"),
+                                   // macOS names it in its own language: Sidecar Display, 随航显示器, 「並行」顯示器.
+                                   isSidecar: ["Sidecar", "随航", "並行"].contains { screen.localizedName.contains($0) },
                                    isBuiltin: CGDisplayIsBuiltin(id) != 0,
                                    isMain: CGDisplayIsMain(id) != 0)
         }

@@ -2,11 +2,11 @@ import SwiftUI
 
 /// The 요약 줄 at the head of the open panel: whether the agents work and how many sessions
 /// do, the sessions per agent, and the message box: how many wait on the user, else how many
-/// finished unseen, and a click goes there. A view of its own, handed the managers it counts from
-/// and the glow the notch's border has.
+/// finished unseen, and a click leads to them. A view of its own, handed the managers it counts
+/// from and the glow the notch's border has.
 extension ClangNotchContentView {
     private var overviewHasActivity: Bool {
-        (settings.showSourceClaudeCode && claudeHasRealActivity)
+        claudeHasRealActivity
             || codexHasRealActivity || geminiHasRealActivity
     }
 
@@ -22,7 +22,9 @@ extension ClangNotchContentView {
         guard !waiting.isEmpty || !finished.isEmpty else { return nil }
         let help = (waiting + finished).map { "\(shortName($0))\(L(": ", ": ", "："))\(news(of: $0))" }
         return AgentOverview.Badge(tally: AttentionTally(waiting: waiting.count, finished: finished.count),
-                                   help: help.joined(separator: "\n")) { go(to: waiting.isEmpty ? finished : waiting) }
+                                   help: help.joined(separator: "\n")) {
+            go(to: waiting.isEmpty ? finished : waiting, news: waiting.isEmpty)
+        }
     }
 
     /// The 요약 줄 as drawn.

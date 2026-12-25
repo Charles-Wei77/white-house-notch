@@ -5,7 +5,7 @@ import Foundation
 /// right-click), until the keep time (12 hours unless set) has passed since its last activity, or
 /// until the Mac is shut down; a restart takes nothing off. Nor does looking at a conversation:
 /// looked at is not done with. A finished session a schedule or a script started leaves after 30
-/// minutes, as every row did before, unless an error stopped a schedule's. Working and blocked
+/// minutes, as every row did before, unless a schedule's stopped short. Working and blocked
 /// sessions stay whatever this says; pinned ones stay whatever the time and across a shutdown,
 /// unseen ones whatever the time. Read straight from UserDefaults, under the keys `AppSettings`
 /// stores them with, so the managers' scans compile without the settings object
@@ -50,11 +50,27 @@ enum SessionRetention {
     /// The conversations that finished and weren't looked at since, by their own ids (a Claude
     /// transcript's, a Codex thread's): `UnseenFinishes` keeps them and sets this.
     static var unseen: Set<String> = []
+    /// When the user last went to a conversation, by the same ids and set by the same.
+    static var seen: [String: Date] = [:]
+
+    /// What stays listed whatever its last activity: the pinned, the unseen, and those the user went
+    /// to within the keep time, which starts over then. Only its green dot kept a row that finished
+    /// long ago, so it was gone, and the page showing it empty, seconds after it was clicked (2026-12-24).
+    static func kept(now: Date = Date()) -> Set<String> {
+        let after = listedAfter(now: now)
+        return pinned.union(unseen).union(seen.filter { $0.value > after }.keys)
+    }
 
     /// Sessions closed by hand (세션 줄의 ×, 우클릭 › 세션 닫기) and when. One stays off the list,
     /// keep time and pin or not, until it has activity later than that; while it works or waits
     /// on the user the managers list it whatever this says.
     static var closed: [String: Date] { marks(closedKey) }
+
+    /// Whether a conversation's row was closed by hand after `last`, its last activity. By its own
+    /// id, as the brief has it: a Claude row's id ends in "#" and that.
+    static func isClosed(_ conversation: String, since last: Date) -> Bool {
+        closed.contains { ($0.key == conversation || $0.key.hasSuffix("#" + conversation)) && last <= $0.value }
+    }
 
     /// Marks older than the longest keep time go: a session quiet that long is off the list anyway.
     static func close(_ ids: [String], at now: Date = Date()) {

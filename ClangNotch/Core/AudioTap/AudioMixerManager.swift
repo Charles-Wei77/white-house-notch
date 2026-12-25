@@ -134,9 +134,22 @@ final class AudioMixerManager: ObservableObject {
     /// The Volume tab is on screen (set by the notch view).
     private var tabVisible = false
     private var running = false
+    /// A tap plays to the output it was made for: the look every 10 s left the app on the old one.
+    /// A function, not a block: Swift hands CoreAudio another block each time, so taking one off
+    /// finds nothing (and reports success), and every off and on left one more behind.
+    nonisolated private static let outputChanged: AudioObjectPropertyListenerProc = { _, _, _, _ in
+        Task { @MainActor in
+            let mixer = AudioMixerManager.shared
+            if mixer.running { mixer.refresh() }
+        }
+        return noErr
+    }
 
     func start() {
         guard !DemoMode.isActive else { return }
+        if !running {
+            AudioObjectAddPropertyListener(AudioObjectID(kAudioObjectSystemObject), &SoftwareVolume.defaultOutputAddress, Self.outputChanged, nil)
+        }
         running = true
         refresh()
         scheduleRefresh()
@@ -168,9 +181,11 @@ final class AudioMixerManager: ObservableObject {
     }
 
     func stop() {
+        AudioObjectRemovePropertyListener(AudioObjectID(kAudioObjectSystemObject), &SoftwareVolume.defaultOutputAddress, Self.outputChanged, nil)
         running = false
         timer?.invalidate(); timer = nil
-        for s in sessions.values { s.stop() }
+        let ended = Array(sessions.values)
+        Task.detached(priority: .userInitiated) { ended.forEach { $0.stop() } }
         sessions = [:]
         SoftwareVolume.shared.apply()
     }
@@ -234,8 +249,9 @@ final class AudioMixerManager: ObservableObject {
             guard let self else { session?.stop(); return }
             await MainActor.run {
                 self.pendingCreations.remove(pid)
-                guard let session, let app = self.apps.first(where: { $0.pid == pid }) else {
-                    session?.stop()
+                // Nor for a mixer turned off meanwhile: nothing would take it down again.
+                guard let session, self.running, let app = self.apps.first(where: { $0.pid == pid }) else {
+                    Task.detached(priority: .userInitiated) { session?.stop() }
                     return
                 }
                 // The user may have moved the slider back to 100% while creation was in flight.
@@ -279,7 +295,8 @@ final class AudioMixerManager: ObservableObject {
         }
         // Tear down sessions for apps that stopped outputting / quit (keep the saved gain).
         for (pid, s) in sessions where !livePids.contains(pid) {
-            s.stop(); sessions[pid] = nil
+            sessions[pid] = nil
+            Task.detached(priority: .userInitiated) { s.stop() }
             SoftwareVolume.shared.apply()
         }
         let sorted = list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }

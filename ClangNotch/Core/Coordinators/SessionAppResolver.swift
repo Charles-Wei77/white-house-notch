@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// Resolve on discovery and click, rather than polling or trusting a resumed session's old metadata.
 enum SessionAppResolver {
@@ -24,23 +24,51 @@ enum SessionAppResolver {
         return terminalOwner ? .terminal : nil
     }
 
-    /// Whether any codex process holds the file open. A live session keeps its rollout open
-    /// (the Codex app for every loaded thread), so false means its writer has exited.
-    static func isOpenByCodex(_ file: URL) -> Bool {
-        !output("/usr/sbin/lsof", ["-a", "-c", "codex", "-t", "--", file.path])
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// Whether a codex process that ran at `date` holds the file open. A live session keeps its
+    /// rollout open (the Codex app for every loaded thread), so false means that what wrote it then
+    /// has exited; one started since has only opened it again.
+    static func isOpenByCodex(_ file: URL, since date: Date) -> Bool {
+        output("/usr/sbin/lsof", ["-a", "-c", "codex", "-t", "--", file.path])
+            .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
+            .contains { startDate(pid: $0).map { $0 < date } != false }
+    }
+
+    /// When the Mac started: nothing that ran before is left, whatever was seen of it.
+    static let macStarted: Date? = {
+        var time = timeval()
+        var size = MemoryLayout<timeval>.size
+        guard sysctlbyname("kern.boottime", &time, &size, nil, 0) == 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(time.tv_sec))
+    }()
+
+    /// Whether ChatGPT quit just as it wrote a line at `date`: into every turn under way it then
+    /// writes the one the user's own stop leaves (three at once as it updated itself, 2026-10-25),
+    /// and it is gone within 5 s, the longest it waits for them. `seen`: when the notch last saw it
+    /// quit. Of a line from before `launch` only its next start tells: after an update it is back
+    /// within 2 s (14 of 20 times in the two weeks to 2026-12-24), within a minute 17 times.
+    static func chatGPTQuit(at date: Date, seen: Date?, since launch: Date, started: Date? = chatGPTStarted) -> Bool {
+        let (next, longest) = date > launch ? (seen, 10.0) : (started, 60.0)
+        return next.map { (0...longest).contains($0.timeIntervalSince(date)) } == true
+    }
+    static var chatGPTStarted: Date? {
+        SessionAppDestination.codex.bundleIdentifiers
+            .flatMap(NSRunningApplication.runningApplications(withBundleIdentifier:))
+            .compactMap { startDate(pid: $0.processIdentifier) }.max()
     }
 
     // MARK: - Claude desktop app
 
     /// What the Claude desktop app's record of one of its sessions says, as far as the notch asks.
     struct ClaudeDesktopRecord: Equatable, Sendable {
-        var title: String?
         var archived: Bool
         /// The conversation it holds: its transcript's name.
         var conversation: String?
         /// When the user last brought it up on screen, written about a second after.
         var lastFocused: Date?
+
+        /// Nothing of the conversation is left to open there: archived, or taken back to an earlier
+        /// message, from which it goes on as another.
+        func hasLeft(_ conversation: String) -> Bool { archived || self.conversation.map { $0 != conversation } == true }
     }
 
     /// The Claude desktop app's id (`local_…`) for the session that holds a conversation. nil for
@@ -53,25 +81,6 @@ enum SessionAppResolver {
     /// has a record in the session store and isn't archived.
     static func claudeDesktopSessionIsOpen(_ session: String) -> Bool {
         claudeDesktopRecord(session: session).map { !$0.archived } ?? false
-    }
-
-    /// The name the Claude desktop app shows for one of its sessions (`local_…`), from its
-    /// record in the session store. nil without one, or when another session that isn't
-    /// archived has the same name: the app's window then can't say which one it shows.
-    static func claudeDesktopTitle(session: String) -> String? {
-        guard session.hasPrefix("local_") else { return nil }
-        let titles = claudeDesktopTitles()
-        guard let title = titles[session], titles.values.filter({ $0 == title }).count == 1 else { return nil }
-        return title
-    }
-
-    /// The names of all its sessions that aren't archived, by session id.
-    static func claudeDesktopTitles() -> [String: String] {
-        claudeDesktopRecords().compactMapValues { record in
-            guard !record.archived, let title = record.title?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !title.isEmpty else { return nil }
-            return title
-        }
     }
 
     /// One session's record; nil once the app has none.
@@ -122,7 +131,7 @@ enum SessionAppResolver {
     /// `isArchived` aren't both there: every record has these two.
     static func claudeDesktopRecord(_ file: URL) -> ClaudeDesktopRecord? {
         func record(_ found: [String: Any]) -> ClaudeDesktopRecord {
-            ClaudeDesktopRecord(title: found["title"] as? String, archived: found["isArchived"] as? Bool == true,
+            ClaudeDesktopRecord(archived: found["isArchived"] as? Bool == true,
                                 conversation: found["cliSessionId"] as? String,
                                 lastFocused: (found["lastFocusedAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) })
         }

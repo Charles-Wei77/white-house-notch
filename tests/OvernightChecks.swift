@@ -43,6 +43,20 @@ struct OvernightChecks {
         check(afterwards.night == AwaySpan(start: at(0), end: at(7)), "a later two hours away does not replace the night")
         check(afterwards.chain == AwaySpan(start: at(9), end: at(11)), "it starts a chain of its own")
 
+        // The lid closed for five hours, the Mac up for a minute of itself every quarter of an hour: the
+        // idle clock stands still while it sleeps, so the last input came out later at each wake.
+        var lid = AwayLog.State(), lastInput: TimeInterval?
+        func look(_ hours: Double, uptime: TimeInterval, input: TimeInterval) {
+            guard AwayLog.isNew(input, after: lastInput) else { return }
+            lastInput = input
+            lid = AwayLog.step(lid, input: at(hours).addingTimeInterval(input - uptime))
+        }
+        look(0, uptime: 1000, input: 995)
+        for wake in 1...20 { look(Double(wake) / 4, uptime: 1000 + 60 * Double(wake), input: 995) }
+        look(5.1, uptime: 2210, input: 2205)
+        check(lid.night == AwaySpan(start: at(0).addingTimeInterval(-5), end: at(5.1).addingTimeInterval(-5)),
+              "the lid closed, the night begins at the last input, whatever wakes the Mac meanwhile. Got \(String(describing: lid.night))")
+
         let back = AwayLog.step(slept, input: at(4))
         check(back == slept, "an input time before the latest one changes nothing")
 

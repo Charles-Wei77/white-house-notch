@@ -168,9 +168,12 @@ struct GeminiChecks {
             (3, hook("P", "Stop", prompt.merging(["terminationReason": "USER_CANCELED", "fullyIdle": true]) { $1 })),
         ])
         precondition(finishes.isEmpty && turns.states["P"]?.isTurnInProgress == false && turns.states["P"]?.ended == nil)
+        precondition(turns.states["P"]?.unsettled == .brokenOff(at: base.addingTimeInterval(3)), "How it ended the app's own record says")
         (turns, _, _) = replay([(0, hook("P", "PreInvocation", prompt))])
-        turns.endTurn("P")
-        precondition(turns.states["P"]?.isTurnInProgress == false)
+        turns.endTurn("P", at: base.addingTimeInterval(4))
+        precondition(turns.states["P"]?.isTurnInProgress == false && turns.states["P"]?.unsettled == .brokenOff(at: base.addingTimeInterval(4)))
+        _ = turns.receive(hook("P", "PreInvocation", prompt), at: base.addingTimeInterval(9), parentOf: { _ in nil })
+        precondition(turns.states["P"]?.unsettled == nil, "Gone on with, it is at work like any other")
 
         // The app came up late in a turn and its Stop is all it hears: a finish without a time, which
         // gets no Done but has its answer read. Also when it is held for a subagent.
@@ -195,7 +198,7 @@ struct GeminiChecks {
             (5, hook("P", "Stop", prompt.merging(["terminationReason": "NO_TOOL_CALL", "fullyIdle": false]) { $1 })),
         ], parentOf: { $0 == "S" ? "P" : nil })
         precondition(finishes.isEmpty && turns.held["P"] != nil && turns.states["P"]?.isTurnInProgress == true)
-        turns.endTurn("P")
+        turns.endTurn("P", at: base.addingTimeInterval(6))
         precondition(turns.states["P"]?.isTurnInProgress == false && turns.workingSubagents.isEmpty && turns.held.isEmpty)
         let later = base.addingTimeInterval(60)
         _ = turns.receive(hook("Q", "PreInvocation", prompt), at: later, parentOf: { _ in nil })
@@ -373,8 +376,11 @@ struct GeminiChecks {
             line(["step_index": 7, "source": "MODEL", "type": "GENERIC", "status": "RUNNING", "created_at": "2026-11-29T19:18:43Z",
                   "content": "Created At: 2026-11-30T04:18:43+09:00\nTool is running as a background task with task id: \(conversation)/task-7\nTask Description: Timer: 3m, Prompt: Wait for task-3"]),
         ]
+        precondition(GeminiTranscript.date("2026-11-30T04:18:34+09:00") == GeminiTranscript.date("2026-11-29T19:18:34Z")
+                     && GeminiTranscript.date("2026-11-29T19:18:34Z") != nil, "Its steps' times carry an hour offset, its lines' don't")
         var summary = GeminiTranscript.summarize(Data(lines.joined(separator: "\n").utf8))
         precondition(summary.backgroundTasks.count == 1, "One task; a quoted one further down and timers are not")
+        precondition(!summary.isChat, "It has called tools")
         let started = summary.backgroundTasks[0]
         precondition(started.id == task && started.title == "Find sessions and check git status"
             && started.command == "find ~ -name x; git status"
@@ -450,6 +456,7 @@ struct GeminiChecks {
         lines.append(line(["step_index": 4, "source": "MODEL", "type": "RUN_COMMAND", "status": "RUNNING", "created_at": "2026-11-28T16:20:47Z"]))
         summary = GeminiTranscript.summarize(Data(lines.joined(separator: "\n").utf8))
         precondition(summary.runningTool?.displayName == "Shell" && summary.runningTool?.argument == "sleep 3" && summary.endedAt == nil)
+        precondition(summary.lastStepAt == Date(timeIntervalSince1970: 1_795_882_847))
         precondition(summary.finishedTools.count == 1 && summary.finishedTools[0].displayName == "Read"
             && summary.finishedTools[0].durationMs == 2000)
         lines[lines.count - 1] = line(["step_index": 4, "source": "MODEL", "type": "RUN_COMMAND", "status": "ERROR",
@@ -461,6 +468,12 @@ struct GeminiChecks {
         precondition(summary.runningTool == nil && summary.lastAnswer == "a.txt says hi")
         precondition(summary.endedAt == Date(timeIntervalSince1970: 1_795_882_851), "Nothing follows the answer: the turn ended there")
         precondition(summary.finishedTools.first?.failed == true, "A step that ended in ERROR failed")
+        for status in ["CANCELED", "INTERRUPTED"] {
+            let half = lines.dropLast() + [lines.last!.replacingOccurrences(of: "DONE", with: status)]
+            let stopped = GeminiTranscript.summarize(Data(half.joined(separator: "\n").utf8))
+            precondition(stopped.lastAnswer == nil && stopped.endedAt == nil && stopped.lastStepAt != nil,
+                         "The words it had when it was stopped or cut are no answer: \(status)")
+        }
         // A new prompt: the old answer isn't this turn's, so a cancelled turn shows none.
         lines.append(line(["step_index": 7, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
                            "created_at": "2026-11-28T16:21:00Z", "content": "<USER_REQUEST>Next</USER_REQUEST>"]))
@@ -484,6 +497,10 @@ struct GeminiChecks {
         try (lines[0] + "\n").write(to: file, atomically: true, encoding: .utf8)
         precondition(!GeminiTranscript.isSubagent(file))
         precondition(GeminiTranscript.read(file)?.lastUserPrompt == "Read a.txt")
+        precondition(GeminiTranscript.read(file)?.isChat == true, "No tool called yet")
+        let said = line(["step_index": 1, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": String(repeating: "x", count: 2000)]) + "\n"
+        try (lines[0] + "\n" + String(repeating: said, count: 300)).write(to: file, atomically: true, encoding: .utf8)
+        precondition(GeminiTranscript.read(file)?.isChat == false, "Its start wasn't read: a call may stand there")
     }
 
     /// `conversation_summaries.db`, with the columns the app's has.
@@ -500,11 +517,11 @@ struct GeminiChecks {
         precondition(sqlite3_exec(handle, """
         PRAGMA journal_mode = WAL;
         CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT "",
-            workspace_uris text NOT NULL, parent_conversation_id text NOT NULL DEFAULT "");
+            workspace_uris text NOT NULL, parent_conversation_id text NOT NULL DEFAULT "", raw_summary blob);
         INSERT INTO conversation_summaries VALUES
-            ('a', '发布检查', '["file:///Users/demo/%E9%A1%B9%E7%9B%AE"]', ''),
-            ('b', '', '', ''),
-            ('c', 'Sub', '[]', 'a');
+            ('a', '发布检查', '["file:///Users/demo/%E9%A1%B9%E7%9B%AE"]', '', NULL),
+            ('b', '', '', '', x'\(record(status: 2, mode: 1).map { String(format: "%02x", $0) }.joined())'),
+            ('c', 'Sub', '[]', 'a', x'\(record(status: 1, reason: 4, mode: 2).map { String(format: "%02x", $0) }.joined())');
         """, nil, nil, nil) == SQLITE_OK)
         precondition(GeminiSummaries.read(database)?.count == 3, "With the app open, what it wrote last included")
         // Antigravity takes its write-ahead log away on quitting (the system's SQLite, used here,
@@ -514,29 +531,68 @@ struct GeminiChecks {
         for suffix in ["-wal", "-shm"] { try FileManager.default.removeItem(atPath: database.path + suffix) }
         let rows = GeminiSummaries.read(database)
         precondition(rows?["a"] == .init(title: "发布检查", folder: "/Users/demo/项目", parent: nil), "Escaped folder decoded")
-        precondition(rows?["b"] == .init(title: nil, folder: nil, parent: nil), "Blank columns are none")
-        precondition(rows?["c"] == .init(title: "Sub", folder: nil, parent: "a"))
+        precondition(rows?["b"] == .init(title: nil, folder: nil, parent: nil, run: .going), "Blank columns are none")
+        precondition(rows?["c"] == .init(title: "Sub", folder: nil, parent: "a", isProgram: true, run: .over))
         precondition(GeminiSummaries.folder(in: #"["https://example.com/x"]"#) == nil, "Only a file address is a folder")
+
+        // How its last run stands, as the 57 records of 2026-12-24 have it.
+        func run(_ status: UInt64, _ reason: UInt64? = nil, interrupted: UInt64? = nil) -> GeminiSummaries.Run? {
+            GeminiSummaries.run(GeminiSummaries.numbers(in: record(status: status, reason: reason, interrupted: interrupted, mode: 1)))
+        }
+        precondition(run(1, 4) == .over && run(1, 2) == .over, "Answered; stopped by the user")
+        precondition(run(1, 2, interrupted: 1) == .cut && run(1, 3) == .cut, "The app went down with it; a limit was reached")
+        precondition(run(1, 1) == .failed && run(2) == .going && run(3) == .going && run(4) == .going)
+        precondition(GeminiSummaries.run([:]) == nil, "No record says nothing")
+        // A record cut short anywhere is read up to there, and never past its end.
+        let whole = record(status: 1, reason: 2, interrupted: 1, mode: 2)
+        for length in 0..<whole.count { _ = GeminiSummaries.numbers(in: whole.prefix(length)) }
+        precondition(GeminiSummaries.numbers(in: whole.dropFirst(0)) == [.status: 1, .reason: 2, .interrupted: 1, .mode: 2])
+        precondition(GeminiSummaries.numbers(in: Data(repeating: 0xFF, count: 40)).isEmpty)
+    }
+
+    /// `raw_summary`, with fields of every kind around the ones that are read.
+    static func record(status: UInt64, reason: UInt64? = nil, interrupted: UInt64? = nil, mode: UInt64) -> Data {
+        func varint(_ value: UInt64) -> [UInt8] {
+            value < 0x80 ? [UInt8(value)] : [UInt8(value & 0x7F) | 0x80] + varint(value >> 7)
+        }
+        func number(_ field: UInt64, _ value: UInt64) -> [UInt8] { varint(field << 3) + varint(value) }
+        func bytes(_ field: UInt64, _ value: [UInt8]) -> [UInt8] { varint(field << 3 | 2) + varint(UInt64(value.count)) + value }
+        let metadata = number(5, 9) + bytes(1, Array("发布检查".utf8)) + number(25, mode)
+        let record = bytes(1, Array(String(repeating: "长", count: 100).utf8)) + number(2, 1_798_000_000_000) + number(5, status)
+            + varint(9 << 3 | 1) + [1, 2, 3, 4, 5, 6, 7, 8] + bytes(17, metadata) + varint(20 << 3 | 5) + [1, 2, 3, 4]
+            + (interrupted.map { number(25, $0) } ?? []) + (reason.map { number(28, $0) } ?? [])
+        return Data(record)
     }
 
     /// `annotations/<conversation id>.pbtxt`, as the app writes it (2026-12-21).
     static func annotations() {
-        let real = GeminiAnnotation(#"title:"发布检查" last_user_view_time:{seconds:1797861626 nanos:579000000}"#)
-        precondition(real.viewed == Date(timeIntervalSince1970: 1_797_861_626.579) && !real.archived)
+        let real = GeminiAnnotation(#"title:"发布检查" last_user_view_time:{seconds:1798000000 nanos:500000000}"#)
+        precondition(real.viewed == Date(timeIntervalSince1970: 1_798_000_000.5) && !real.archived)
         let tricky = GeminiAnnotation(#"title:"看 \"archived:true\" last_user_view_time:{seconds:1}" archived:false"#)
         precondition(tricky.viewed == nil && !tricky.archived, "The name is the user's own words")
-        let archived = GeminiAnnotation("archived: true\narchival_status_timestamp: {\n  seconds: 5\n}\nlast_user_view_time: {\n  seconds: 1797861626\n}")
-        precondition(archived.archived && archived.viewed == Date(timeIntervalSince1970: 1_797_861_626))
+        let archived = GeminiAnnotation("archived: true\narchival_status_timestamp: {\n  seconds: 5\n}\nlast_user_view_time: {\n  seconds: 1798000000\n}")
+        precondition(archived.archived && archived.viewed == Date(timeIntervalSince1970: 1_798_000_000))
     }
 
     /// Antigravity asks nothing through a hook: only how its last answer closes says it waits.
     static func standing() {
         var state = GeminiState()
         state.lastAnswer = "两种都行。\n要我用第一种吗？"
-        precondition(state.standing == .asked && state.leftOpen == "要我用第一种吗？")
+        precondition(state.standing == .asked && state.result == "要我用第一种吗？")
         state.lastAnswer = "都改好了。\n\n收尾了：两处都改好。"
-        precondition(state.standing == .done && state.leftOpen == nil)
+        precondition(state.standing == .done && state.isSettled && state.result == "都改好了。")
+        state.lastAnswer = "图画了一半。\n\n没收尾：第二批图还在画，画完我接着排版。"
+        precondition(state.standing == .done && !state.isSettled && state.result == "没收尾：第二批图还在画，画完我接着排版。",
+                     "The rest is its own: it waits on nobody, and its row says so")
+        state.lastAnswer = "都改好了。\n\n收尾了：两处都改好。"
+        state.ended = .brokenOff(at: Date())
+        precondition(state.standing == .done && !state.isSettled, "The turn after it broke off: not done by its own word any more")
+        state.ended = nil
         state.lastAnswer = "没收尾：等你登录"
+        state.isProgram = true
+        precondition(state.standing == .done, "`agy -p`: what it asks, it asks the program that ran it")
+        state.isProgram = false
+        precondition(state.standing == .asked)
         state.isTurnInProgress = true
         precondition(state.standing == .working, "At work again, the last answer's question is over")
     }

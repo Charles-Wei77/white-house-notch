@@ -45,7 +45,7 @@ LOGIN_LOOKS = 3
 MESSAGES = {
     "gone": "白宫刘海意外退出，已重新打开",
     "login": "登录以后白宫刘海没开着，已打开",
-    "loop": "白宫刘海连着退出了 3 次，不再自动打开。手动打开看看",
+    "loop": "白宫刘海连着退出了 3 次，先不重开，过 10 分钟再试",
     "port": "白宫刘海开着，但 4318 端口不通，收不到 Claude 的授权和提问",
     "hooks": "Claude 的设置里没有白宫刘海的钩子，授权和提问到不了刘海",
     "executor": "夜间执行器（AUTOLOOP）没在运行，夜里的事不会有人办",
@@ -87,11 +87,13 @@ def decide(seen, memory, now):
         if len(memory["relaunched"]) < RELAUNCH_LIMIT:
             relaunch = True
             memory["relaunched"].append(now)
-            tell.append("login" if seen["login"] else "gone")
+            # Still dying since the loop was told: opened again without another word.
+            if "loop" not in memory["told"]:
+                tell.append("login" if seen["login"] else "gone")
         elif "loop" not in memory["told"]:
             memory["told"].append("loop")
             tell.append("loop")
-    elif seen["alive"] and "loop" in memory["told"]:
+    elif seen["alive"] and not memory["relaunched"] and "loop" in memory["told"]:
         memory["told"].remove("loop")
 
     standing("port", seen["alive"] and not seen["port"])

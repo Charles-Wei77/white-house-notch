@@ -7,7 +7,7 @@
 //  Mirrors how CodexIsland / CodexBar read usage.
 //
 
-import Foundation
+import AppKit
 import Combine
 import os.log
 
@@ -28,8 +28,7 @@ final class ClaudeUsageManager: ObservableObject {
     @Published private(set) var isConfigured: Bool = false
 
     /// The plan Claude Code logged in with, from the credential blob ("pro", "max",
-    /// "max_5x"…). Persisted: the blob is only read when the token cache misses, so after
-    /// a relaunch the mirrored token is used and the blob isn't touched.
+    /// "max_5x"…). Persisted, so that a relaunch shows it before the blob is read.
     @Published private(set) var subscriptionPlan: String?
 
     /// The Fable weekly cap is Max-only. This can't be derived from the usage response —
@@ -88,22 +87,18 @@ final class ClaudeUsageManager: ObservableObject {
     private let rateLimitedUntilKey = "claudeUsageRateLimitedUntil"
     private var isRateLimited: Bool { rateLimitedUntil.map { $0 > Date() } ?? false }
 
-    /// Token cache. Reading Claude Code's own Keychain item re-prompts for access every
-    /// time (Claude Code recreates that item on token refresh, which wipes any "Always
-    /// Allow" grant), so we read it as little as possible: once, then mirror the token
-    /// into *our own* Keychain item — which we own and can read prompt-free, even across
-    /// relaunches — reusing it until shortly before it expires (or a 401 invalidates it).
+    /// The token, until shortly before it expires or a 401. In memory only: a copy in a Keychain
+    /// item of our own (until 2026-12-25) saved one read a launch, and after an update of the
+    /// downloadable package, whose signature is new each time, reading it waited for macOS's
+    /// approval dialog, which the notch can cover, and the usage card with it.
     private var cachedToken: String?
     private var cacheValidUntil: Date = .distantPast
-    /// Coalesces concurrent reads so a slow (prompt-blocked) source read isn't started
-    /// again by the next poll, which would stack a second password prompt.
+    /// Coalesces concurrent reads so a slow source read isn't started again by the next poll.
     private var inFlightRead: Task<TokenLookup, Never>?
     /// Refresh the cache this long before the token's real expiry, to avoid racing it.
     private let tokenExpirySafetyMargin: TimeInterval = 600   // 10 min
     /// Fallback cache lifetime when the token carries no usable expiry.
     private let tokenCacheFallbackTTL: TimeInterval = 1800    // 30 min
-    /// Key for our own mirrored-token Keychain item (service = our bundle id).
-    private let mirroredTokenKey = "claudeUsageAccessTokenMirror"
     /// UserDefaults key backing `subscriptionPlan`.
     private let subscriptionPlanKey = "claudeUsageSubscriptionPlan"
     private let rateLimitTierKey = "claudeUsageRateLimitTier"
@@ -113,6 +108,8 @@ final class ClaudeUsageManager: ObservableObject {
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 60
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // The request carries the token: neither it nor the answer goes into the cache on disk.
+        config.urlCache = nil
         return URLSession(configuration: config)
     }()
 
@@ -123,12 +120,28 @@ final class ClaudeUsageManager: ObservableObject {
         rateLimitStreak = UserDefaults.standard.integer(forKey: rateLimitStreakKey)
         let until = UserDefaults.standard.double(forKey: rateLimitedUntilKey)
         if until > Date().timeIntervalSince1970 { rateLimitedUntil = Date(timeIntervalSince1970: until) }
+        // A timer stands still while the Mac sleeps: the poll keeps its hour, and one that fell in
+        // the sleep comes once the network is back.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let due = self.nextRefreshAt else { return }
+                self.scheduleNextRefresh(at: max(due, Date().addingTimeInterval(30)))
+            }
+        }
+        // The copy older versions kept (see `cachedToken`).
+        Task.detached(priority: .utility) { KeychainHelper.delete(key: "claudeUsageAccessTokenMirror") }
     }
 
     // MARK: - Public Methods
 
+    /// Polls while the usage switch is on, and Claude Code's with it.
+    func sync() {
+        let settings = AppSettings.shared
+        settings.showSourceClaudeCode && settings.enableClaudeUsage ? startRefreshing() : stopRefreshing()
+    }
+
     /// Start automatic refresh polling.
-    func startRefreshing() {
+    private func startRefreshing() {
         guard !DemoMode.isActive else { return }
         stopRefreshing()
         Task { await fetchUsage(interactive: false) }
@@ -139,7 +152,7 @@ final class ClaudeUsageManager: ObservableObject {
     }
 
     /// Stop automatic refresh polling
-    func stopRefreshing() {
+    private func stopRefreshing() {
         refreshTimer?.invalidate()
         refreshTimer = nil
         nextRefreshAt = nil
@@ -169,13 +182,12 @@ final class ClaudeUsageManager: ObservableObject {
         // routine polls run off the cached token and never look at the blob — so without
         // this an upgrade to Max wouldn't surface the Fable row until the token expired.
         await refreshSubscriptionPlan()
-        // User-initiated: allow the Keychain prompt if re-authorization is needed.
         await fetchUsage(interactive: true)
     }
 
-    /// Fetch usage from the OAuth endpoint with Claude Code's token.
-    /// `interactive` = true only for user-initiated refreshes, which may show the
-    /// Keychain prompt; background polls stay silent.
+    /// Fetch usage from the OAuth endpoint with Claude Code's token. `interactive`: the user asked
+    /// for it, and with no sign-in found it says so (`.noCredentials`); a poll in the background
+    /// asks for a tap first (`.needsReauth`).
     func fetchUsage(interactive: Bool, retryingAfter401: Bool = false) async {
         isLoading = true
         let token: String
@@ -194,8 +206,7 @@ final class ClaudeUsageManager: ObservableObject {
             isLoading = false
             return
         case .missing:
-            // Silent background read blocked by the Keychain ACL → ask the user to tap
-            // refresh rather than surfacing a "not logged in" error.
+            // The tap looks again before anything says that nobody is signed in.
             lastError = interactive ? .noCredentials : .needsReauth
             if interactive { isConfigured = false }
             isLoading = false
@@ -226,7 +237,7 @@ final class ClaudeUsageManager: ObservableObject {
             case 200...299:
                 break
             case 401:
-                invalidateTokenCache()   // stale/revoked — re-read (may prompt) next time
+                invalidateTokenCache()   // stale/revoked — re-read next time
                 throw ClaudeUsageError.unauthorized
             case 429:
                 rateLimitStreak += 1
@@ -243,7 +254,7 @@ final class ClaudeUsageManager: ObservableObject {
                 logger.error("Usage endpoint 429 — backing off \(Int(backoff / 60)) min (Retry-After: \(header), streak \(self.rateLimitStreak))")
                 // A timer armed before this answer (startup, or the poll a manual tap
                 // raced) still holds the short interval; move it out to the backoff.
-                if refreshTimer != nil { scheduleNextRefresh() }
+                rescheduleRefresh()
                 throw ClaudeUsageError.rateLimited
             default:
                 throw ClaudeUsageError.httpError(statusCode: http.statusCode)
@@ -266,7 +277,7 @@ final class ClaudeUsageManager: ObservableObject {
             logger.info("Usage fetched: 5hr=\(self.usageData.fiveHour?.percentage ?? 0, format: .fixed(precision: 1))%")
 
         } catch let error as ClaudeUsageError {
-            // A 401 usually means Claude Code rotated its token after we mirrored it. The
+            // A 401 usually means Claude Code rotated its token after we read it. The
             // cache is already cleared, so one silent re-read from the source fixes it —
             // the same thing a manual tap did by hand.
             if case .unauthorized = error, !retryingAfter401 {
@@ -295,25 +306,16 @@ final class ClaudeUsageManager: ObservableObject {
     }
 
     /// Return a usable access token, reading the Keychain/file only when the cache is
-    /// empty or about to expire — so routine polls don't re-trigger the Keychain prompt.
+    /// empty or about to expire.
     private func currentToken() async -> TokenLookup {
-        // 1) In-memory cache (fastest).
         if let token = cachedToken, Date() < cacheValidUntil { return .token(token) }
 
-        // 2) Our own mirrored Keychain item — prompt-free, survives relaunch.
-        if let mirror = await loadMirroredToken(), Date() < mirror.validUntil {
-            cachedToken = mirror.token
-            cacheValidUntil = mirror.validUntil
-            return .token(mirror.token)
-        }
-
-        // 3) Read Claude Code's Keychain item (via `security`, so no prompt — see
-        //    ClaudeOAuthToken.readFromKeychain). Coalesce concurrent reads so a slow read
-        //    isn't started again by the next poll.
+        // Claude Code's Keychain item is read via `security`, so no prompt — see
+        // ClaudeOAuthToken.readFromKeychain.
         if let existing = inFlightRead { return await existing.value }
         let task = Task { [weak self] () -> TokenLookup in
             guard let self else { return .missing }
-            return await self.readFromSourceAndMirror()
+            return await self.readFromSource()
         }
         inFlightRead = task
         let result = await task.value
@@ -321,12 +323,11 @@ final class ClaudeUsageManager: ObservableObject {
         return result
     }
 
-    /// Read the access token from Claude Code's Keychain/file, cache it in memory, and
-    /// mirror it into our own Keychain item for prompt-free reuse. An expired token is
+    /// Read the access token from Claude Code's Keychain/file and cache it. An expired token is
     /// renewed here rather than reported as a failure: only the terminal CLI ever refreshed
     /// this credential, so once the user works entirely in Claude Desktop / the VSCode
     /// extension nothing keeps it alive and usage would stay dead forever.
-    private func readFromSourceAndMirror() async -> TokenLookup {
+    private func readFromSource() async -> TokenLookup {
         guard let stored = await Task.detached(priority: .utility, operation: { ClaudeOAuthToken.read() }).value,
               !stored.token.isEmpty else {
             invalidateTokenCache()
@@ -353,7 +354,6 @@ final class ClaudeUsageManager: ObservableObject {
             : Date().addingTimeInterval(tokenCacheFallbackTTL)
         cachedToken = creds.token
         cacheValidUntil = validUntil
-        await saveMirroredToken(token: creds.token, validUntil: validUntil)
         return .token(creds.token)
     }
 
@@ -375,33 +375,6 @@ final class ClaudeUsageManager: ObservableObject {
     private func invalidateTokenCache() {
         cachedToken = nil
         cacheValidUntil = .distantPast
-        KeychainHelper.delete(key: mirroredTokenKey)
-    }
-
-    /// Our mirrored token is stored as "<validUntilEpochSeconds>\t<token>".
-    ///
-    /// ⚠️ Keychain calls must never run on the main actor. Whenever the app's signature
-    /// changes (every rebuild of this self-signed app), macOS puts up an approval dialog
-    /// and `SecItemCopyMatching` blocks until the user answers — and the notch panel sits
-    /// above that dialog, so it can be invisible. Measured twice: the whole app froze
-    /// (notch stopped hiding for Mission Control, timers never firing) with no
-    /// crash and no log. `sample <pid>` is the fastest way to spot it.
-    private func loadMirroredToken() async -> (token: String, validUntil: Date)? {
-        let key = mirroredTokenKey
-        guard let raw = await Task.detached(priority: .utility, operation: {
-            KeychainHelper.load(key: key)
-        }).value else { return nil }
-        let parts = raw.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2, let epoch = Double(parts[0]), !parts[1].isEmpty else { return nil }
-        return (String(parts[1]), Date(timeIntervalSince1970: epoch))
-    }
-
-    private func saveMirroredToken(token: String, validUntil: Date) async {
-        let key = mirroredTokenKey
-        let value = "\(validUntil.timeIntervalSince1970)\t\(token)"
-        _ = await Task.detached(priority: .utility, operation: {
-            KeychainHelper.save(key: key, value: value)
-        }).value
     }
 
     /// `Retry-After` is either a number of seconds or an HTTP date.
@@ -417,14 +390,19 @@ final class ClaudeUsageManager: ObservableObject {
         return max(0, date.timeIntervalSinceNow)
     }
 
-    private func scheduleNextRefresh() {
+    /// By the interval as it is now, unless the polling was stopped meanwhile.
+    func rescheduleRefresh() {
+        if refreshTimer != nil { scheduleNextRefresh() }
+    }
+
+    private func scheduleNextRefresh(at due: Date? = nil) {
         refreshTimer?.invalidate()
-        let interval = nextInterval()
-        nextRefreshAt = Date().addingTimeInterval(interval)
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+        let due = due ?? Date().addingTimeInterval(nextInterval())
+        nextRefreshAt = due
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: due.timeIntervalSinceNow, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 await self?.fetchUsage(interactive: false)
-                self?.scheduleNextRefresh()
+                self?.rescheduleRefresh()
             }
         }
     }

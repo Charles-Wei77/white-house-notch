@@ -173,6 +173,15 @@ enum SessionListChecks {
         check(SessionRetention.listedAfter(automated: true, now: now) == now.addingTimeInterval(-30 * 60),
               "The shorter time still holds after it")
 
+        // What the user hasn't looked at, or went to within the keep time, stays whatever its age.
+        SessionRetention.unseen = ["news"]
+        SessionRetention.seen = ["lately": now.addingTimeInterval(-1800), "before the shutdown": now.addingTimeInterval(-7200)]
+        check(SessionRetention.kept(now: now) == ["news", "lately"], "Looked at before the shutdown, it went with the rest")
+        defaults.removeObject(forKey: SessionRetention.clearedKey)
+        SessionRetention.seen["long ago"] = now.addingTimeInterval(-13 * 3600)
+        check(SessionRetention.kept(now: now) == ["news", "lately", "before the shutdown"], "Looked at 13 hours ago: gone")
+        (SessionRetention.unseen, SessionRetention.seen) = ([], [:])
+
         // A shutdown, by the reason the system's quit event gives.
         func quit(for reason: OSType?) -> NSAppleEventDescriptor {
             let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEQuitApplication),
@@ -206,8 +215,8 @@ enum SessionListChecks {
 
     static func matching() {
         func at(_ term: String, _ text: String) -> Int? { SessionSearchIndex.offset(of: SessionSearchIndex.folded(term), in: text) }
-        check(at("whatsapp", "看一下WhatsApp的群") == 9, "Letters match in either case, counted in bytes")
-        check(at("WHATSAPP", "看一下WhatsApp的群") == 9, "Either way round")
+        check(at("webkit", "看一下WebKit的页") == 9, "Letters match in either case, counted in bytes")
+        check(at("WEBKIT", "看一下WebKit的页") == 9, "Either way round")
         check(at("会话", "搜索会话") == 6, "Chinese matches as written")
         check(at("会话", "搜索对话") == nil, "And only as written")
         check(at("", "anything") == 0, "An empty term is everywhere")
@@ -243,7 +252,9 @@ enum SessionListChecks {
                           reply("搜索框放在会话标题旁边", "08:02:00"),
                           #"{"type":"ai-title","aiTitle":"会话搜索","sessionId":"aaaa"}"#])
         let said = project.appendingPathComponent("bbbb.jsonl")
-        try write(said, [user("看一下 WhatsApp 群", "09:00:00"), reply("群里说要做会话搜索", "09:05:00")])
+        // Compacted since: the summary it goes on from is nobody's words, and no later than they are.
+        try write(said, [user("看一下 Release 页", "09:00:00"), reply("页里说要做会话搜索", "09:05:00"),
+                         #"{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued 压缩摘要"},"timestamp":"2026-12-14T23:00:00.000Z"}"#])
         let thread = "019e0000-0000-7000-8000-000000000001"
         try write(day.appendingPathComponent("rollout-2026-12-14T10-00-00-\(thread).jsonl"), [
             #"{"timestamp":"2026-12-14T10:00:00.000Z","type":"session_meta","payload":{"id":"\#(thread)","cwd":"/Users/someone/.codex/worktrees/5f2c/notch","originator":"Codex Desktop"}}"#,
@@ -263,21 +274,27 @@ enum SessionListChecks {
             #"{"timestamp":"2026-12-14T11:00:00.000Z","type":"session_meta","payload":{"id":"\#(reviewer)","cwd":"/x","source":{"subagent":{"other":"guardian"}}}}"#,
             #"{"timestamp":"2026-12-14T11:00:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"Blender 审查命令"}}"#])
 
-        let store = root.appendingPathComponent("cache/SessionSearch.plist")
+        let store = root.appendingPathComponent("cache/SessionSearch.jsonl")
+        let before = store.deletingPathExtension().appendingPathExtension("plist")
+        try fm.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("the index as it was kept before".utf8).write(to: before)
         let index = SessionSearchIndex(store: store, claudeProjects: projects, codex: codex)
         check(index.isFirstBuild(), "No index yet")
         let both = await index.search("会话 搜索")
+        check(both.last?.last == JSONLDate.parse("2026-12-14T09:05:00.000Z"), "Dated by what was said last")
         check(both.map(\.id) == ["aaaa", "bbbb"], "Name matches first, then words; newest first within each. Got \(both.map(\.id))")
         check(both[0].name == "会话搜索" && both[0].cwd == "/Users/someone/Desktop/notch", "A hit says its name and folder")
-        check(both[1].name == "看一下 WhatsApp 群" && both[1].snippet == "群里说要做会话搜索", "No title: the first prompt names it")
+        check(both[1].name == "看一下 Release 页" && both[1].snippet == "页里说要做会话搜索", "No title: the first prompt names it")
         check(!index.isFirstBuild(), "The first build is kept at once")
+        check(!fm.fileExists(atPath: before.path), "The older index goes")
+        check(await index.search("压缩摘要").isEmpty, "What a compacted conversation goes on from isn't searched")
         check(await index.search("secret-tool-output").isEmpty, "What tools printed isn't searched")
         let codexHits = await index.search("blender")
         check(codexHits.map(\.id) == [thread], "Codex threads too, but not its command reviewer. Got \(codexHits.map(\.id))")
         check(codexHits.first?.name == "Blender 星系再细一点" && codexHits.first?.snippet == "Blender 星系再细一点",
               "A thread with no name in Codex's own list: its first prompt")
         check(await index.search("尘埃带 星系").map(\.id) == [thread], "Every term must be there, from any message")
-        check(await index.search("尘埃带 WhatsApp").isEmpty, "Not split across conversations")
+        check(await index.search("尘埃带 Release").isEmpty, "Not split across conversations")
         let currentHits = await index.search("发布入口 更新日志")
         check(currentHits.map(\.id) == [current] && currentHits.first?.name == "怎么发 orbit-api 新版",
               "What Codex Desktop writes now is searched, its first prompt naming it. Got \(currentHits.map(\.id))")
@@ -287,11 +304,13 @@ enum SessionListChecks {
         // Written to since, with half a line still coming: read on from where it stopped.
         let handle = try FileHandle(forWritingTo: said)
         try handle.seekToEnd()
-        try handle.write(contentsOf: Data((reply("周五交报告", "09:10:00") + "\n" + #"{"type":"assistant","message":{"con"#).utf8))
+        let moved = #"{"type":"relocated","relocatedCwd":"/Users/someone/Desktop/reports","sessionId":"bbbb"}"#
+        try handle.write(contentsOf: Data((reply("周五交报告", "09:10:00") + "\n" + moved + "\n" + #"{"type":"assistant","message":{"con"#).utf8))
         try handle.close()
         await index.release()
         check(await index.search("周五交报告").map(\.id) == ["bbbb"], "New words are found after the index is saved and loaded")
-        check(await index.search("WhatsApp").map(\.id) == ["bbbb"], "And the old ones kept")
+        check(await index.search("周五交报告").first?.cwd == "/Users/someone/Desktop/reports", "Moved to another folder, it is listed there")
+        check(await index.search("Release").map(\.id) == ["bbbb"], "And the old ones kept")
         try fm.removeItem(at: named)
         await index.release()
         check(await index.search("会话 搜索").map(\.id) == ["bbbb"], "A transcript deleted is no longer found")

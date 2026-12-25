@@ -31,37 +31,11 @@ enum GeminiHooks {
     }
 
     static func install(in file: URL, port: UInt16) throws {
-        try update(file) { $0[key] = entry(port: port) }
+        try AgentSettingsFile.update(file, backup: "clangnotch-bak") { $0[key] = entry(port: port) }
     }
 
+    /// With ours the only entry, the file goes too.
     static func remove(from file: URL) throws {
-        guard FileManager.default.fileExists(atPath: file.path) else { return }
-        try update(file) { $0.removeValue(forKey: key) }
-    }
-
-    private static func update(_ file: URL, _ change: (inout [String: Any]) -> Void) throws {
-        let existing = FileManager.default.fileExists(atPath: file.path) ? try Data(contentsOf: file) : nil
-        var config: [String: Any] = [:]
-        if let existing, !existing.isEmpty {
-            guard let parsed = try JSONSerialization.jsonObject(with: existing) as? [String: Any] else {
-                throw CocoaError(.propertyListReadCorrupt)
-            }
-            config = parsed
-        }
-        var changed = config
-        change(&changed)
-        guard !NSDictionary(dictionary: changed).isEqual(to: config) else { return }
-        if changed.isEmpty, existing != nil {
-            // Ours was the only entry: leave no empty file behind.
-            try FileManager.default.removeItem(at: file)
-            return
-        }
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let backup = file.appendingPathExtension("clangnotch-bak")
-        if let existing, !existing.isEmpty, !FileManager.default.fileExists(atPath: backup.path) {
-            try existing.write(to: backup, options: .atomic)
-        }
-        let data = try JSONSerialization.data(withJSONObject: changed, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try data.write(to: file.resolvingSymlinksInPath(), options: .atomic)
+        try AgentSettingsFile.update(file, backup: "clangnotch-bak", removesEmpty: true) { $0.removeValue(forKey: key) }
     }
 }

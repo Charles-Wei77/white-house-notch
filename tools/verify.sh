@@ -17,6 +17,10 @@ id="$(date +%Y%m%d-%H%M%S)-$$-白宫刘海-verify"
 out="$HOME/.local/state/verify/$id"
 mkdir -p "$out/shots"
 pwd > "$out/repo"
+# 旧记录自己清：最近 10 次都留，更早的满 3 天就删。每份约 8 MB，2026-12-22 时已经攒了 84 份。
+ls -d "$HOME"/.local/state/verify/*-白宫刘海-verify | sort -r | tail -n +11 | while read -r old; do
+    find "$old" -maxdepth 0 -mtime +2 -exec rm -rf {} +
+done
 tools/handoff.sh open verify 验收 白宫刘海 --where "$out" --id "$id" > /dev/null || echo "（验收没记进账本，不影响验收本身）" >&2
 
 # 此刻工作区里的整份代码（文档除外）：每个文件一行「模式 内容指纹 路径」。连同没跟踪的一起

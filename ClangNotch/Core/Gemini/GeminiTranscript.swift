@@ -22,6 +22,7 @@ enum GeminiTranscript {
         var lastAnswer: String?
         /// When that was written, as long as it is the last step: the turn ended there.
         var endedAt: Date?
+        var lastStepAt: Date?
         var lastUserPrompt: String?
         /// `run_command`s that went to the background, oldest first.
         var backgroundTasks: [BackgroundTask] = []
@@ -29,6 +30,8 @@ enum GeminiTranscript {
         var endedTasks: [String: TaskEnd] = [:]
         /// The last `update_steps`: the agent's plan, as Claude's TodoWrite list.
         var steps: [Step]?
+        /// No tool called in what was read (`SessionStanding.isChat`).
+        var isChat = true
     }
 
     /// A `run_command` still running after its `WaitMsBeforeAsync` goes to the background: its
@@ -72,13 +75,17 @@ enum GeminiTranscript {
         if start > 0, let newline = data.firstIndex(of: UInt8(ascii: "\n")) {
             data = data.subdata(in: data.index(after: newline)..<data.endIndex)
         }
-        return summarize(data)
+        var summary = summarize(data)
+        // Its end alone was read: the calls before it are out of sight.
+        if start > 0 { summary.isChat = false }
+        return summary
     }
 
     static func summarize(_ data: Data) -> Summary {
         var summary = Summary()
         // Calls of the latest planner response not yet matched to a step that ran them.
         var pendingCalls: [(name: String, argument: String?, command: String?, at: Date)] = []
+        var finished: [(tool: GeminiToolExecution, content: String?)] = []
         for line in data.split(separator: UInt8(ascii: "\n")) {
             guard let step = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let type = step["type"] as? String else { continue }
@@ -86,6 +93,7 @@ enum GeminiTranscript {
             let created = written ?? Date()
             let content = step["content"] as? String
             summary.endedAt = nil
+            summary.lastStepAt = written
             switch type {
             case "USER_INPUT":
                 summary.lastUserPrompt = content.map(userRequest) ?? summary.lastUserPrompt
@@ -98,6 +106,7 @@ enum GeminiTranscript {
                 if let tokens = step["output_tokens"] as? Int { summary.outputTokens = tokens }
                 if let tokens = step["cache_read_tokens"] as? Int { summary.cacheReadTokens = tokens }
                 let calls = step["tool_calls"] as? [[String: Any]] ?? []
+                if !calls.isEmpty { summary.isChat = false }
                 pendingCalls = calls.compactMap { call in
                     guard let name = call["name"] as? String else { return nil }
                     let args = call["args"] as? [String: Any] ?? [:]
@@ -105,7 +114,7 @@ enum GeminiTranscript {
                     return (name, argument(of: args), (args["CommandLine"] as? String).flatMap(decoded), created)
                 }
                 summary.runningTool = nil
-                if calls.isEmpty, let content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if isAnswer(step), let content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     summary.lastAnswer = content
                     summary.endedAt = written
                 }
@@ -117,7 +126,7 @@ enum GeminiTranscript {
                 let call = pendingCalls.isEmpty ? nil : pendingCalls.removeFirst()
                 // `schedule`'s timers run as background tasks too, but are no shell, and one with a
                 // TimerCondition gets no end when its condition's task ends first (7 of 23, 2026-11-30).
-                if let content, let id = backgroundTaskId(in: content),
+                if line.range(of: taskMarkerBytes) != nil, let content, let id = backgroundTaskId(in: content),
                    call.map({ $0.name == "run_command" })
                     ?? !(field("Task Description: ", in: content)?.hasPrefix("Timer: ") ?? false) {
                     let command = call?.command ?? field("Task Description: ", in: content)
@@ -132,10 +141,10 @@ enum GeminiTranscript {
                 if step["status"] as? String == "RUNNING" {
                     summary.runningTool = tool
                 } else {
-                    tool.endTime = content.flatMap(completedAt) ?? created
+                    tool.endTime = created
                     tool.failed = step["status"] as? String == "ERROR"
                     summary.runningTool = nil
-                    summary.finishedTools.insert(tool, at: 0)
+                    finished.append((tool, content))
                 }
             }
         }
@@ -144,8 +153,19 @@ enum GeminiTranscript {
             summary.runningTool = GeminiToolExecution(id: "pending-\(call.name)-\(call.at.timeIntervalSince1970)",
                                                       name: call.name, argument: call.argument, startTime: call.at)
         }
-        summary.finishedTools = Array(summary.finishedTools.prefix(10))
+        // Looked for in these ten only: in every step of a run of 553 it took a frame (2026-12-25).
+        summary.finishedTools = finished.suffix(10).reversed().map { tool, content in
+            var tool = tool
+            if let end = content.flatMap(completedAt) { tool.endTime = end }
+            return tool
+        }
         return summary
+    }
+
+    /// Whether a planner's response with words in it is the answer: it calls no tool, and one
+    /// stopped or cut in the middle, which keeps the words it had by then, is none.
+    static func isAnswer(_ response: [String: Any]) -> Bool {
+        (response["tool_calls"] as? [Any] ?? []).isEmpty && response["status"] as? String == "DONE"
     }
 
     /// A subagent's conversation opens with its parent's message (`sender=<parent id>`), not a
@@ -167,6 +187,7 @@ enum GeminiTranscript {
     // MARK: - Background tasks
 
     private static let taskMarker = "running as a background task with task id: "
+    private static let taskMarkerBytes = Data(taskMarker.utf8)
 
     /// Near the start of the step's own text only: a step that read a file or a log can hold
     /// the same words further down.
@@ -230,9 +251,7 @@ enum GeminiTranscript {
 
     // MARK: - Pieces
 
-    private static let isoFormatter = ISO8601DateFormatter()
-
-    static func date(_ text: String) -> Date? { isoFormatter.date(from: text) }
+    static func date(_ text: String) -> Date? { JSONLDate.parse(text) }
 
     /// A tool step's content starts "Created At: …\nCompleted At: …".
     private static func completedAt(_ content: String) -> Date? {

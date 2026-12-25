@@ -21,11 +21,8 @@ final class HookReceiver {
 
     func start() {
         guard let port = UInt16(exactly: AppSettings.shared.hookPort) else { return }
-        do {
-            try server.start(port: port)
-        } catch {
-            debugLog("[Hooks] could not listen on \(port): \(error)")
-        }
+        // A copy under test gives way: waiting, it would take the port from the app as that restarts.
+        server.start(port: port, untilFree: HookInstall.allowed)
     }
 
     func stop() {
@@ -58,7 +55,7 @@ final class HookReceiver {
     /// the user (permission prompt, or a blocked background agent), instead of inferring
     /// it from JSONL tool_use/tool_result timing.
     private func handleClaudeHook(_ data: Data) {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        guard let json = JSONLine.object(data) else { return }
         // Events forwarded from an SSH host carry the host alias the hook script was installed with.
         if let host = json["clangnotch_host"] as? String {
             ClaudeCodeManager.shared.handleRemoteHook(host: host, json: json)

@@ -13,7 +13,7 @@ struct OvernightList: View {
         let unread = digest.items.filter { !$0.seen }
         let read = digest.items.filter(\.seen)
         VStack(spacing: 0) {
-            ForEach(unread) { row($0) }
+            ForEach(unread) { row($0, first: $0.id == unread.first?.id) }
             if !read.isEmpty {
                 Button {
                     withAnimation(.easeOut(duration: 0.2)) { showRead.toggle() }
@@ -43,23 +43,27 @@ struct OvernightList: View {
     }
 
     static func span(_ night: AwaySpan) -> String {
-        "\(clock(night.start)) – \(clock(night.end))"
+        let format = isLong(night) ? "M月d日 HH:mm" : "HH:mm"
+        return "\(clock(night.start, format)) – \(clock(night.end, format))"
     }
 
-    private static func clock(_ date: Date) -> String {
+    /// More than a day away, the hours alone read as one evening: 25 hours would be 「20:00 – 21:00」.
+    private static func isLong(_ night: AwaySpan) -> Bool { night.length > 86_400 }
+
+    private static func clock(_ date: Date, _ format: String) -> String {
         let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
+        formatter.dateFormat = format
         return formatter.string(from: date)
     }
 
     // MARK: Row
 
-    private func row(_ item: OvernightItem) -> some View {
+    private func row(_ item: OvernightItem, first: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 16) {
-            Text(Self.clock(item.when))
+            Text(Self.clock(item.when, Self.isLong(digest.night) ? "M月d日\nHH:mm" : "HH:mm"))
                 .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(BriefPalette.muted)
-                .frame(width: 42, alignment: .leading)
+                .frame(width: Self.isLong(digest.night) ? 60 : 42, alignment: .leading)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 5) {
                 Text(kicker(item))
@@ -99,17 +103,18 @@ struct OvernightList: View {
         .padding(.vertical, 14)
         .opacity(item.seen ? 0.6 : 1)
         .overlay(alignment: .top) {
-            Rectangle().fill(BriefPalette.ruleSoft).frame(height: 1)
+            if !first { Rectangle().fill(BriefPalette.ruleSoft).frame(height: 1) }
         }
         .transition(.opacity)
     }
 
-    /// Read here is read in the notch too.
+    /// Read here is read in the notch too, as it stood in the night.
     private func markSeen(_ item: OvernightItem) {
-        Overnight.shared.markSeen(item.id, at: item.when)
+        Overnight.shared.markSeen([item.id], at: item.when)
         switch item.kind {
         case .session(let session), .routine(let session, _):
-            UnseenFinishes.shared.see([session.conversationId], "marked read in the brief")
+            UnseenFinishes.shared.see([session.conversationId], "marked read in the brief", inBrief: true,
+                                      until: max(item.when, session.ended?.at ?? .distantPast))
         default: break
         }
     }
@@ -121,13 +126,19 @@ struct OvernightList: View {
             Button("去签署") { onSign(bill.id) }
                 .buttonStyle(BriefButtonStyle(kind: .secondary, compact: true))
         case .routine(let session, let shelf?):
-            Button { model.reading = ReadingRequest(shelf: shelf, title: session.title) } label: {
+            Button {
+                markSeen(item)
+                model.reading = ReadingRequest(shelf: shelf, title: session.title)
+            } label: {
                 Label("阅读", systemImage: "book")
             }
             .buttonStyle(BriefButtonStyle(kind: .secondary, compact: true))
         case .session(let session):
-            Button(session.jumpTitle) { model.jump(to: session) }
-                .buttonStyle(BriefButtonStyle(kind: .secondary, compact: true))
+            Button(session.jumpTitle) {
+                markSeen(item)
+                model.jump(to: session)
+            }
+            .buttonStyle(BriefButtonStyle(kind: .secondary, compact: true))
         default:
             EmptyView()
         }
@@ -156,10 +167,10 @@ struct OvernightList: View {
             // The hub's own words for how a round ended (`agent-autoloop runs`).
             let ended = ["done": "做完了", "nothing": "没事可做", "cancelled": "停了", "unknown": "不确定"][run.state] ?? run.state
             return "AUTOLOOP · 第 \(abs(run.id)) 轮 · \(run.error.isEmpty ? ended : "出错")"
-        case .routine:
-            return "例行公事"
+        case .routine(let session, _):
+            return ["例行公事", session.cutShort].compactMap(\.self).joined(separator: " · ")
         case .session(let session):
-            return "\(session.source.name.uppercased()) · \(session.folder)"
+            return [session.source.name.uppercased(), session.folder, session.cutShort].compactMap(\.self).joined(separator: " · ")
         }
     }
 

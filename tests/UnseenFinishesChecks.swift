@@ -47,6 +47,8 @@ struct UnseenFinishesChecks {
 
     static func time(_ seconds: Double) -> Date { Date(timeIntervalSince1970: seconds) }
     static func end(_ seconds: Double, failed: Bool = false) -> TurnEnd { TurnEnd(at: time(seconds), failed: failed) }
+    /// Broken off after a last line at `seconds`, by then without anything to go on with it.
+    static func cut(_ seconds: Double, by gone: Double) -> TurnEnd { .brokenOff(at: time(seconds), by: time(gone)) }
 
     /// How one finish at 100 is taken, given what is set on it.
     @MainActor
@@ -70,6 +72,7 @@ struct UnseenFinishesChecks {
     static func main() async throws {
         AttentionLog.write = { _ in }
         try await aFinish()
+        try await aBreak()
         try await aReply()
         try await overAndOver()
         try await seenLater()
@@ -114,6 +117,86 @@ struct UnseenFinishesChecks {
         // Asking something: the red badge has these too, the closed notch counts them all.
         is没看 = try await counts { $0.standing = .asked }
         precondition(is没看, "A finish that asks something is unseen like any other")
+    }
+
+    // MARK: - One that broke off is told too (the user, 2026-12-24)
+
+    @MainActor
+    static func aBreak() async throws {
+        func broke(_ set: (inout Desk.Entry) -> Void) async throws -> Bool {
+            try await counts { $0.ended = cut(100, by: 160); set(&$0) }
+        }
+        var is没看 = try await broke { _ in }
+        precondition(is没看, "Told like a finish")
+        is没看 = try await broke { $0.found = .init(appInFront: true, onScreen: true) }
+        precondition(!is没看, "...and as one on screen, not told")
+        is没看 = try await broke { $0.found = .init(onScreen: false, opened: time(130)) }
+        precondition(is没看, "Looked at while it still worked: that says nothing of its end")
+        is没看 = try await broke { $0.found = .init(onScreen: false, opened: time(170)) }
+        precondition(!is没看, "Looked at since")
+        is没看 = try await broke { $0.found.wrote = OwnMessage(at: time(130), onPhone: false) }
+        precondition(is没看, "Queued behind the turn that broke off, a message is no answer to it")
+        is没看 = try await broke { $0.found.wrote = OwnMessage(at: time(170), onPhone: false) }
+        precondition(!is没看, "Answered since")
+        is没看 = try await broke { $0.found.wrote = OwnMessage(at: time(90), onPhone: true) }
+        precondition(is没看, "Sent from the phone: nothing came there to be read")
+        is没看 = try await broke { $0.isAutomated = true }
+        precondition(is没看, "A schedule's too: its work isn't done")
+        is没看 = try await broke { $0.isProgram = true }
+        precondition(!is没看, "A program sees for itself")
+        is没看 = try await broke { $0.found.gone = true }
+        precondition(!is没看, "Archived")
+
+        // Kept over a relaunch, seen once and no more, and gone when it goes on by itself.
+        let desk = Desk()
+        desk.entries = ["a": .init(ended: cut(100, by: 160))]
+        var unseen = desk.open()
+        unseen.review()
+        try await rest()
+        // Read anew from its transcript the moment it went isn't known any more.
+        desk.entries["a"]!.ended = cut(100, by: 100)
+        unseen = desk.open(try JSONDecoder().decode(UnseenFinishes.Record.self, from: JSONEncoder().encode(desk.saved!)))
+        unseen.review()
+        try await rest()
+        precondition(unseen.rows["row-a"]?.end == cut(100, by: 160))
+        unseen.see(["row-a"], "opened")
+        unseen.review()
+        try await rest()
+        unseen = desk.open(desk.saved!)
+        unseen.review()
+        try await rest()
+        precondition(unseen.rows.isEmpty, "One look is enough")
+        desk.entries["a"]!.ended = cut(300, by: 360)
+        unseen.review()
+        try await rest()
+        precondition(unseen.rows["row-a"] != nil, "Another turn that broke off is news again")
+        desk.entries["a"]!.ended = nil
+        desk.entries["a"]!.standing = .working
+        desk.entries["a"]!.lastUpdate = time(400)
+        unseen.review()
+        precondition(unseen.rows.isEmpty, "The app went on with it after all")
+        desk.entries["a"]!.standing = .done
+        desk.entries["a"]!.ended = end(410)
+        unseen.review()
+        try await rest()
+        precondition(unseen.rows["row-a"]?.end == end(410), "...and its finish counts as any does")
+
+        // A Codex turn's reads as under way at a relaunch, until nothing is found to run it.
+        desk.entries = ["b": .init(agent: .codex, ended: cut(500, by: 560), lastUpdate: time(500), hasTranscript: false)]
+        unseen.review()
+        try await rest()
+        desk.entries["b"]!.ended = nil
+        desk.entries["b"]!.standing = .working
+        unseen = desk.open(desk.saved!)
+        unseen.review()
+        precondition(unseen.rows.isEmpty)
+        desk.entries["b"]!.standing = .done
+        unseen.review()
+        precondition(unseen.rows["row-b"]?.end == cut(500, by: 560), "No line since: nobody has answered it")
+        desk.entries["b"]!.standing = .working
+        desk.entries["b"]!.lastUpdate = time(600)
+        unseen.review()
+        precondition(unseen.record.unseen["b"] == nil, "Gone on with")
     }
 
     // MARK: - 回复过的也算是已读
@@ -178,6 +261,7 @@ struct UnseenFinishesChecks {
         unseen.see(["c"], "its question was put away")
         unseen.see(["row-d"], "opened")
         precondition(unseen.rows.keys.sorted() == ["row-e"], "Its own id or its row's: seen either way, and no other")
+        precondition(SessionRetention.kept().isSuperset(of: ["c", "d", "e"]), "Their green dots gone, their rows stay")
         unseen.review()
         try await rest()
         precondition(unseen.rows.keys.sorted() == ["row-e"], "...for good")
@@ -191,6 +275,21 @@ struct UnseenFinishesChecks {
         precondition(desk.saved?.settled["f"] == time(500), "...and kept: a relaunch right after doesn't judge it again")
         try await rest()
         precondition(unseen.rows.isEmpty, "What the user did while the screen was looked at stands")
+
+        // Last night's finish marked read in the brief, with this morning's there already or just in.
+        desk.entries = ["n": .init(ended: end(550)), "m": .init(ended: end(550))]
+        unseen.review()
+        try await rest()
+        desk.entries["n"]!.ended = end(590)
+        unseen.review()
+        try await rest()
+        desk.entries["m"]!.ended = end(590)
+        for id in ["n", "m"] { unseen.see([id], "marked read in the brief", inBrief: true, until: time(555)) }
+        precondition(unseen.rows.keys.sorted() == ["row-n"], "The night's mark is gone, the morning's stands")
+        unseen.review()
+        try await rest()
+        precondition(unseen.rows.keys.sorted() == ["row-m", "row-n"], "...and one not judged by then is still told")
+        unseen.see(["n", "m"], "opened")
 
         // 全部已阅 takes one still being looked at along, but not one at work.
         desk.entries = ["g": .init(ended: end(600)), "h": .init(ended: end(600), standing: .working)]
@@ -254,6 +353,16 @@ struct UnseenFinishesChecks {
         desk.entries["a"]!.found.onScreen = true
         try await rest()
         precondition(unseen.rows.isEmpty, "Switching to it inside the app is opening it")
+
+        // Archived in its app: nothing holds its row any more.
+        desk.entries["z"] = .init(ended: end(250), found: .init(appInFront: true, onScreen: false))
+        unseen.review()
+        try await rest()
+        precondition(SessionRetention.kept().contains("z"))
+        desk.entries["z"]!.found.gone = true
+        anAppComesToTheFront()
+        try await rest()
+        precondition(!SessionRetention.kept().contains("z") && SessionRetention.kept().contains("a"))
 
         // It finishes again while a look at the last finish is still under way.
         let twice = Desk()
@@ -323,6 +432,9 @@ struct UnseenFinishesChecks {
         try await rest()
         let kept = try JSONDecoder().decode(UnseenFinishes.Record.self, from: JSONEncoder().encode(desk.saved!))
         precondition(kept.unseen == ["a": end(100)] && kept.settled == ["a": time(100), "seen": time(110)])
+        // As the app kept it up to 2026-12-24.
+        let older = try JSONDecoder().decode(UnseenFinishes.Record.self, from: Data(#"{"since":0,"settled":{},"unseen":{"a":{"at":5,"failed":false}}}"#.utf8))
+        precondition(older.unseen.keys.sorted() == ["a"], "An update loses no mark")
 
         desk.entries["seen"]!.found = .init()
         desk.entries["meanwhile"] = .init(ended: end(120))
@@ -412,9 +524,11 @@ struct UnseenFinishesChecks {
         error["isApiErrorMessage"] = true
         state.noteEnd(["type": "user", "message": ["role": "user"]], at: time(6))
         state.noteEnd(error, at: time(7))
-        precondition(state.ended == nil && state.erroredAt == time(7), "Whether the turn stopped at an error shows later")
+        precondition(state.ended == nil && state.unsettled == end(7, failed: true), "Whether the turn stopped at an error shows later")
         state.noteEnd(reply("tool_use"), at: time(8))
-        precondition(state.erroredAt == nil, "It went on by itself")
+        precondition(state.unsettled == cut(8, by: 8), "It went on by itself, and would have broken off here")
+        state.noteEnd(reply("end_turn"), at: time(9))
+        precondition(state.unsettled == nil)
 
         precondition(TurnEnd.codex(["type": "task_complete", "turn_id": "t"], at: time(1)) == TurnEnd(at: time(1), turn: "t"))
         precondition(TurnEnd.codex(["type": "task_complete", "error": NSNull()], at: time(1)) == end(1))

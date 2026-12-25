@@ -8,16 +8,28 @@ extension ClangNotchContentView {
     /// The open panel for the current tab, sized to what it shows.
     var openPanelSize: CGSize { openPanelSize(for: activeMode) }
 
-    /// The open panel's size for `mode`: as wide as its widest piece asks for — the header,
-    /// the tab chips, the Agents tab's 세션 줄 — clamped to `openNotchMinWidth` …
-    /// `openNotchMaxWidth`. The other tabs lay out for the full width and get it.
+    /// What the open panel shows: a session's page, else the current tab.
+    var shownPanelSize: CGSize { sessionDetail.map(sessionPageSize) ?? openPanelSize }
+
+    func sessionPageSize(_ session: SessionDetailTarget) -> CGSize {
+        var size = sessionDetailNotchSize
+        if session.agent == .claude, claudeCodeManager.sessionStates[session.sessionId]?.nextStep != nil {
+            size.height += sessionNextStepHeight
+        }
+        return size
+    }
+
+    /// The open panel's size for `mode`: as wide as its widest piece asks for — the tab chips,
+    /// the Agents tab's 세션 줄 — clamped to `openNotchMinWidth` … `openNotchMaxWidth`, and never
+    /// narrower than its header. The other tabs lay out for the full width and get it.
     func openPanelSize(for mode: NotchMode) -> CGSize {
         let maxWidth = openNotchMaxWidth
         let minWidth = min(maxWidth, openNotchMinWidth(closedNotchWidth: notchVM.closedNotchSize.width))
         let content = mode == .ai ? aiContentIdealWidth : .infinity
-        let inner = max(openHeaderIdealWidth, modeSwitcherIdealWidth(selected: mode), content)
+        let inner = max(modeSwitcherIdealWidth(selected: mode), content)
         let width = min(maxWidth, max(minWidth, ceil(inner + expandedNotchInset * 2)))
-        return CGSize(width: width, height: openPanelHeight(for: mode))
+        // The header can't shrink or wrap: with all three agents in it, it goes a little past the limit.
+        return CGSize(width: max(width, ceil(openHeaderIdealWidth + expandedNotchInset * 2)), height: openPanelHeight(for: mode))
     }
 
     /// The Agents tab is as tall as its sections — the header, the tab chips, the content,
@@ -35,11 +47,11 @@ extension ClangNotchContentView {
                                   ceil(natural)))
     }
 
-    /// 요약 줄, a little for the battery chips (they shrink further on their own), and the three
-    /// header buttons with their gaps.
+    /// 요약 줄, a little for the battery chips (they shrink further on their own), 白宫 and the three
+    /// round buttons, with their gaps. One too many for the panel pushes everything in it aside.
     private var openHeaderIdealWidth: CGFloat {
         let chips: CGFloat = settings.headerBatteryDeviceIDs.isEmpty && tetherMonitor.activePlaceName == nil ? 0 : 70
-        return overviewWidth + 10 + chips + 3 * (24 + 10)
+        return overviewWidth + 10 + chips + (47 + 10) + 3 * (24 + 10)
     }
 
     /// The tab chips side by side: icon chips, the selected one with its name.
@@ -58,7 +70,8 @@ extension ClangNotchContentView {
         let claude = settings.showSourceClaudeCode
         let codex = settings.showSourceCodex
         let gemini = settings.showSourceGemini
-        if (codex && !codexManager.pendingInputRequests.isEmpty)
+        if !permissionCenter.queue.isEmpty
+            || (codex && !codexManager.pendingInputRequests.isEmpty)
             || (claude && settings.showPermissionIndicator && !claudeCodeManager.sessionsNeedingPermission.isEmpty)
             || (claude && !claudeCodeManager.pendingInputRequests.isEmpty)
             || (autoloop.isAvailable && !autoloop.cards.isEmpty)

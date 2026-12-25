@@ -91,10 +91,9 @@ extension ClangNotchContentView {
                         .font(.caption)
                         .foregroundColor(.secondary)
                     Spacer()
-                    Text("\(Int(window.usedPercent.rounded()))%")
+                    RollingNumber("\(Int(window.usedPercent.rounded()))%", value: window.usedPercent)
                         .font(.caption.monospacedDigit())
                         .foregroundColor(levelColor(window.usedPercent))
-                        .contentTransition(.numericText(value: window.usedPercent))
                         .animation(.smooth, value: window.usedPercent)
                     if let resetsAt = window.resetsAt {
                         Text("• \(relativeResetText(resetsAt)) · \(resetsAt, format: .dateTime.hour().minute())")

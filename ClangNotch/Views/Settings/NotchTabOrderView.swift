@@ -7,6 +7,7 @@ struct NotchTabOrderView: View {
     @ObservedObject private var settings = AppSettings.shared
 
     private var modes: [NotchMode] { NotchMode.order(from: settings.notchModeOrder) }
+    private static let rowHeight: CGFloat = 25
 
     var body: some View {
         List {
@@ -26,7 +27,8 @@ struct NotchTabOrderView: View {
                             .foregroundStyle(.tertiary)
                     }
                 }
-                .padding(.vertical, 1)
+                .frame(height: Self.rowHeight)
+                .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
             }
             .onMove { source, destination in
                 var reordered = modes
@@ -36,7 +38,7 @@ struct NotchTabOrderView: View {
         }
         // Sized to the row count — a fixed height silently hides whichever tabs
         // don't fit, which reads as "that tab was never added".
-        .frame(height: CGFloat(modes.count) * 26 + 16)
+        .frame(height: CGFloat(modes.count) * Self.rowHeight)
     }
 
     /// The 설정 › 기능 switch behind each tab (Agents has none).

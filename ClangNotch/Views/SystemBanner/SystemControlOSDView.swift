@@ -90,9 +90,8 @@ struct SystemControlOSDView: View {
     /// digits roll.
     private func badge(_ reading: SystemControlReading) -> some View {
         ZStack {
-            ForEach(widestBadges(for: reading), id: \.self) { Text($0).hidden() }
-            Text(reading.badge)
-                .contentTransition(.numericText(countsDown: osd.countsDown))
+            ForEach(widestBadges(for: reading), id: \.self) { RollingNumber($0).hidden() }
+            RollingNumber(reading.badge, value: reading.fraction)
         }
         .font(.system(size: 9, weight: .semibold))
         .monospacedDigit()

@@ -53,6 +53,16 @@ public final class UICoordinator: ObservableObject {
         updateCursorState()
     }
 
+    private var missionControl: (isUp: Bool, at: Date) = (false, .distantPast)
+    /// Read as the cursor comes onto the notch, then once a second while it stays: the window list
+    /// takes 0.8 ms, and every mouse move over the open panel asked for it (2026-12-24).
+    private func isMissionControlUp() -> Bool {
+        if !cursorOverNotch || Date().timeIntervalSince(missionControl.at) >= 1 {
+            missionControl = (MissionControlDetector.isActive(), Date())
+        }
+        return missionControl.isUp
+    }
+
     private func updateCursorState() {
         guard let panel = notchPanel else { return }
         guard isVisible else { return }
@@ -79,7 +89,7 @@ public final class UICoordinator: ObservableObject {
                 // On a closed wing: it steps aside, and clicks go to the menu bar under it.
                 wing = mouse.x < region.midX ? .left : .right
             } else {
-                over = insideShape && !MissionControlDetector.isActive()
+                over = insideShape && !isMissionControlUp()
             }
         }
         if wing != hoveredWing { hoveredWing = wing }
@@ -90,6 +100,15 @@ public final class UICoordinator: ObservableObject {
             NotificationCenter.default.post(
                 name: over ? .notchCursorEntered : .notchCursorExited, object: nil)
         }
+    }
+
+    /// Whether the pointer, on the open panel now, would still be on it at `size`, with 12 to spare.
+    func pointerStays(on size: CGSize) -> Bool {
+        guard cursorOverNotch, let panel = notchPanel, let shape = panel.notchInteractiveShape else { return true }
+        let mouse = NSEvent.mouseLocation, frame = panel.frame
+        let x = mouse.x - (frame.midX - size.width / 2), y = max(0, frame.maxY - mouse.y)
+        let path = shape.path(in: CGRect(origin: .zero, size: size))
+        return path.contains(CGPoint(x: x - 12, y: y + 12)) && path.contains(CGPoint(x: x + 12, y: y + 12))
     }
 
     // MARK: - Display changes
@@ -163,8 +182,14 @@ public final class UICoordinator: ObservableObject {
     private var lastFullScreen: Bool?
 
     /// Poll the active-Space type (cheap CGS call) and hide the notch in full-screen.
-    /// Space-change notifications are unreliable on recent macOS, so polling is primary.
+    /// Space-change notifications are unreliable on recent macOS, so polling is primary; one that
+    /// comes spares the up to a second the notch stayed over a full-screen app, or away after it.
     private func observeFullScreen() {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.applyFullScreenVisibility() }
+        }
         fullScreenPollTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.applyFullScreenVisibility() }
         }
@@ -248,6 +273,11 @@ public final class UICoordinator: ObservableObject {
         hoveredWing = nil
         notchPanel?.alphaValue = 0
         notchPanel?.ignoresMouseEvents = true
+        // Nothing looks where the pointer is until `show()`: it has left the notch.
+        if cursorOverNotch {
+            cursorOverNotch = false
+            NotificationCenter.default.post(name: .notchCursorExited, object: nil)
+        }
     }
 }
 

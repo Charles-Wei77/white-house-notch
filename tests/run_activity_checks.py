@@ -14,12 +14,17 @@ def method(source, name):
     end = source.index('\n    }', start) + len('\n    }')
     return source[start:end].replace('private func', 'func', 1)
 
+def static(source, name):
+    start = source.index('    static func ' + name + '(')
+    return source[start:source.index('\n    }', start) + len('\n    }')]
+
 def computed(source, name):
     start = source.index('    var ' + name + ':')
     return source[start:source.index('\n    }', start) + len('\n    }')]
 
 claude = (root/'ClangNotch/Core/ClaudeCode/ClaudeCodeManager.swift').read_text()
 codex = (root/'ClangNotch/Core/Codex/CodexManager.swift').read_text()
+stale = next(line for line in claude.splitlines() if 'let staleLineAfter' in line).strip().removeprefix('private ')
 common = '''
     let objectWillChange = ObservableObjectPublisher()
     var selectedSession: Selection? = Selection(id: "s")
@@ -33,19 +38,39 @@ common = '''
 swift = '''import Foundation
 import Combine
 func debugLog(_ value: @autoclosure () -> String) {}
-func check(_ condition: @autoclosure () -> Bool, _ message: String = "Check failed") {
+func check(_ condition: @autoclosure () -> Bool, _ message: String = "Check failed", line: Int = #line, in name: String = #function) {
     guard condition() else {
-        print("FAIL: \\(message)")
+        print("FAIL: \\(message) (\\(name), line \\(line))")
         exit(1)
     }
 }
 func L(_ korean: String, _ english: String, _ chinese: String? = nil) -> String { korean }
 struct Selection { let id: String }
+struct AppSettings { static var shared = AppSettings(); var showCodexUsage = true }
 // What the user has withdrawn, as `BillWithdrawals` has it saved.
 final class BillWithdrawals {
     static let shared = BillWithdrawals()
     var hidden: Set<String> = []
     func hidesRequest(_ id: String) -> Bool { hidden.contains(id) }
+    func putAwayAt(_ billId: String) -> Date? { nil }
+}
+// Which Codex files have lost their writer, as lsof would say, or were opened again by a later one,
+// and what the SSH hosts say.
+enum SessionAppResolver {
+    static var closed: Set<String> = []
+    static var reopened: [String: Date] = [:]
+    static var macStarted: Date?
+    static var chatGPTStarted: Date?
+''' + static((root/'ClangNotch/Core/Coordinators/SessionAppResolver.swift').read_text(), 'chatGPTQuit') + '''
+    static let asked = OSAllocatedUnfairLock(initialState: Set<String>())
+    static func isOpenByCodex(_ file: URL, since date: Date) -> Bool {
+        asked.withLock { _ = $0.insert(file.path) }
+        return !closed.contains(file.path) && (reopened[file.path].map { $0 < date } ?? true)
+    }
+}
+final class RemoteCodexManager {
+    static let shared = RemoteCodexManager()
+    func codexRunning(on host: String) -> Bool { false }
 }
 final class ClaudeFixture {
 ''' + common + '''
@@ -55,12 +80,12 @@ final class ClaudeFixture {
     var remoteSessions: [String: ClaudeSession] = [:]
     var availableSessions: [ClaudeSession] = []
     var sessionJSONLPaths = ["s": "/test.jsonl"]
+    var cwdByFile: [String: String] = [:]
     var originByFile: [String: ClaudeOrigin] = [:]
     var starterLookups: [String] = []
     func findStarter(of file: URL) { starterLookups.append(file.path) }
     var completedQuestionHookIDs: [String: Set<String>] = [:]
     var completedTurnMessageIDs: [String: String] = [:]
-    var heldCompletions: [String: CompletedTurn] = [:]
     var continuedTranscripts: [String: Date] = [:]
     var dismissedInputRequestIDs: Set<String> = []
     var lastCompletedTurn: CompletedTurn?
@@ -70,11 +95,15 @@ final class ClaudeFixture {
     let questionToolName = "AskUserQuestion"
     let wrapUpToolName = "mcp__ccd_turn__wrap_up"
     let questionWaitStaleAfter: TimeInterval = 300
-    let staleLineAfter: TimeInterval = 120
+''' + stale + '''
     let turnSafetyTimeout: TimeInterval = 300
     let idleStatusGrace: TimeInterval = 10
     let endedSessionGrace: TimeInterval = 30
-    struct LiveSessionRecord { let isIdle: Bool; let statusChangedAt: Date? }
+    struct LiveSessionRecord { let isIdle: Bool; let statusChangedAt: Date?; var startedAt: Date? = nil }
+    /// What the last look found in Claude Code's own registry.
+    var reading: (live: [String: LiveSessionRecord]?, begun: Date) = (nil, .distantPast)
+    var lastSeenLive: [String: Date] = [:]
+    var launchedAt = Date()
     func holdsWrapUpForStopHook(_ sessionId: String) -> Bool { false }
     func updateSessionsNeedingPermission() {}
     var sessionsNeedingPermission: [ClaudeSession] = []
@@ -84,18 +113,22 @@ final class ClaudeFixture {
     var looks = 0
     func scan(within delay: TimeInterval) { looks += 1 }
     func scanForSessions() { availableSessions = Array(remoteSessions.values) }
-    func listFolder(of transcript: String) {}
+    // Transcripts a look at their folder would find.
+    var onDisk: [String: String] = [:]
+    func listFolder(of transcript: String) {
+        guard let id = onDisk[transcript] else { return }
+        sessionJSONLPaths[id] = transcript
+        sessionStates[id] = ClaudeCodeState()
+    }
 '''
-start = claude.index('    nonisolated private static let interruptionMark')
-swift += claude[start:claude.index('\n', start)].replace('nonisolated private static', 'static', 1) + '\n'
 start = claude.index('    private static let attentionNotificationTypes:')
 end = claude.index('\n    ]', start) + len('\n    ]')
 swift += claude[start:end].replace('private static let', 'static let', 1) + '\n'
-start = claude.index('    nonisolated private static func sessionTitle(')
-swift += claude[start:claude.index('\n    }', start) + len('\n    }')].replace('nonisolated private static', 'static', 1) + '\n'
-start = claude.index('    nonisolated private static func newestLineTimestamp(')
-swift += claude[start:claude.index('\n    }', start) + len('\n    }')].replace('nonisolated private static', 'static', 1) + '\n'
-for name in ['captureConversation','displayableUserPrompt','appendConversationMessage','parseMessageForSession','parseJSONLLineForSession','syncStateIfSelected','handleLocalQuestionHook','handleNotificationHook','handleRemoteHook','loadRecentHistoryForSession','readNewSessionDataForSession','markAllSessionsIdle','dismissInputRequest','setInputRequest','marked','dismissPermission','applyTodoTool','endContinuedSession','settleErrors']:
+for name in ['sessionTitle', 'newestLineTimestamp', 'movedTo']:
+    start = claude.index('    nonisolated', claude.rindex('\n\n', 0, claude.index('static func ' + name + '(')))
+    text = claude[start:claude.index('\n    }', start) + len('\n    }')]
+    swift += 'static func' + text.split('static func', 1)[1] + '\n'
+for name in ['captureConversation','displayableUserPrompt','appendConversationMessage','parseMessageForSession','parseJSONLLineForSession','syncStateIfSelected','sessionId','handleLocalQuestionHook','handleNotificationHook','handleRemoteHook','loadRecentHistoryForSession','readNewSessionDataForSession','markAllSessionsIdle','isAtWork','takeNote','dismissInputRequest','setInputRequest','marked','dismissPermission','endContinuedSession','clearEndedSessions','registers','settleEnds','extractCwd']:
     swift += method(claude, name) + '\n'
 swift += computed(claude, 'workingCount') + '\n' + computed(claude, 'hasAnySessionActivity') + '\n'
 swift += '}\nfinal class CodexFixture {\n' + common + '''
@@ -112,7 +145,11 @@ swift += '}\nfinal class CodexFixture {\n' + common + '''
     var rateLimits = CodexRateLimits()
     var quotaTime: Date?
     var lastCompletedTurn: CompletedTurn?
-    func clearEndedSessions() {}
+    var endedCheckTimes: [String: Date] = [:]
+    var launchedAt = Date()
+    var chatGPTQuitAt: Date?
+    /// The app lists the folders off the main thread first (`CodexManager.look`).
+    var rollouts: [CodexRollout] { CodexRollout.all(in: sessionsDir, isRemote: false) }
     func loadThreadNames(for sessionIDs: [String]) {}
     var automationThreads: Set<String> = []
     var automatedGone: [String: Date] = [:]
@@ -131,15 +168,30 @@ swift += '}\nfinal class CodexFixture {\n' + common + '''
     func mergeRateLimits(_ limits: CodexRateLimits, at time: Date) { rateLimits = limits; quotaTime = time }
     func isRemote(_ sessionId: String) -> Bool { false }
 '''
-for name in ['loadLatestRateLimits','parseRateLimits','parseRateLimitWindow','scanForSessions','parseSessionFromFile','readFirstJSONLRecord','parseResponseItem','parseInputRequest','parseEventMsg','parseJSONLLine','loadRecentHistoryForSession','readNewSessionData','markAllSessionsIdle','setInputRequest']:
+for name in ['loadLatestRateLimits','parseRateLimits','parseRateLimitWindow','scanForSessions','parseSessionFromFile','readFirstJSONLRecord','parseResponseItem','parseInputRequest','parseEventMsg','parseJSONLLine','loadRecentHistoryForSession','readNewSessionData','markAllSessionsIdle','setInputRequest','clearEndedSessions','settleEnds']:
     swift += method(codex, name) + '\n'
 if '    private func latestCodexActivityDate(' in codex:
     swift += method(codex, 'latestCodexActivityDate') + '\n'
+gemini = (root/'ClangNotch/Core/Gemini/GeminiManager.swift').read_text()
+swift += '''}
+final class GeminiFixture {
+    var availableSessions: [GeminiSession] = []
+    var turns = GeminiTurns()
+    var transcripts: [String: GeminiTranscript.Summary] = [:]
+    var launchedAt = Date()
+    // What the app's own database says, and whether what ran the conversation is still there.
+    var row: GeminiSummaries.Row?
+    var held = false
+    func summary(of id: String, host: GeminiHost) -> GeminiSummaries.Row? { row }
+    func isHeld(_ session: GeminiSession, since date: Date) -> Bool { held }
+    func refreshTranscript(_ id: String, force: Bool) {}
+'''
+swift += method(gemini, 'settleEnds')
 brief = (root/'ClangNotch/Core/WhiteHouse/PresidentsBrief.swift').read_text()
 swift += "}\nimport os\n" + brief[brief.index("struct BriefTextKey:"):brief.index("// MARK: - Snapshot")]
 swift += '''
 @main struct Checks {
-    static func main() throws {
+    static func main() async throws {
         // A run that failed in the keep-time checks would leave its values in this binary's defaults.
         for key in [SessionRetention.hoursKey, SessionRetention.pinnedKey, SessionRetention.closedKey,
                     SessionRetention.broughtBackKey, SessionRetention.clearedKey] { UserDefaults.standard.removeObject(forKey: key) }
@@ -205,7 +257,7 @@ swift += '''
         // Claude desktop next-step box: waits past its own tool result, ends on the user's message.
         let w = ClaudeFixture()
         let box: [String: Any] = ["ask": "받아도 될까요?",
-                                  "actions": [["label": "받아도 돼", "message": "받아서 조사해"], ["label": "안 받고", "message": "웹으로만"]]]
+                                  "actions": [["label": "받아도 돼", "line": "받아서 조사해"], ["label": "안 받고", "line": "웹으로만"]]]
         w.parseMessageForSession(["role":"assistant", "content":[["type":"tool_use", "id":"box", "name":"mcp__ccd_turn__wrap_up", "input": box]]], sessionId:"s")
         w.parseMessageForSession(["role":"user", "content":[["type":"tool_result", "tool_use_id":"box"]]], sessionId:"s")
         precondition(!w.state.isAwaitingInput, "The box waits for the turn's closing message, as in the app")
@@ -240,6 +292,9 @@ swift += '''
         plain.state.recentMessages = [ClaudeMessage(role: .assistant, text: "初筛保留了三个方案。\\n\\n没收尾：等你扫码登录后继续。\\n")]
         precondition(plain.state.standing == .asked && plain.state.result == "没收尾：等你扫码登录后继续。" && !plain.state.isSettled,
                      "A reply that ends on 没收尾 waits on the user and says so; 关闭所有已收尾的 leaves it. Got \\(plain.state.standing), \\(plain.state.result ?? "nil")")
+        plain.state.recentMessages = [ClaudeMessage(role: .assistant, text: "第一节写好了。\\n\\n没收尾：下一步我接着写第二节。")]
+        precondition(plain.state.standing == .done && plain.state.result == "没收尾：下一步我接着写第二节。" && !plain.state.isSettled,
+                     "没收尾 with the rest its own waits on nobody, and its row says so. Got \\(plain.state.standing), \\(plain.state.result ?? "nil")")
         plain.state.recentMessages = [ClaudeMessage(role: .assistant, text: "都改好了。\\n\\n**收尾了**")]
         precondition(plain.state.standing == .done && plain.state.isSettled, "收尾了 is done by its own word: 关闭所有已收尾的 closes that row")
         plain.state.recentMessages = [ClaudeMessage(role: .assistant, text: "原因是端口被占了。")]
@@ -286,7 +341,7 @@ swift += '''
             thread.lastAgentMessage = "没收尾：等你登录" + tail
             precondition(thread.standing == .asked && thread.result == "没收尾：等你登录",
                          "A citation can immediately follow the last word")
-            precondition(BriefText.lastQuestion("是否继续？" + tail) == "是否继续？")
+            precondition(BriefText.leftOpen("是否继续？" + tail) == "是否继续？")
             precondition(BriefText.short("已处理" + tail) == "已处理", "An internal citation is not the session summary")
             precondition(SessionStanding.headline(of: "已处理" + tail) == "已处理", "No internal tags on the Done dropdown")
         }
@@ -295,13 +350,19 @@ swift += '''
         precondition(thread.isSettled, "Citations must not keep a finished thread out of 关闭所有已收尾的")
         thread.lastAgentMessage = "收尾了，还要继续吗？"
         precondition(thread.standing == .done && thread.isSettled, "The same for a Codex thread")
-        precondition(BriefText.lastQuestion("是否继续？" + citations) == "是否继续？", "The brief must see a question above citations")
-        precondition(BriefText.lastQuestion("是否继续？\\n收尾了") == nil, "A finished status line closes the earlier question")
+        precondition(BriefText.leftOpen("是否继续？" + citations) == "是否继续？", "The brief must see a question above citations")
+        precondition(BriefText.leftOpen("是否继续？\\n收尾了") == nil, "A finished status line closes the earlier question")
         for (reply, asked) in [("都核对过了。\\n预览还是旧版在跑。要上线吗？回「上线」或「先不上线」。", "要上线吗？回「上线」或「先不上线」。"),
-                               ("都改好了。\\n收尾了：已推送。要清掉旧版吗？", nil), ("没收尾：等你定。先做哪个？定了我就接着做。", nil),
+                               ("都改好了。\\n收尾了：已推送。要清掉旧版吗？", nil), ("两版都在。\\n没收尾：等你定。先做哪个？定了我就接着做。", "没收尾：等你定。先做哪个？定了我就接着做。"),
+                               ("都改好了，见 [说明](https://example.com/a?b=c)。先看哪一处？", "先看哪一处？"), ("要不要换底色？\\n预览在 8080 端口。", nil),
+                               ("第二批图要不要换底色？\\n没收尾：第二批图还在画，画完我接着排版。", nil),
                                ("有人会问：「怎么用？」说明里写一句：点一下就行。", nil)] {
-            precondition(BriefText.lastQuestion(reply) == asked, "The brief takes for a question what the notch does: \\(reply), got \\(BriefText.lastQuestion(reply) ?? "nil")")
+            precondition(BriefText.leftOpen(reply) == asked, "What the notch counts as the user's is on the desk: \\(reply), got \\(BriefText.leftOpen(reply) ?? "nil")")
+            thread.lastAgentMessage = reply
+            precondition(thread.standing.waitsOnYou == (asked != nil), "...and nothing else. \\(reply)")
         }
+        precondition(BriefText.leftOpen("你猜呢？", inChat: true) == nil && BriefText.leftOpen("你猜呢？") == "你猜呢？",
+                     "A chat's closing question waits on nobody in the brief either")
         // Current Tasks: TaskCreate adds a task, its result names it, TaskUpdate moves it.
         let tasks = ClaudeFixture()
         tasks.parseMessageForSession(["role":"assistant", "content":[["type":"tool_use", "id":"c1", "name":"TaskCreate", "input":["subject":"첫 작업"]],
@@ -381,6 +442,15 @@ swift += '''
         c.sessionStates["s"]?.lastUpdateTime = Date(timeIntervalSinceNow: -301)
         c.markAllSessionsIdle()
         precondition(!c.state.isActive, "Missing completion must expire")
+        c.parseMessageForSession(["role":"assistant", "content":[["type":"thinking"]]], sessionId:"s")
+        for (record, isWorking) in [(ClaudeFixture.LiveSessionRecord(isIdle: false, statusChangedAt: nil), true), (.init(isIdle: true, statusChangedAt: nil), false)] {
+            c.reading.live = ["test": record]
+            c.sessionStates["s"]?.lastUpdateTime = Date(timeIntervalSinceNow: -301)
+            c.markAllSessionsIdle()
+            precondition(c.state.isActive == isWorking && (!isWorking || c.nextCheck! > 290),
+                         "Thinking for longer than that, it is at work for as long as its process says so")
+        }
+        c.reading.live = nil
         for terminal in ["end_turn", "stop_sequence", "max_tokens"] {
             c.parseMessageForSession(["role":"assistant", "stop_reason":terminal, "content":[["type":"text", "text":"done"]]], sessionId:"s")
             precondition(!c.state.isActive)
@@ -403,11 +473,11 @@ swift += '''
         let agents = ClaudeFixture()
         agents.runningSubagents = [ClaudeSubagent(id: "a1", description: "조사", agentType: "general-purpose", awaitedToolUseId: nil, tool: nil)]
         agents.parseMessageForSession(["id":"e1", "role":"assistant", "stop_reason":"end_turn", "content":[["type":"text", "text":"조사 중"]]], sessionId:"s")
-        precondition(agents.lastCompletedTurn == nil && agents.heldCompletions["s"] != nil && agents.state.isActive,
+        precondition(agents.lastCompletedTurn == nil && agents.state.heldTurn != nil && agents.state.isActive,
                      "A turn that ends with subagents at work holds Done and keeps the session working")
         agents.runningSubagents = []
         agents.parseMessageForSession(["id":"e2", "role":"assistant", "stop_reason":"end_turn", "content":[["type":"text", "text":"끝"]]], sessionId:"s")
-        precondition(agents.lastCompletedTurn != nil && agents.heldCompletions["s"] == nil && !agents.state.isActive,
+        precondition(agents.lastCompletedTurn != nil && agents.state.heldTurn == nil && !agents.state.isActive,
                      "The turn after the subagents finish says Done")
         // Sent to the background: the transcript closes mid-turn with continued-in.
         let moved = ClaudeFixture()
@@ -512,9 +582,13 @@ swift += '''
         local.handleLocalQuestionHook(json: ["transcript_path":"/test.jsonl", "hook_event_name":"PreToolUse", "tool_name":"AskUserQuestion", "tool_use_id":"failed-q", "tool_input":questionInput])
         local.handleLocalQuestionHook(json: ["transcript_path":"/test.jsonl", "hook_event_name":"PostToolUseFailure", "tool_name":"AskUserQuestion", "tool_use_id":"failed-q"])
         precondition(!local.state.isAwaitingInput, "Failed questions must not remain pending")
+        // Closed by hand, or brand-new: not listed when its conversation asks.
+        local.onDisk = ["/unlisted.jsonl": "u", "/later.jsonl": "l"]
+        precondition(local.sessionId(forTranscript: "/unlisted.jsonl") == "u" && local.sessionId(forTranscript: "/unknown.jsonl") == nil,
+                     "A hook that beats the scan has its session listed on the spot")
         local.sessionScanTimer = nil
         local.handleLocalQuestionHook(json: ["transcript_path":"/test.jsonl", "hook_event_name":"PreToolUse", "tool_name":"AskUserQuestion", "tool_use_id":"tracking-off", "tool_input":questionInput])
-        precondition(!local.state.isAwaitingInput, "Hooks must respect disabled tracking")
+        precondition(!local.state.isAwaitingInput && local.sessionId(forTranscript: "/later.jsonl") == nil, "Hooks must respect disabled tracking")
 
         let remote = ClaudeFixture()
         remote.handleRemoteHook(host: "fixture", json: ["session_id":"remote", "cwd":"/example", "hook_event_name":"PreToolUse", "tool_use_id":"remote-q", "tool_name":"AskUserQuestion", "tool_input":questionInput])
@@ -617,8 +691,10 @@ swift += '''
         precondition(multipart.result == "没收尾：等你登录。")
         precondition(x.lastCompletedTurn?.leftOpen == multipart.result, "A completion with no repeated text must use this turn's answer")
         func card(_ answer: String) -> String? { CompletedTurn(sessionId: "s", answer: answer, elapsed: nil).leftOpen }
-        precondition(card("两处都改好了。\\n\\n收尾了：两处都改好。") == nil && card("原因是端口被占了。") == nil, "Nothing left to the user, nothing for a card")
+        precondition(card("两处都改好了。\\n\\n收尾了：两处都改好。") == nil && card("原因是端口被占了。") == nil
+                     && card("图画了一半。\\n\\n没收尾：第二批图还在画，画完我接着排版。") == nil, "Nothing left to the user, nothing for a card")
         precondition(card("改好了。\\n\\n**没收尾：等你看 [样稿](a.png)**") == "没收尾：等你看 样稿" && card("两种都行。\\n用第一种吗？") == "用第一种吗？")
+        precondition(card("都改好了。\\n\\n收尾了：已推送。\\n\\n要清掉旧版吗？") == nil && card("没收尾：还剩两件：\\n- 首图：等你选。\\n- 旧版：不用清。") == "没收尾：还剩两件：首图：等你选。旧版：不用清。")
         x.lastCompletedTurn = nil
         var aborted = CodexState()
         x.parseEventMsg(["type":"turn_aborted"], sessionState:&aborted, sessionId:"s", rateLimitTimestamp:Date())
@@ -788,16 +864,17 @@ swift += '''
         try FileManager.default.removeItem(at: execFile)
         discovery.scanForSessions()
         // An automation's thread goes the same way, unless an error stopped it: nothing else would tell of that.
-        discovery.automationThreads = ["auto-done", "auto-failed"]
+        discovery.automationThreads = ["auto-done", "auto-failed", "auto-open"]
         let autoFiles = try discovery.automationThreads.map { id in
             let end = execTurn.replacingOccurrences(of: "task_started", with: "task_complete")
-            return try sessionFile(id, execTurn + "\\n" + (id == "auto-failed" ? end.replacingOccurrences(of: "\\"turn_id\\"", with: "\\"error\\":{\\"message\\":\\"x\\"},\\"turn_id\\"") : end))
+            return try sessionFile(id, execTurn + "\\n" + (id == "auto-failed" ? end.replacingOccurrences(of: "\\"turn_id\\"", with: "\\"error\\":{\\"message\\":\\"x\\"},\\"turn_id\\"") : id == "auto-open" ? "" : end))
         }
         discovery.scanForSessions()
         precondition(discovery.sessionStates["auto-failed"]?.ended?.failed == true && discovery.sessionStates["auto-done"]?.ended?.failed == false)
         discovery.scanForSessions()
         precondition(discovery.availableSessions.contains { $0.id == "auto-failed" } && !discovery.availableSessions.contains { $0.id == "auto-done" },
                      "Half an hour later a run that went wrong is still listed")
+        precondition(discovery.availableSessions.contains { $0.id == "auto-open" }, "So is one left open, whose writer is only being looked for")
         for file in autoFiles { try FileManager.default.removeItem(at: file) }
         discovery.automationThreads = []
         discovery.scanForSessions()
@@ -814,6 +891,11 @@ swift += '''
         UserDefaults.standard.removeObject(forKey: SessionRetention.pinnedKey)
         discovery.scanForSessions()
         precondition(!discovery.availableSessions.contains { $0.id == "opened-old" }, "Unpinned, it goes")
+        // Its page was opened: on the list for the keep time from then, as the user takes it off by hand.
+        SessionRetention.seen = ["opened-old": Date()]
+        discovery.scanForSessions()
+        precondition(discovery.availableSessions.contains { $0.id == "opened-old" }, "A thread the user just looked at stays")
+        SessionRetention.seen = [:]
         // 搜索会话 brought it back: listed again for the keep time from then.
         SessionRetention.bringBack("opened-old")
         discovery.scanForSessions()
@@ -851,6 +933,13 @@ swift += '''
         SessionRetention.close(["long-gone"], at: Date(timeIntervalSinceNow: -73 * 3600))
         SessionRetention.close(["just-now"])
         precondition(Set(SessionRetention.closed.keys) == ["opened-old", "just-now"], "Marks past the longest keep time are dropped. Got \\(SessionRetention.closed.keys.sorted())")
+        // The brief knows a conversation by its own id; a Claude row's holds its folder too.
+        SessionRetention.close(["Terminal:/a/b#talk"])
+        precondition(SessionRetention.isClosed("talk", since: Date(timeIntervalSinceNow: -5))
+                     && SessionRetention.isClosed("just-now", since: Date(timeIntervalSinceNow: -5)),
+                     "A row closed by hand must be closed for the brief: its 待签 would stay")
+        precondition(!SessionRetention.isClosed("talk", since: Date(timeIntervalSinceNow: 5)) && !SessionRetention.isClosed("alk", since: .distantPast),
+                     "One that went on since asks again, and another conversation is untouched")
         try FileManager.default.removeItem(at: reopened)
         UserDefaults.standard.removeObject(forKey: SessionRetention.closedKey)
         discovery.sessionStates["closed-then-worked"] = nil
@@ -976,15 +1065,182 @@ swift += '''
         precondition(slept.sessionStates["s"]?.ended == nil, "One the user stopped has no finish")
 
         // An error ends the turn only once the session stands still after it.
+        func ago(_ seconds: TimeInterval) -> Date { Date(timeIntervalSinceNow: -seconds) }
         let failing = ClaudeFixture()
-        let erroredAt = Date(timeIntervalSinceNow: -20)
-        failing.sessionStates["s"]?.erroredAt = erroredAt
-        failing.settleErrors(["test": .init(isIdle: false, statusChangedAt: Date())])
-        failing.settleErrors(["test": .init(isIdle: true, statusChangedAt: erroredAt.addingTimeInterval(-60))])
-        failing.settleErrors([:])
+        let erroredAt = ago(20)
+        failing.sessionStates["s"]?.unsettled = TurnEnd(at: erroredAt, failed: true)
+        failing.settleEnds(["test": .init(isIdle: false, statusChangedAt: Date())])
+        failing.settleEnds(["test": .init(isIdle: true, statusChangedAt: erroredAt.addingTimeInterval(-60))])
+        failing.settleEnds([:])
         precondition(failing.sessionStates["s"]?.ended == nil, "Still trying; its status not written anew; its process gone only just now")
-        failing.settleErrors(["test": .init(isIdle: true, statusChangedAt: erroredAt.addingTimeInterval(1))])
-        precondition(failing.sessionStates["s"]?.ended == TurnEnd(at: erroredAt, failed: true) && failing.sessionStates["s"]?.erroredAt == nil)
+        failing.settleEnds(["test": .init(isIdle: true, statusChangedAt: erroredAt.addingTimeInterval(1))])
+        precondition(failing.sessionStates["s"]?.ended == TurnEnd(at: erroredAt, failed: true) && failing.sessionStates["s"]?.unsettled == nil)
+
+        // One that broke off is told too (the user, 2026-12-24): a turn no line ended broke off once nothing is left that
+        // could go on with it. How each last line reads, the shapes from 45 days of transcripts:
+        func said(_ role: String, _ content: String, at seconds: TimeInterval, _ more: String = "", stop: String = "null") -> String {
+            #"{"type":"\\#(role)","entrypoint":"claude-desktop","timestamp":"\\#(milliseconds.string(from: ago(seconds)))"\\#(more),"message":{"role":"\\#(role)","model":"\\#(more.contains("Synthetic") ? "<synthetic>" : "claude-opus-5-6")","stop_reason":\\#(stop),"content":\\#(content)}}"#
+        }
+        let prompted = said("user", #""改一下颜色""#, at: 209)
+        let calls = said("assistant", #"[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}}]"#, at: 205, stop: #""tool_use""#)
+        func result(_ more: String = "", _ text: String = "ok") -> String {
+            said("user", #"[{"type":"tool_result","tool_use_id":"t1","content":"\\#(text)"}]"#, at: 202, more)
+        }
+        let stops = #"[{"type":"text","text":"[Request interrupted by user for tool use]"}]"#
+        func answers(_ text: String, stop: String = #""end_turn""#) -> String {
+            said("assistant", #"[{"type":"text","text":"\\#(text)"}]"#, at: 200, stop: stop)
+        }
+        let thinks = said("assistant", #"[{"type":"thinking","thinking":""}]"#, at: 200)
+        let underWay: [String: [String]] = [
+            "the prompt alone": [said("user", #""改一下颜色""#, at: 200)], "thinking": [prompted, thinks],
+            "words before a tool": [prompted, answers("先看一眼样式表。", stop: #""tool_use""#)], "a tool running": [prompted, calls],
+            "its result": [prompted, calls, result()],
+            "the app was quit": [prompted, calls, result("", "Exit code 137"), said("user", stops, at: 200, #","interruptedByShutdown":true"#)],
+        ]
+        let over: [String: [String]] = [
+            "the user stopped it": [prompted, calls, result("", "x"), said("user", stops, at: 200)],
+            "a tool that ends it": [prompted, calls, result(#","mcpMeta":{"_meta":{"claude/endTurn":true}}"#)],
+            "it chose silence": [prompted, thinks, said("assistant", #"[{"type":"text","text":"No response requested."}]"#, at: 199,
+                                                       #","closesQuietTurn":true,"note":"Synthetic""#, stop: #""stop_sequence""#)],
+            "cut at its longest without a word": [prompted, said("assistant", #"[{"type":"thinking","thinking":""}]"#, at: 200, stop: #""max_tokens""#)],
+        ]
+        func read(_ lines: [String], _ set: (ClaudeFixture) -> Void = { _ in }) -> ClaudeFixture {
+            let fixture = ClaudeFixture()
+            fixture.launchedAt = ago(3600)
+            fixture.isLoadingHistoryBySession["s"] = true
+            for line in lines { fixture.parseJSONLLineForSession(line, sessionId: "s") }
+            fixture.isLoadingHistoryBySession["s"] = false
+            set(fixture)
+            return fixture
+        }
+        typealias Live = [String: ClaudeFixture.LiveSessionRecord]
+        func told(_ lines: [String], _ live: Live, _ set: (ClaudeFixture) -> Void = { _ in }) -> TurnEnd? {
+            let fixture = read(lines, set)
+            fixture.clearEndedSessions(live)
+            fixture.settleEnds(live)
+            let state = fixture.sessionStates["s"]!
+            precondition(!state.standing.waitsOnYou && (state.ended == nil || state.standing == .done), "Told of one at rest, and never in red")
+            return state.ended
+        }
+        for (name, lines) in underWay {
+            precondition(read(lines).sessionStates["s"]!.unsettled?.brokeOff == true, "Under way: \\(name)")
+            precondition(told(lines, [:])?.brokeOff == true, "Its process gone for good: \\(name)")
+        }
+        for (name, lines) in over {
+            precondition(read(lines).sessionStates["s"]!.unsettled == nil && told(lines, [:]) == nil, "Over: \\(name)")
+        }
+        precondition(told([prompted, answers("改好了。")], [:]).map { !$0.stoppedShort } == true, "A reply is a finish, whatever its process does")
+        // ...and who has the conversation now. `cut` ended 202 seconds ago.
+        let cut = [prompted, calls, result()]
+        let cutAt = read(cut).sessionStates["s"]!.unsettled!.at
+        func live(idle: Bool = true, since: TimeInterval, startedAt: TimeInterval) -> Live {
+            ["test": .init(isIdle: idle, statusChangedAt: ago(since), startedAt: ago(startedAt))]
+        }
+        precondition(told(cut, live(idle: false, since: 208, startedAt: 9000)) == nil, "Its process is at work: silence says nothing")
+        precondition(told(cut, live(since: 150, startedAt: 9000)) == nil, "What ran it stands idle: over without a word")
+        precondition(told(cut, live(since: 150, startedAt: 160))?.knownFrom.timeIntervalSince(cutAt) ?? 0 > 40, "A later process has it and doesn't go on")
+        precondition(told(cut, live(since: 100, startedAt: 110)) == nil, "...or not yet: the Claude app does within seconds")
+        precondition(told(cut, live(idle: false, since: 150, startedAt: 160)) == nil, "...or it does")
+        precondition(told(cut, [:], { $0.lastSeenLive["test"] = ago(110) }) == nil, "Gone for less than two minutes")
+        precondition(told(cut, [:], { $0.lastSeenLive["test"] = ago(130) })?.knownFrom.timeIntervalSince(cutAt) ?? 0 > 60,
+                     "What was seen of it before its process went was seen of a turn at work")
+        precondition(told(cut, [:], { $0.launchedAt = ago(60) }) == nil, "The notch only just launched: the apps may be on their way back as well")
+        SessionAppResolver.macStarted = ago(150)
+        precondition(told(cut, [:]).map { abs($0.knownFrom.timeIntervalSince(cutAt) - 52) < 2 } == true, "The Mac's restart took it: what was seen before was seen of a turn at work")
+        SessionAppResolver.macStarted = nil
+        let elsewhere = cut.map { $0.replacingOccurrences(of: "claude-desktop", with: "claude-vscode") }
+        precondition(told(elsewhere, [:]) == nil, "A host that may never register: nothing says its process is gone")
+        precondition(told(elsewhere, [:], { $0.lastSeenLive["test"] = ago(130) })?.brokeOff == true, "...unless it did before")
+        precondition(told(cut, [:], { $0.sessionJSONLPaths["s"] = "/example/ssh-1/test.jsonl" }) == nil, "A copy of one on an SSH host: it may be at work over there")
+        // Behind its last message can be more than a megabyte of the app's own records, and among
+        // them what looks like one: the messages it sends along, a note of its own.
+        let buried = folder.appendingPathComponent("buried.jsonl")
+        let record = try jsonLine(["type": "attachment", "attachment": ["type": "prompt_snapshot", "text": String(repeating: "x", count: 600_000)]])
+        let sent = Array(repeating: #"{"type":"api-request-blob","message":{"role":"user","content":"改一下颜色"}}"#, count: 60)
+        let note = said("user", #"[{"type":"text","text":"[Image: original 200x100]"}]"#, at: 201, #","isMeta":true"#)
+        try Data(((cut + [record, note, record, note] + sent).joined(separator: "\\n") + "\\n").utf8).write(to: buried)
+        let dug = ClaudeFixture()
+        dug.loadRecentHistoryForSession(from: buried, sessionId: "s")
+        precondition(dug.sessionStates["s"]!.unsettled?.at == cutAt, "Under way, as its last message says")
+        // What a next-step box asks waits on, unless the notch saw its process go or it was a terminal's.
+        let boxed = [prompted, said("assistant", #"[{"type":"tool_use","id":"t1","name":"mcp__ccd_turn__wrap_up","input":{"ask":"要合并吗？","actions":[{"label":"合并"}]}}]"#,
+                                    at: 205, stop: #""tool_use""#), result()]
+        func standing(_ lines: [String], _ set: (ClaudeFixture) -> Void = { _ in }) -> SessionStanding {
+            let fixture = read(lines, set)
+            fixture.clearEndedSessions([:])
+            fixture.settleEnds([:])
+            return fixture.sessionStates["s"]!.standing
+        }
+        for lines in [boxed, boxed + [answers("做完了。")]] {
+            precondition(standing(lines) == .asked, "Asked before the notch launched: still theirs to answer")
+            precondition(standing(lines, { $0.lastSeenLive["test"] = ago(130) }) == .done)
+            precondition(standing(lines.map { $0.replacingOccurrences(of: "claude-desktop", with: "cli") }) == .done)
+        }
+        // What they answered is no longer asked, in whichever form the app keeps their words, also when
+        // the turn breaks off before its first one.
+        let open = [prompted, answers("没收尾：等你定要不要合并。")]
+        let own = ["plain": #""合并""#, "beside a picture": #"[{"type":"image","source":{}},{"type":"text","text":"合并"}]"#,
+                   "below a reminder": #"[{"type":"text","text":"<system-reminder>x</system-reminder>"},{"type":"text","text":"合并"}]"#,
+                   "to a part of the reply": #""<!-- reply 1 -->\\n> 等你定要不要合并\\n\\n合并""#,
+                   "pasted": #""<pasted_content id=\\"1\\">\\n合并\\n</pasted_content>""#, "a picture alone": #"[{"type":"image","source":{}}]"#,
+                   "beside a command": #"[{"type":"text","text":"<command-name>/model</command-name>"},{"type":"text","text":"合并"}]"#]
+        for (name, words) in own {
+            let answered = open + [said("user", words, at: 199)]
+            precondition(standing(open) == .asked && standing(answered) == .done && told(answered, [:])?.brokeOff == true, "Answered: \\(name)")
+            precondition(read(answered).state.recentMessages.last.map { $0.role == .user && ["合并", "(첨부)"].contains($0.text) } == true, "In their own words: \\(name)")
+        }
+        for words in [note.replacingOccurrences(of: "original", with: "source"), said("user", #""<command-name>/model</command-name>""#, at: 199)] {
+            precondition(standing(open + [words]) == .asked, "Claude Code's own line answers nothing")
+        }
+        // Nor does it begin a turn: what a skill hands on to Claude follows its command in a line of its own.
+        let finished = [prompted, answers("改好了。")], typed = [said("user", #""<command-name>/model</command-name>""#, at: 5),
+                                                             said("user", #""<local-command-stdout>Set model</local-command-stdout>""#, at: 5)]
+        precondition(read(finished + typed).state.standing == .done && read(open + typed).state.standing == .asked, "Nothing is under way")
+        // The reply before it is still the last, and its finish stands. So it is after the app's filler,
+        // written when it chooses silence.
+        let filler = said("assistant", #"[{"type":"text","text":"No response requested."}]"#, at: 198, #","note":"Synthetic""#, stop: #""stop_sequence""#)
+        for after in [typed, [filler]] {
+            let state = read(finished + after).state
+            precondition(told(finished + after, [:]).map { !$0.stoppedShort } == true && state.model == "claude-opus-5-6")
+            precondition(state.recentMessages.last { $0.role == .assistant }?.text == "改好了。" && state.recentMessages.last?.text != "No response requested.")
+        }
+        precondition(read([prompted, calls] + typed).state.standing == .working, "Typed while it works, the turn goes on")
+        precondition(read(finished + [typed[0], said("user", #"[{"type":"text","text":"按清单验收"}]"#, at: 5, #","isMeta":true"#)]).state.standing == .working)
+        // A side chat is a copy of the conversation it was opened from, its turn under way included.
+        let copy = folder.appendingPathComponent("test.jsonl")
+        try Data((cut.joined(separator: "\\n") + "\\n").utf8).write(to: copy)
+        func inFile(_ lines: [String], made: TimeInterval) throws -> TurnEnd? {
+            try FileManager.default.setAttributes([.creationDate: ago(made)], ofItemAtPath: copy.path)
+            return told(lines, [:]) {
+                $0.sessionJSONLPaths["s"] = copy.path
+                $0.sessionStates["s"]!.origin = ClaudeOrigin.read(line: Data(lines[0].utf8))
+            }
+        }
+        var ended = try inFile(cut, made: 190)
+        precondition(ended == nil, "A turn older than its own file is another's")
+        ended = try inFile(cut, made: 208.9)
+        precondition(ended?.brokeOff == true, "Its own")
+        ended = try inFile([prompted], made: 206.7)
+        precondition(ended?.brokeOff == true, "Cut before a word came: a new file is up to 2.3 s younger than its first prompt")
+        // Its first line is a picture too long to look through for where it came from.
+        func unread(made: TimeInterval) -> Bool {
+            ClaudeOrigin.isCopied(.brokenOff(at: ago(200)), from: nil, file: ago(made))
+        }
+        precondition(!unread(made: 199) && unread(made: 100), "Goes by the last line instead: its own when the file is as old")
+        // Watched all along, and taken up again after it was told.
+        let watched = ClaudeFixture()
+        watched.launchedAt = ago(3600)
+        watched.parseJSONLLineForSession(calls.replacingOccurrences(of: #""timestamp":"[^"]*""#, with: #""timestamp":"\\#(milliseconds.string(from: ago(5)))""#,
+                                                                    options: .regularExpression), sessionId: "s")
+        precondition(watched.state.isActive && watched.state.unsettled?.brokeOff == true && watched.state.ended == nil, "At work")
+        watched.sessionStates["s"]!.lastUpdateTime = ago(200)
+        watched.sessionStates["s"]!.unsettled = .brokenOff(at: ago(200))
+        watched.lastSeenLive["test"] = ago(150)
+        watched.clearEndedSessions([:])
+        watched.settleEnds([:])
+        precondition(!watched.state.isActive && watched.state.ended?.brokeOff == true && !watched.state.isSettled)
+        watched.parseJSONLLineForSession(live(asks), sessionId: "s")
+        precondition(watched.state.isActive && watched.state.ended == nil, "Gone on with, it is at work like any other")
 
         let ssh = ClaudeFixture()
         func hook(_ event: String, _ more: [String: Any] = [:]) {
@@ -1021,6 +1277,213 @@ swift += '''
         event("task_complete", #","turn_id":"t0""#, at: Date(timeIntervalSinceNow: -1800))
         precondition(threadEnd?.turn == "t4", "...but nothing older than what is known counts")
 
+        // A Codex turn's last line is an event, but for one whose writer went away without one.
+        func codexLine(_ kind: String, _ payload: String, at seconds: TimeInterval) -> String {
+            #"{"timestamp":"\\#(milliseconds.string(from: ago(seconds)))","type":"\\#(kind)","payload":\\#(payload)}"#
+        }
+        let begun = codexLine("event_msg", #"{"type":"task_started","turn_id":"t"}"#, at: 700)
+        func runs(at seconds: TimeInterval) -> String {
+            codexLine("response_item", #"{"type":"function_call","call_id":"c","name":"exec_command","arguments":"{}"}"#, at: seconds)
+        }
+        let reasons = codexLine("response_item", #"{"type":"reasoning"}"#, at: 690)
+        let refusal = "This action was rejected due to unacceptable risk."
+        func refused(at seconds: TimeInterval) -> [String] {
+            [codexLine("event_msg", #"{"type":"item_completed","item":{"type":"mcp_tool_call","error":{"message":"\\#(refusal) x"}}}"#, at: seconds),
+             codexLine("response_item", #"{"type":"function_call_output","call_id":"c","output":[{"type":"input_text","text":"\\#(refusal) x"}]}"#, at: seconds)]
+        }
+        func abort(at seconds: TimeInterval, _ more: String = #","completed_at":1798140000"#) -> String {
+            codexLine("event_msg", #"{"type":"turn_aborted","turn_id":"t","reason":"interrupted"\\#(more)}"#, at: seconds)
+        }
+        // The thread as the notch has it: its file, who has that open, and when the Mac started.
+        func rollout(_ lines: [String], open: Bool = false, reopenedAt: Date? = nil, bootedAt: Date? = nil, host: String? = nil,
+                    _ set: (CodexFixture) -> Void = { _ in }) async throws -> CodexFixture {
+            let file = folder.appendingPathComponent("rollout-\\(UUID().uuidString).jsonl")
+            try Data((lines.joined(separator: "\\n") + "\\n").utf8).write(to: file)
+            let fixture = CodexFixture()
+            fixture.launchedAt = ago(3600)
+            SessionAppResolver.macStarted = bootedAt
+            defer { SessionAppResolver.macStarted = nil }
+            let mirrored = host.map { CodexSession.remoteMirrorRoot.appendingPathComponent($0 + "/" + file.lastPathComponent) }
+            fixture.availableSessions = [CodexSession(id: "s", cwd: "/x", timestamp: Date(), jsonlFile: mirrored ?? file)]
+            if !open { SessionAppResolver.closed.insert(file.path) }
+            SessionAppResolver.reopened[file.path] = reopenedAt
+            fixture.loadRecentHistoryForSession(from: file, sessionId: "s")
+            set(fixture)
+            fixture.markAllSessionsIdle()
+            fixture.clearEndedSessions()
+            // The look at who has the file open is in the background, late on a busy Mac.
+            if host == nil, fixture.endedCheckTimes["s"] != nil {
+                for _ in 0..<400 where !SessionAppResolver.asked.withLock({ $0.contains(file.path) }) {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+            }
+            try await Task.sleep(for: .milliseconds(30))
+            fixture.settleEnds()
+            return fixture
+        }
+        func breaksOff(_ lines: [String], open: Bool = false, reopenedAt: Date? = nil, bootedAt: Date? = nil, host: String? = nil,
+                       _ set: (CodexFixture) -> Void = { _ in }) async throws -> Bool {
+            let state = try await rollout(lines, open: open, reopenedAt: reopenedAt, bootedAt: bootedAt, host: host, set).sessionStates["s"]!
+            precondition(!state.standing.waitsOnYou && !state.isActive, "At rest, and never in red")
+            return state.ended?.brokeOff == true
+        }
+        for (name, lines) in ["reasoning": [begun, reasons], "a tool running": [begun, runs(at: 650)], "only begun": [begun]] {
+            var told = try await breaksOff(lines)
+            precondition(told, "Its writer gone: \\(name)")
+            told = try await breaksOff(lines, open: true)
+            precondition(!told, "Its writer there: silence says nothing. \\(name)")
+            told = try await breaksOff(lines, open: true, reopenedAt: ago(300))
+            precondition(told, "Only opened again since: \\(name)")
+            told = try await breaksOff(lines, open: true, reopenedAt: ago(800))
+            precondition(!told, "By what ran it: \\(name)")
+            told = try await breaksOff(lines, host: "server")
+            precondition(!told, "A host that doesn't answer may only have lost its connection. \\(name)")
+        }
+        // A turn's start is mostly out of reach of what is read of its file at first.
+        let far = codexLine("world_state", "{\\"state\\":\\"\\(String(repeating: "x", count: 60_000))\\"}", at: 660)
+        for (name, lines) in ["at work": [begun, far, runs(at: 650)], "asked": [begun, far, codexLine("response_item", #"{"type":"message","role":"user","content":[]}"#, at: 650)]] {
+            let told = try await breaksOff(lines)
+            precondition(told, "Its start is far back: \\(name)")
+        }
+        var told = try await breaksOff([begun, runs(at: 650), far, codexLine("event_msg", #"{"type":"token_count"}"#, at: 640)]) { fixture in
+            precondition(abs(fixture.sessionStates["s"]!.lastUpdateTime!.timeIntervalSince(ago(650))) < 2,
+                         "Dated by its last work, as it was while it was followed: seen then, it is no news after a relaunch")
+        }
+        precondition(told, "One long line is all that was read of it")
+        let answer = codexLine("response_item", #"{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"好了"}]}"#, at: 600)
+        told = try await breaksOff([begun, far, answer])
+        precondition(!told, "The answer is out in full, only its end line is missing")
+        let opening = codexLine("response_item", #"{"type":"message","role":"user","content":[{"type":"input_text","text":"<context>x</context>"}]}"#, at: 600)
+        told = try await breaksOff([abort(at: 601, ""), opening])
+        precondition(!told, "A copy of another thread that nobody has spoken in yet has no turn")
+        let output = codexLine("response_item", #"{"type":"function_call_output","call_id":"c","output":"ok"}"#, at: 610)
+        told = try await breaksOff([runs(at: 620), output, abort(at: 601, ""), opening])
+        precondition(!told, "...nor one that brought the other's work along")
+        told = try await breaksOff([begun, abort(at: 601, ""), far, output, opening])
+        precondition(!told, "...however far back that ended")
+        // Read long after it was written (the Mac slept just then), an end is still that turn's end,
+        // and nothing it had running goes on.
+        for (name, end) in ["done": #"{"type":"task_complete","turn_id":"t","last_agent_message":"好了"}"#,
+                            "failed": #"{"type":"task_complete","turn_id":"t","error":{"message":"x"}}"#,
+                            "stopped": #"{"type":"turn_aborted","turn_id":"t","completed_at":1798140000}"#] {
+            let state = try await rollout([begun]) { fixture in
+                fixture.parseJSONLLine(codexLine("event_msg", #"{"type":"task_started","turn_id":"t"}"#, at: 0), sessionId: "s")
+                fixture.parseJSONLLine(runs(at: 0), sessionId: "s")
+                precondition(fixture.sessionStates["s"]!.isActive && fixture.sessionStates["s"]!.hasActiveTools)
+                fixture.sessionStates["s"]!.lastUpdateTime = ago(620)
+                fixture.parseJSONLLine(codexLine("event_msg", end, at: 600), sessionId: "s")
+                precondition(!fixture.sessionStates["s"]!.isActive && !fixture.sessionStates["s"]!.hasBegun && fixture.lastCompletedTurn == nil,
+                             "Over, and no news: \\(name)")
+            }.sessionStates["s"]!
+            precondition(state.unsettled == nil && state.ended?.brokeOff != true, "It didn't break off: \\(name)")
+            precondition(name == "done" ? state.ended?.failed == false && state.lastAgentMessage == "好了"
+                         : name == "failed" ? state.ended?.failed == true : state.ended == nil, name)
+        }
+        told = try await breaksOff([begun, codexLine("event_msg", #"{"type":"task_complete","turn_id":"t","last_agent_message":"好了"}"#, at: 600)])
+        precondition(!told, "Done, whatever became of its writer")
+        // An abort reads the same whoever stopped the turn.
+        told = try await breaksOff([begun, runs(at: 610), abort(at: 600)])
+        precondition(!told, "The user stopped it")
+        told = try await breaksOff([begun, runs(at: 610)] + refused(at: 600.01) + [abort(at: 600)])
+        precondition(told, "Codex did, right after its reviewer turned a call down")
+        told = try await breaksOff([begun, runs(at: 640)] + refused(at: 629) + [abort(at: 600)])
+        precondition(!told, "The user did, half a minute after such a refusal")
+        told = try await breaksOff([begun, runs(at: 610), codexLine("response_item", #"{"type":"function_call_output","call_id":"c","output":"\\#(String(repeating: "x", count: 300)) \\#(refusal)"}"#, at: 600.01), abort(at: 600)])
+        precondition(!told, "A call that only read those words was turned down by nobody")
+        told = try await breaksOff([begun, runs(at: 610), abort(at: 600)], bootedAt: ago(540))
+        precondition(told, "The Mac's restart did")
+        told = try await breaksOff([begun, runs(at: 610), abort(at: 600)], bootedAt: ago(400))
+        precondition(!told, "...but not three minutes later")
+        told = try await breaksOff([begun, runs(at: 610), abort(at: 600)], bootedAt: ago(700))
+        precondition(!told, "...nor one before the turn")
+        told = try await breaksOff([abort(at: 600, "")], bootedAt: ago(540))
+        precondition(!told, "The abort at the head of a copy is the other thread's")
+        // ChatGPT quitting writes it too, into the threads it runs.
+        for (originator, quit, breaks) in [("Codex Desktop", 597.0, true), ("codex_chatgpt_ios_remote", 597, true), ("codex_cli_rs", 597, false), ("Codex Desktop", 580, false)] {
+            let fixture = try await rollout([begun, runs(at: 610), abort(at: 600)], open: true) {
+                $0.availableSessions[0].originator = originator
+                $0.chatGPTQuitAt = ago(quit)
+            }
+            fixture.chatGPTQuitAt = ago(597)
+            fixture.settleEnds()
+            precondition(fixture.sessionStates["s"]!.ended?.brokeOff == breaks || !breaks && fixture.sessionStates["s"]!.ended == nil,
+                         "\\(originator), \\(quit)")
+        }
+        SessionAppResolver.chatGPTStarted = ago(590)
+        for (launched, breaks) in [(300.0, true), (3600, false)] {
+            let before = try await rollout([begun, runs(at: 610), abort(at: 600)]) {
+                $0.availableSessions[0].originator = "Codex Desktop"
+                $0.launchedAt = ago(launched)
+            }
+            before.settleEnds()
+            precondition((before.sessionStates["s"]!.ended?.brokeOff == true) == breaks,
+                         "Its next start tells of what the notch wasn't there to see, and only of that")
+        }
+        SessionAppResolver.chatGPTStarted = nil
+        let quitting = try await rollout([begun, runs(at: 5), abort(at: 3)]) {
+            $0.availableSessions[0].originator = "Codex Desktop"
+            $0.chatGPTQuitAt = ago(2)
+        }
+        precondition(quitting.sessionStates["s"]!.stoppedAt != nil, "It gets the time to be gone")
+        quitting.parseJSONLLine(codexLine("event_msg", #"{"type":"task_started","turn_id":"t2"}"#, at: 0), sessionId: "s")
+        precondition(quitting.sessionStates["s"]!.stoppedAt == nil, "Gone on with, nothing is asked any more")
+        // A silence is over once the turn goes on, or ends: the row of a schedule's then leaves in time.
+        for (name, next) in ["goes on": runs(at: 1), "ends": codexLine("event_msg", #"{"type":"task_complete","turn_id":"t","last_agent_message":"好了"}"#, at: 600)] {
+            let silent = try await rollout([begun, runs(at: 650)], open: true)
+            precondition(silent.sessionStates["s"]!.leftOpenAt != nil, "Silent, and its writer there")
+            silent.parseJSONLLine(next, sessionId: "s")
+            precondition(silent.sessionStates["s"]!.leftOpenAt == nil, "It \\(name)")
+        }
+        // Two minutes for the app to go on with it by itself, from when its writer was last there.
+        told = try await breaksOff([begun, runs(at: 650)]) { $0.endedCheckTimes["s"] = ago(70) }
+        precondition(!told, "Its writer was there a minute ago")
+        let left = try await rollout([begun, runs(at: 650)]) { $0.endedCheckTimes["s"] = ago(130) }.sessionStates["s"]!.ended
+        precondition(left.map { $0.brokeOff && $0.knownFrom.timeIntervalSince($0.at) > 500 } == true,
+                     "What was seen of it while its writer was there was seen of a turn at work")
+        let shutDown = try await rollout([begun, runs(at: 650)], bootedAt: ago(400)).sessionStates["s"]!.ended
+        precondition(shutDown.map { $0.brokeOff && abs($0.knownFrom.timeIntervalSince($0.at) - 250) < 2 } == true, "The Mac's restart took its writer")
+        told = try await breaksOff([begun, reasons]) { $0.launchedAt = ago(60) }
+        precondition(!told, "The notch only just launched")
+        let resumed = try await rollout([begun, runs(at: 650)])
+        resumed.parseJSONLLine(codexLine("event_msg", #"{"type":"task_started","turn_id":"t2"}"#, at: 0), sessionId: "s")
+        precondition(resumed.state.isActive && resumed.state.ended == nil && resumed.state.unsettled == nil, "Gone on with, it is at work like any other")
+
+        // Antigravity's own record says how a run ended that no answer ended.
+        func gemini(_ run: GeminiSummaries.Run?, at seconds: TimeInterval = 200, by gone: TimeInterval? = nil, answered: Bool = false,
+                    _ set: (GeminiFixture) -> Void = { _ in }) -> GeminiState {
+            let fixture = GeminiFixture()
+            fixture.launchedAt = ago(3600)
+            fixture.availableSessions = [GeminiSession(id: "g", host: .cli, cwd: "/x", transcript: URL(fileURLWithPath: "/g"), timestamp: Date())]
+            var state = GeminiState()
+            state.unsettled = .brokenOff(at: ago(gone ?? seconds))
+            fixture.turns.add("g", state)
+            fixture.row = run.map { .init(run: $0) }
+            fixture.transcripts["g"] = .init(endedAt: answered ? ago(seconds) : nil, lastStepAt: ago(seconds))
+            set(fixture)
+            fixture.settleEnds()
+            return fixture.turns.states["g"]!
+        }
+        for run in [GeminiSummaries.Run.cut, .going] {
+            let state = gemini(run, by: 150)
+            precondition(state.ended.map { $0.brokeOff && abs($0.knownFrom.timeIntervalSince($0.at) - 50) < 1 } == true && state.unsettled == nil,
+                         "Broken off at its last step, known since its process went")
+            precondition(gemini(run, by: 100).ended == nil && gemini(run, by: 100).unsettled != nil, "Not two minutes yet")
+            precondition(gemini(run) { $0.launchedAt = ago(60) }.ended == nil, "The notch only just launched")
+        }
+        precondition(gemini(.going) { $0.held = true }.ended == nil, "What runs it is there: silence says nothing")
+        precondition(gemini(.over).ended == nil && gemini(.over).unsettled == nil, "The user stopped it")
+        precondition(gemini(.over, answered: true).ended?.stoppedShort == false, "Answered, its Stop missed")
+        precondition(gemini(.failed, at: 5).ended?.failed == true, "Given up on an error: told at once, as for the others")
+        precondition(gemini(.failed, at: 290, by: 5).ended.map { abs($0.knownFrom.timeIntervalSinceNow + 5) < 2 } == true,
+                     "Tried again for minutes after its last step: a look meanwhile saw it at work")
+        precondition(gemini(nil).ended == nil && gemini(nil).unsettled != nil, "No record yet")
+        // A step says only when it began: the Mac's restart cut it, minutes after a look at it.
+        SessionAppResolver.macStarted = ago(150)
+        let restartedIn = gemini(.going).ended, failedBefore = gemini(.failed).ended
+        precondition(restartedIn.map { abs($0.knownFrom.timeIntervalSince($0.at) - 50) < 1 } == true, "At work until then")
+        precondition(failedBefore.map { abs($0.at.timeIntervalSinceNow + 200) < 1 } == true, "An error keeps its own time")
+        SessionAppResolver.macStarted = nil
+
         for path in CommandLine.arguments.dropFirst() {
             let file = URL(fileURLWithPath: path)
             if file.lastPathComponent.hasPrefix("rollout-") {
@@ -1039,22 +1502,227 @@ swift += '''
                 print("LIVE SNAPSHOT: \\(file.lastPathComponent) active=\\(f.state.isActive) tools=\\(f.state.activeTools.count)")
             }
         }
+        try lateJoins()
+        try toolsSideBySide()
+        try movedFolder()
+        try taskNote()
+        try heldFinish()
+        try notesThatBegin()
+        try workflowAgents()
+        try planBefore()
         print("PASS: discovery excludes import/open/settings-only sessions; real Codex work, tools and questions preserved; restart and split JSONL/UTF-8")
+    }
+
+    static func stamp(_ secondsAgo: Double) -> String { Date(timeIntervalSinceNow: -secondsAgo).ISO8601Format(.init(includingFractionalSeconds: true)) }
+
+    /// A Codex turn taken up 200 KB in: its permissions still get a card, and its question is still there.
+    static func lateJoins() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        func line(_ type: String, _ payload: [String: Any], _ ago: Double) -> String {
+            String(decoding: try! JSONSerialization.data(withJSONObject: ["timestamp": stamp(ago), "type": type, "payload": payload]), as: UTF8.self)
+        }
+        func user(_ text: String, _ ago: Double) -> String {
+            line("response_item", ["type": "message", "role": "user", "content": [["type": "input_text", "text": text]]], ago)
+        }
+        let work = (0..<220).map { i in
+            line("response_item", ["type": "function_call_output", "call_id": "w\\(i)", "output": String(repeating: "x", count: 1000)], 30)
+        }
+        let ask = line("response_item", ["type": "function_call", "name": "request_user_input_async", "call_id": "q",
+                                         "arguments": #"{"questions":[{"question":"用哪个?","options":["A","B"]}]}"#], 50)
+        let accepted = line("response_item", ["type": "function_call_output", "call_id": "q", "output": #"{"accepted":true}"#], 49)
+        let begun = [line("event_msg", ["type": "task_started", "turn_id": "t"], 60), user("做吧", 59),
+                     line("turn_context", ["turn_id": "t", "model": "gpt", "approval_policy": "on-request", "approvals_reviewer": "user"], 58)]
+        func read(_ lines: [String]) throws -> CodexState {
+            try Data((lines.joined(separator: "\\n") + "\\n").utf8).write(to: file)
+            let f = CodexFixture()
+            f.loadRecentHistoryForSession(from: file, sessionId: "s")
+            return f.sessionStates["s"]!
+        }
+        let late = try read(begun + [ask, accepted] + work)
+        precondition(late.canReviewPermission(turnID: "t") && late.model == "gpt", "A turn begun out of reach has its card")
+        precondition(late.pendingInputRequest?.id == "q", "A question asked out of reach still waits")
+        precondition(late.isTurnInProgress && !late.activeTools.contains { $0.id == "q" })
+        let answered = try read(begun + [ask, accepted, user("用 A", 40)] + work)
+        precondition(answered.inputRequest == nil, "Answered in the chat since")
+        let refused = try read(begun + [ask, line("response_item", ["type": "function_call_output", "call_id": "q", "output": "{}"], 49)] + work)
+        precondition(refused.inputRequest == nil,
+                     "Not taken, or answered")
+        let earlier = [line("event_msg", ["type": "task_started", "turn_id": "e"], 90), ask, line("event_msg", ["type": "task_complete", "turn_id": "e"], 61)]
+        let next = try read(earlier + begun + work)
+        precondition(next.inputRequest == nil, "An earlier turn's question is not this one's")
+        let over = try read(begun + [ask, accepted] + work + [line("event_msg", ["type": "task_complete", "turn_id": "t"], 5)])
+        precondition(!over.canReviewPermission(turnID: "t") && over.inputRequest == nil, "A turn that is over asks nothing")
+    }
+
+    static func claude(_ role: String, _ content: Any, _ ago: Double, _ more: [String: Any] = [:], stop: String? = nil) -> String {
+        var message: [String: Any] = ["role": role, "content": content]
+        if role == "assistant" { message["id"] = UUID().uuidString }
+        if let stop { message["stop_reason"] = stop }
+        return String(decoding: try! JSONSerialization.data(withJSONObject: ["type": role, "timestamp": stamp(ago), "message": message]
+            .merging(more) { $1 }, options: .withoutEscapingSlashes), as: UTF8.self)
+    }
+
+    /// Two tools at once: the first one's result comes after a later line, stamped before it.
+    static func toolsSideBySide() throws {
+        let f = ClaudeFixture()
+        for line in [claude("assistant", [["type": "tool_use", "id": "a", "name": "Read", "input": [:]]], 9),
+                     claude("assistant", [["type": "tool_use", "id": "b", "name": "Bash", "input": [:]]], 8),
+                     claude("user", [["type": "tool_result", "tool_use_id": "a"]], 8.5)] {
+            f.parseJSONLLineForSession(line, sessionId: "s")
+        }
+        precondition(f.sessionStates["s"]!.activeTools.map(\\.id) == ["b"] && f.sessionStates["s"]!.recentTools.map(\\.id) == ["a"],
+                     "A result stamped a moment early still ends its tool")
+        // Output cut inside an emoji leaves half of one, which no JSON reader takes.
+        let half = claude("user", [["type": "tool_result", "tool_use_id": "b", "content": "HALF 😀"]], 7).replacingOccurrences(of: "HALF", with: #"\\ud83d"#)
+        f.parseJSONLLineForSession(half, sessionId: "s")
+        precondition(!f.sessionStates["s"]!.hasActiveTools, "Half an emoji in its output, and it is over all the same")
+        // A message's lines are all written once it is finished, each with the time its part was done.
+        let late = ClaudeFixture()
+        late.parseJSONLLineForSession(claude("assistant", [["type": "tool_use", "id": "c", "name": "Write", "input": [:]]], 370), sessionId: "s")
+        precondition(late.sessionStates["s"]!.activeTools.map(\\.id) == ["c"], "A step before a long file comes minutes late")
+    }
+
+    /// A background agent's report starts another turn: until that one speaks, the session is at work,
+    /// and the finish held back for it is never told.
+    static func heldFinish() throws {
+        let f = ClaudeFixture()
+        f.runningSubagents = [ClaudeSubagent(id: "a", description: "查", agentType: "", awaitedToolUseId: nil, tool: nil)]
+        f.parseJSONLLineForSession(claude("assistant", [["type": "text", "text": "等它回来"]], 60, stop: "end_turn"), sessionId: "s")
+        f.sessionStates["s"]!.subagents = []
+        precondition(f.sessionStates["s"]!.isActive && f.lastCompletedTurn == nil, "Its report is on the way")
+        f.runningSubagents = []
+        f.parseJSONLLineForSession(claude("user", "<task-notification>done</task-notification>", 50, ["queueTranscriptOnly": true]), sessionId: "s")
+        f.parseJSONLLineForSession(claude("assistant", [["type": "thinking", "thinking": ""]], 40), sessionId: "s")
+        precondition(f.sessionStates["s"]!.heldTurn != nil && f.lastCompletedTurn == nil, "One that says nothing leaves the last finish the last")
+        f.parseJSONLLineForSession(claude("assistant", [["type": "text", "text": "都好了"]], 30, stop: "end_turn"), sessionId: "s")
+        precondition(f.sessionStates["s"]!.heldTurn == nil && !f.sessionStates["s"]!.isActive && f.lastCompletedTurn != nil)
+    }
+
+    /// Claude Code's own notes in the user's name: they say nothing of theirs, but some set Claude to
+    /// work, up to a minute before its first line.
+    static func notesThatBegin() throws {
+        let box: [String: Any] = ["ask": "先做哪个？", "actions": [["label": "甲", "line": "做甲"], ["label": "乙", "line": "做乙"]]]
+        let ended = [claude("assistant", [["type": "tool_use", "id": "box", "name": "mcp__ccd_turn__wrap_up", "input": box]], 60),
+                     claude("user", [["type": "tool_result", "tool_use_id": "box"]], 59.5),
+                     claude("assistant", [["type": "text", "text": "Done."]], 59, stop: "end_turn")]
+        func read(_ lines: String...) -> ClaudeCodeState {
+            let f = ClaudeFixture()
+            for line in ended + lines { f.parseJSONLLineForSession(line, sessionId: "s") }
+            return f.sessionStates["s"]!
+        }
+        let feedback = claude("user", "Stop hook feedback:\\n[guard.py]: again", 50, ["isMeta": true])
+        let again = claude("assistant", [["type": "text", "text": "改好了。"]], 40, stop: "end_turn")
+        precondition(read().standing == .asked && read(feedback).standing == .working, "Sent back by a Stop hook, it is at work")
+        precondition(read(feedback, again).nextStep?.id == "box" && read(feedback, again).standing == .asked, "...on the same turn: its box stands")
+        precondition(read(again).nextStep == nil, "Another turn passed it over")
+        let message = claude("user", "Another Claude session sent a message:", 50, ["isMeta": true, "turnOrigin": "peer"])
+        precondition(read(message).standing == .working && read(message, again).nextStep == nil, "Another conversation's message begins a turn")
+        for note in [claude("user", "[Image: original 200x100]", 50, ["isMeta": true]), claude("user", "Another Claude session sent", 70, ["isMeta": true, "turnOrigin": "peer"]),
+                     claude("user", "This session is being continued", 50, ["isCompactSummary": true, "turnOrigin": "human"]),
+                     claude("user", "<command-name>/model</command-name>", 50)] {
+            precondition(read(note).standing == .asked, "These begin nothing")
+        }
+        let goal = read(claude("user", "<command-name>/goal</command-name>\\n<command-args>x</command-args>", 50, ["turnOrigin": "human"]))
+        precondition(goal.standing == .working && goal.nextStep == nil, "A command that hands words on to Claude is the user's word")
+        precondition(read(claude("user", [["type": "image", "source": [:]]], 50)).nextStep == nil, "So is a picture alone")
+    }
+
+    /// Agents a workflow runs lie one folder further in, and only its journal says which have ended.
+    static func workflowAgents() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), run = folder.appendingPathComponent("subagents/workflows/wf_1")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        for id in ["a", "b", "c"] {
+            try Data().write(to: run.appendingPathComponent("agent-\\(id).jsonl"))
+            try Data(#"{"agentType":"workflow-subagent","description":"查 \\#(id)"}"#.utf8).write(to: run.appendingPathComponent("agent-\\(id).meta.json"))
+        }
+        let journal = [("launched", ""), ("started", "a"), ("started", "b"), ("result", "a"), ("failed", "b"), ("started", "b"), ("started", "c")]
+            .map { #"{"type":"\\#($0)","agentId":"\\#($1)","text":"\\#(String(repeating: "x", count: 2000))"}"# }.joined(separator: "\\n")
+        try Data(journal.utf8).write(to: run.appendingPathComponent("journal.jsonl"))
+        let running = ClaudeSubagents.unfinished(of: folder, quietLimit: 60)
+        precondition(running.map(\\.id).sorted() == ["b", "c"] && running.allSatisfy(\\.inWorkflow), "One reported, one tried again, one at work")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("workflows"), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("workflows/wf_1.json"))
+        precondition(ClaudeSubagents.unfinished(of: folder, quietLimit: 60).isEmpty, "The run is over")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 5)], ofItemAtPath: run.appendingPathComponent("journal.jsonl").path)
+        precondition(ClaudeSubagents.unfinished(of: folder, quietLimit: 60).count == 2, "Taken up again")
+    }
+
+    /// The plan a session works by, made before the notch read along.
+    static func planBefore() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        func plan(_ input: [String: Any]) -> String { claude("assistant", [["type": "tool_use", "id": UUID().uuidString, "name": ClaudeTodoItem.planTool, "input": input]], 60) }
+        let dump = #"{"type":"api-request","tools":[{"name":"\\#(ClaudeTodoItem.planTool)"}]}"#
+        let lines = [plan(["items": [["content": "旧"]]]), plan(["items": [["content": "一", "status": "in_progress"], ["content": "二"], ["content": "三"]]]), dump,
+                     plan(["advance": true]), dump, plan(["done": [2], "start": 3])].joined(separator: "\\n") + "\\n"
+        try Data(lines.utf8).write(to: file)
+        let found = ClaudeTodoItem.plan(in: file, upTo: UInt64(lines.utf8.count))
+        precondition(found.map(\\.content) == ["一", "二", "三"] && found.map(\\.status) == [.completed, .completed, .inProgress], "The last whole one, and the steps since")
+    }
+
+    static func movedFolder() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let first = claude("user", "你好", 9, ["cwd": "/tmp/scratch"])
+        try Data((first + "\\n").utf8).write(to: file)
+        precondition(ClaudeFixture().extractCwd(from: file) == "/tmp/scratch")
+        // Behind a long first line, and past one that only speaks of a folder.
+        let speaks = claude("user", #"{"cwd":"/not/this"} "# + String(repeating: "长", count: 60_000), 9.5)
+        try Data((speaks + "\\n" + first + "\\n").utf8).write(to: file)
+        precondition(ClaudeFixture().extractCwd(from: file) == "/tmp/scratch", "Its own folder, however far in")
+        let moved = #"{"type":"relocated","relocatedCwd":"/Users/me/项目","sessionId":"s"}"#
+        try Data((first + "\\n" + moved + "\\n").utf8).write(to: file)
+        precondition(ClaudeFixture().extractCwd(from: file) == "/Users/me/项目", "The folder it was moved to, not where it began")
+        let live = ClaudeFixture()
+        live.parseJSONLLineForSession(moved, sessionId: "s")
+        precondition(live.cwdByFile["/test.jsonl"] == "/Users/me/项目" && live.sessionStates["s"]!.cwd == "/Users/me/项目")
+    }
+
+    /// A background task's note on a finished conversation: what it asked still waits.
+    static func taskNote() throws {
+        let box: [String: Any] = ["ask": "要发吗？", "actions": [["label": "发", "line": "发吧"], ["label": "不发", "line": "先不发"]]]
+        func asked() -> ClaudeFixture {
+            let f = ClaudeFixture()
+            f.parseJSONLLineForSession(claude("assistant", [["type": "tool_use", "id": "box", "name": "mcp__ccd_turn__wrap_up", "input": box]], 60), sessionId: "s")
+            f.parseJSONLLineForSession(claude("user", [["type": "tool_result", "tool_use_id": "box"]], 59), sessionId: "s")
+            f.parseJSONLLineForSession(claude("assistant", [["type": "text", "text": "写好了"]], 58, stop: "end_turn"), sessionId: "s")
+            f.parseJSONLLineForSession(claude("user", "<task-notification>done</task-notification>", 20, ["queueTranscriptOnly": true]), sessionId: "s")
+            return f
+        }
+        let f = asked()
+        precondition(f.sessionStates["s"]!.nextStep != nil, "A note answers nothing")
+        f.clearEndedSessions(["test": .init(isIdle: true, statusChangedAt: Date(timeIntervalSinceNow: -57))])
+        precondition(f.sessionStates["s"]!.standing == .asked, "Idle since before the note: no turn began")
+        let went = asked()
+        went.parseJSONLLineForSession(claude("assistant", [["type": "text", "text": "后台的也好了"]], 1, stop: "end_turn"), sessionId: "s")
+        precondition(went.sessionStates["s"]!.nextStep == nil && went.sessionStates["s"]!.standing != .asked, "The note started a turn: the box is behind it")
     }
 }
 '''
 swift = swift.replace('precondition(', 'check(')
 with tempfile.TemporaryDirectory(prefix='clangnotch-activity-checks-') as folder:
     temp = Path(folder)
+    # `UserDefaults.standard` goes by the program's name: two runs at once (two conversations verifying)
+    # under one name wrote over each other's settings, and good code failed (4 of 6 runs, 2026-12-24).
+    checks = temp/f'activity-{temp.name}'
     (temp/'Checks.swift').write_text(swift)
     subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-parse-as-library',
                     str(root/'ClangNotch/Models/AgentInputModels.swift'),
                     str(root/'ClangNotch/Models/ClaudeCodeModels.swift'),
                     str(root/'ClangNotch/Models/CodexModels.swift'),
                     str(root/'ClangNotch/Models/JSONLLineBuffer.swift'),
+                    str(root/'ClangNotch/Models/ReplyBlock.swift'),
+                    str(root/'ClangNotch/Core/ClaudeCode/ClaudeSubagents.swift'),
                     str(root/'ClangNotch/Models/CodexActivityScan.swift'),
                     str(root/'ClangNotch/Core/Codex/CodexAppIPC.swift'),
                     str(root/'ClangNotch/Core/Codex/CodexAnswerRoute.swift'),
                     str(root/'ClangNotch/Core/Settings/SessionRetention.swift'),
-                    str(temp/'Checks.swift'), '-o', str(temp/'checks')], check=True)
-    subprocess.run([str(temp/'checks'), *sys.argv[1:]], check=True)
+                    str(root/'ClangNotch/Models/GeminiModels.swift'),
+                    str(root/'ClangNotch/Core/Gemini/GeminiTurns.swift'),
+                    str(root/'ClangNotch/Core/Gemini/GeminiTranscript.swift'),
+                    str(root/'ClangNotch/Core/Gemini/GeminiSummaries.swift'),
+                    str(root/'ClangNotch/Core/Helpers/ReadOnlyDatabase.swift'),
+                    str(temp/'Checks.swift'), '-o', str(checks)], check=True)
+    subprocess.run([str(checks), *sys.argv[1:]], check=True)

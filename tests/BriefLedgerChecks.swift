@@ -42,11 +42,22 @@ struct BriefLedgerChecks {
         {"timestamp":"2026-11-26T18:11:22Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"继续吗？"}]}}
         {"timestamp":"2026-11-26T18:11:23Z","type":"event_msg","payload":{"type":"task_started"}}
         """
-        let aborted = try fixture("aborted", earlier + "\n" + #"{"timestamp":"2026-11-26T18:11:24Z","type":"event_msg","payload":{"type":"turn_aborted"}}"#)
+        let failedBefore = #"{"timestamp":"2026-11-26T18:11:20Z","type":"event_msg","payload":{"type":"task_complete","error":{"message":"x"}}}"#
+        let aborted = try fixture("aborted", failedBefore + "\n" + earlier + "\n" + #"{"timestamp":"2026-11-26T18:11:24Z","type":"event_msg","payload":{"type":"turn_aborted"}}"#)
         let stopped = BriefLedger.readCodex(aborted, modified: modified)
         precondition(stopped?.codexState != "started" && stopped?.lastText == "", "An aborted turn is neither running nor asking the previous question")
+        precondition(stopped?.ended == nil, "...nor broken off")
+        let halfWay = try BriefLedger.readCodex(fixture("half", earlier), modified: modified)
+        precondition(halfWay?.ended?.brokeOff == true && halfWay?.ended?.at == halfWay?.lastTimestamp, "Nothing ends it")
+        let errs = try BriefLedger.readCodex(fixture("errs", earlier + "\n" + #"{"timestamp":"2026-11-26T18:11:24Z","type":"event_msg","payload":{"type":"task_complete","error":{"message":"x"}}}"#), modified: modified)
+        precondition(errs?.ended?.failed == true, "An error ended it")
+        let filler = #"{"timestamp":"2026-11-26T18:11:24Z","type":"world_state","payload":{"state":"\#(String(repeating: "x", count: 1_100_000))"}}"#
+        let longTurn = try BriefLedger.readCodex(fixture("long-turn", [earlier, filler, filler,
+            #"{"timestamp":"2026-11-26T18:20:00Z","type":"response_item","payload":{"type":"function_call","call_id":"c","name":"exec_command"}}"#].joined(separator: "\n")), modified: modified)
+        precondition(longTurn?.ended?.brokeOff == true, "Its start is further back than what is read of it")
         let finished = try fixture("finished", earlier + "\n" + #"{"timestamp":"2026-11-26T18:11:24Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"已处理"}}"#)
         precondition(BriefLedger.readCodex(finished, modified: modified)?.lastText == "已处理", "A completion can carry the final answer")
+        precondition(BriefLedger.readCodex(finished, modified: modified)?.ended?.stoppedShort == false)
         precondition(BriefLedger.nightTurn(finished, .codex, until: .distantFuture)?.turn.text == "已处理", "Night reads the same final answer")
 
         for marker in [#"{"thread_source":"guardian_review"}"#, #"{"source":{"subagent":{"other":"guardian"}}}"#] {
@@ -71,6 +82,68 @@ struct BriefLedgerChecks {
         precondition(exec?.originator == "codex_exec")
         precondition(BriefLedger.isProgramRun(originator: exec?.originator))
         precondition(exec?.codexState == "started")
+        precondition(exec?.isProgram == true && exec?.mayAsk == false, "It reports to the program that ran it")
+        let printed = try BriefLedger.readClaude(fixture("printed", """
+        {"type":"user","turnOrigin":"sdk","message":{"content":"Check the links"}}
+        {"type":"assistant","message":{"content":[{"type":"text","text":"Fix them now?"}],"stop_reason":"end_turn"}}
+        """), modified: modified)
+        precondition(printed?.isProgram == true && printed?.mayAsk == false, "So does claude -p")
+
+        // How a turn ended: also below a hundred lines of bookkeeping. `made`: when its file was.
+        func read(_ last: [String], of origin: String, made: String, in project: String = "") throws -> LedgerEntry? {
+            // Not written over: the URL would go on giving the dates of the file before.
+            let file = try fixture(project + UUID().uuidString, ([
+                #"{"type":"user","turnOrigin":"\#(origin)","message":{"role":"user","content":"每日巡检"},"timestamp":"2026-11-26T18:10:53.001Z"}"#,
+                #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"先看昨天的。"}],"stop_reason":"tool_use"},"timestamp":"2026-11-26T18:10:55.000Z"}"#,
+            ] + last + Array(repeating: #"{"type":"agent-name","agentName":"巡检"}"#, count: 100)).joined(separator: "\n"))
+            try FileManager.default.setAttributes([.creationDate: BriefLedger.date(made)!], ofItemAtPath: file.path)
+            return BriefLedger.readClaude(file, modified: modified)
+        }
+        func run(_ last: String..., of origin: String = "scheduled", made: String = "2026-11-26T18:10:53.900Z", in project: String = "") throws -> TurnEnd? {
+            let entry = try read(last, of: origin, made: made, in: project)
+            precondition(entry?.goneOnWith == false)
+            return entry?.ended
+        }
+        let runs = #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Bash"}],"stop_reason":"tool_use"},"timestamp":"2026-11-26T18:11:00.000Z"}"#
+        let reports = #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"都正常。"}],"stop_reason":"end_turn"},"timestamp":"2026-11-26T18:11:00.000Z"}"#
+        let fails = #"{"type":"assistant","isApiErrorMessage":true,"message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"API Error: 529"}],"stop_reason":"stop_sequence"},"timestamp":"2026-11-26T18:11:00.000Z"}"#
+        let stops = #"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"timestamp":"2026-11-26T18:11:00.000Z"}"#
+        let cut = try run(runs), reported = try run(reports), failed = try run(fails), stoppedByHand = try run(stops)
+        precondition(cut?.brokeOff == true && failed?.failed == true, "Cut in the middle; stopped on an error")
+        precondition(reported?.stoppedShort == false && stoppedByHand == nil, "Reported; stopped by the user")
+        let own = try run(runs, of: "human"), copied = try run(runs, of: "human", made: "2026-11-26T19:00:00.000Z")
+        precondition(own?.brokeOff == true && copied == nil, "The user's own too, but not the turn a side chat was opened in")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("ssh-1"), withIntermediateDirectories: true)
+        let overThere = try run(runs, of: "human", in: "ssh-1/"), reportedThere = try run(reports, of: "human", in: "ssh-1/")
+        precondition(overThere == nil && reportedThere?.stoppedShort == false, "A copy of one on an SSH host may be at work over there")
+        let asksMore = #"{"type":"user","turnOrigin":"human","message":{"role":"user","content":"再查一项"},"timestamp":"2026-11-26T19:10:00.000Z"}"#
+        let goneOn = try read([reports, asksMore, runs], of: "scheduled", made: "2026-11-26T18:10:53.900Z")
+        precondition(goneOn?.goneOnWith == true && goneOn?.ended?.brokeOff == true, "What the user went on with in it doesn't tell how the run itself ended")
+        let output = #"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"\#(String(repeating: "x", count: 1_000_000))"}]},"timestamp":"2026-11-26T19:20:00.000Z"}"#
+        let goneOnFar = try read([reports, asksMore, output, runs], of: "scheduled", made: "2026-11-26T18:10:53.900Z")
+        precondition(goneOnFar?.goneOnWith == true && goneOnFar?.ended?.brokeOff == true, "Nor when their message lies a megabyte before its end")
+        let toldToGoOn = try read([runs, asksMore, runs], of: "scheduled", made: "2026-11-26T18:10:53.900Z")
+        precondition(toldToGoOn?.goneOnWith == false && toldToGoOn?.ended?.brokeOff == true, "Cut, told to go on and cut again, it has delivered nothing")
+        // Behind the last message of a turn cut in the middle: what looks like one, by the dozen or by the megabyte.
+        let sent = #"{"type":"api-request-blob","message":{"role":"user","content":"每日巡检"}}"#
+        let record = #"{"type":"attachment","attachment":{"type":"prompt_snapshot","text":"\#(String(repeating: "x", count: 1_000_000))"}}"#
+        for behind in [Array(repeating: sent, count: 12), [record, record], [record, sent, record, sent]] {
+            let buried = try read([runs] + behind, of: "human", made: "2026-11-26T18:10:53.900Z")
+            precondition(buried?.ended?.brokeOff == true && buried?.lastText == "先看昨天的。", "Read back to it")
+        }
+        // The app's own note stands before their words; cut before Claude's first, that is all there is of it.
+        let noted = try BriefLedger.readClaude(fixture("noted", """
+        {"type":"user","turnOrigin":"human","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>x</system-reminder>"},{"type":"text","text":"看看这个文件夹"}]},"timestamp":"2026-11-26T18:11:00.000Z"}
+        """), modified: modified)
+        precondition(noted?.firstPrompt == "看看这个文件夹" && noted?.lastText == "", "Named by their words")
+        let justNow = modified.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        let silent = try BriefLedger.readClaude(fixture("silent", """
+        {"type":"user","turnOrigin":"scheduled","message":{"role":"user","content":"<scheduled-task name=\\"x\\">每日巡检</scheduled-task>"},"timestamp":"\(justNow)"}
+        {"type":"custom-title","customTitle":"每日巡检"}
+        {"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Bash"}],"stop_reason":"tool_use"},"timestamp":"\(justNow)"}
+        """), modified: modified)
+        precondition(silent?.title == "每日巡检" && silent?.lastText == "" && silent?.ended?.brokeOff == true,
+                     "Cut before its first word, it is still that task's latest run")
 
         let claudeFile = try fixture("claude", """
         {"type":"user","cwd":"/example/claude","message":{"content":"Check the brief"},"timestamp":"2026-11-26T18:10:53.001Z"}
@@ -79,6 +152,7 @@ struct BriefLedgerChecks {
         """)
         let claude = BriefLedger.readClaude(claudeFile, modified: modified)
         precondition(claude?.originator == nil)
+        precondition(claude?.isProgram == false && claude?.mayAsk == true, "The user's own")
         precondition(claude?.title == "Review the brief")
         precondition(claude?.lastText == "The brief is ready.")
 
@@ -126,6 +200,53 @@ struct BriefLedgerChecks {
         """)
         let tool = BriefLedger.readClaude(toolFile, modified: modified)
         precondition(tool?.lastRole == "tool" && tool?.lastStop == nil && tool?.lastText == "Running it", "A tool result after the answer")
+        // What stands behind a reply without answering it: it goes on waiting, as its row does.
+        let waits = #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"没收尾：等你定颜色。"}],"stop_reason":"end_turn"},"timestamp":"2026-12-07T10:30:00.000Z"}"#
+        let model = #"{"type":"user","message":{"role":"user","content":"<command-name>/model</command-name>"},"timestamp":"2026-12-07T10:40:00.000Z"}"#
+        let taskNote = #"{"type":"user","queueTranscriptOnly":true,"message":{"role":"user","content":"<task-notification>x</task-notification>"},"timestamp":"2026-12-07T10:41:00.000Z"}"#
+        let silence = #"{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"No response requested."}],"stop_reason":"stop_sequence"},"timestamp":"2026-12-07T10:42:00.000Z"}"#
+        let theirs = #"{"type":"user","message":{"role":"user","content":"绿色"},"timestamp":"2026-12-07T10:43:00.000Z"}"#
+        for behind in [[model], [taskNote, silence], [model, taskNote, silence]] {
+            let still = try BriefLedger.readClaude(fixture("behind", ([waits] + behind).joined(separator: "\n")), modified: modified)
+            precondition(still?.mayAsk == true && still?.lastStop == "end_turn" && still?.lastText == "没收尾：等你定颜色。", "Not at work, and still asking")
+        }
+        let told = try BriefLedger.readClaude(fixture("told", [waits, theirs, silence].joined(separator: "\n")), modified: modified)
+        precondition(told?.mayAsk == false && told?.lastStop == "end_turn", "Answered by the user, whether or not Claude said anything to it")
+        // The box its last turn ended with stands until the user says something, a picture alone too;
+        // a Stop hook that sends Claude back to work says nothing for them.
+        let closed = #"{"type":"assistant","message":{"role":"assistant","id":"a","content":[{"type":"text","text":"收尾了：都改好了。"}],"stop_reason":"end_turn"},"timestamp":"2026-12-07T10:30:00.000Z"}"#
+        let offers = #"{"type":"assistant","message":{"role":"assistant","id":"b","content":[{"type":"tool_use","id":"box","name":"mcp__ccd_turn__wrap_up","input":{"ask":"先做哪个？","actions":[{"label":"甲","line":"做甲"},{"label":"乙","line":"做乙"}]}}],"stop_reason":"tool_use"},"timestamp":"2026-12-07T10:44:00.000Z"}"#
+        func says(_ text: String, id: String) -> String {
+            #"{"type":"assistant","message":{"role":"assistant","id":"\#(id)","content":[\#(text.isEmpty ? "" : #"{"type":"text","text":"\#(text)"}"#)],"stop_reason":"end_turn"},"timestamp":"2026-12-07T10:45:00.000Z"}"#
+        }
+        let picture = #"{"type":"user","message":{"role":"user","content":[{"type":"image","source":{}}]},"timestamp":"2026-12-07T10:46:00.000Z"}"#
+        let sentOn = #"{"type":"user","isMeta":true,"message":{"role":"user","content":"Stop hook feedback:\n[guard.py]: again"},"timestamp":"2026-12-07T10:46:00.000Z"}"#
+        func boxed(_ lines: String...) throws -> LedgerEntry? {
+            try BriefLedger.readClaude(fixture("boxed", lines.joined(separator: "\n")), modified: modified)
+        }
+        let wordless = try boxed(closed, theirs, offers, says("", id: "c"))
+        precondition(wordless?.box?.id == "box" && wordless?.lastText == "收尾了：都改好了。" && wordless?.closing == "",
+                     "收尾了 was said of the turn before: this one ended on a question, without a word")
+        let worded = try boxed(theirs, offers, says("改好了。", id: "c"))
+        precondition(worded?.box?.id == "box" && worded?.closing == "改好了。", "Its own words")
+        let shown = try boxed(offers, says("改好了。", id: "c"), picture)
+        precondition(shown?.box == nil, "Answered with a picture")
+        let goal = #"{"type":"user","turnOrigin":"human","message":{"role":"user","content":"<command-name>/goal</command-name>\n<command-args>x</command-args>"},"timestamp":"2026-12-07T10:46:00.000Z"}"#
+        let set = try boxed(offers, says("改好了。", id: "c"), goal)
+        precondition(set?.box == nil && set?.lastRole == "user", "/goal with words begins a turn")
+        let again = try boxed(offers, says("Done.", id: "c"), sentOn, says("改好了。", id: "d"))
+        precondition(again?.box?.id == "box", "Sent on, it is the same turn")
+        let woken = try boxed(offers, says("Done.", id: "c"), says("醒了一次。", id: "d"))
+        precondition(woken?.box == nil, "Another turn passed it over")
+        // A chat, no tool used, and the same reply after work: found from the start of a file whose middle isn't read.
+        let asks = #"{"type":"assistant","message":{"content":[{"type":"text","text":"Which one do you like?"}],"stop_reason":"end_turn"}}"#
+        let ran = #"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}],"stop_reason":"tool_use"}}"#
+        let long = Array(repeating: pad, count: 400)
+        let chat = try BriefLedger.readClaude(fixture("chat", (long + [asks]).joined(separator: "\n")), modified: modified)
+        let worked = try BriefLedger.readClaude(fixture("worked", (Array(long.prefix(80)) + [ran] + long + [asks]).joined(separator: "\n")), modified: modified)
+        precondition(chat?.lastText == "Which one do you like?" && chat?.isChat == true, "A chat")
+        precondition(worked?.lastText == "Which one do you like?" && worked?.isChat == false, "A call out of the parts that are read")
+        precondition(claude?.isChat == false, "Not looked up for a reply without a question")
         // Lines are found byte by byte, as splitting the decoded text found them.
         for sample in ["a\n\n汉字🙂\nlast", "\n\nx\n", "", "\n", "é\n\n\n🙂"] {
             precondition(BriefLedger.split(Data(sample.utf8)).map { String(decoding: $0, as: UTF8.self) }
@@ -147,19 +268,35 @@ struct BriefLedgerChecks {
         }
         let prompt = #"{"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-11-30T12:44:10Z","content":"<USER_REQUEST>出周报</USER_REQUEST>"}"#
         let call = #"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-30T12:44:11Z","content":"","tool_calls":[{"name":"run_command"}]}"#
-        let answer = #"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-30T12:45:00Z","content":"要继续吗？"}"#
+        let answer = #"{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T12:45:00Z","content":"要继续吗？"}"#
         let note = #"{"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"2026-11-30T12:45:01Z","content":"note"}"#
         let done = try gemini("done", [prompt, call, answer, note].joined(separator: "\n"))
         precondition(done?.source == .gemini && done?.id == "done" && done?.firstPrompt == "出周报")
         precondition(done?.lastText == "要继续吗？" && done?.lastRole == "assistant", "A system note after the answer doesn't hide it")
+        precondition(done?.isChat == false, "It ran a command")
+        let talked = try gemini("chat", [prompt, answer].joined(separator: "\n"))
+        precondition(talked?.isChat == true, "No tool called")
         let next = try gemini("next", [prompt, answer, prompt, call].joined(separator: "\n"))
         precondition(next?.lastRole == "tool" && next?.lastText == "", "An earlier turn's question isn't still waiting")
+        let halfSaid = try gemini("half", [prompt, answer.replacingOccurrences(of: "DONE", with: "CANCELED")].joined(separator: "\n"))
+        precondition(halfSaid?.lastText == "" && halfSaid?.mayAsk == false, "The words it had when it was stopped are no question")
         let sub = try gemini("sub", #"{"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"[Message] sender=d6f728dc-523d content=x"}"#)
         precondition(sub == nil, "A subagent's conversation is left out")
         let named = BriefLedger.named([done!, next!, claude!], [["done": .init(title: "自动周报", folder: "/a/b", parent: nil),
                                                                   "next": .init(title: "Sub", folder: nil, parent: "done")]])
         precondition(named.map(\.id) == ["done", "claude"], "One with a parent is a subagent's")
         precondition(named[0].title == "自动周报" && named[0].cwd == "/a/b" && named[1].title == "Review the brief")
+        let printing = BriefLedger.named([done!], [["done": .init(title: "审一遍", folder: nil, parent: nil, isProgram: true)]])
+        precondition(named[0].mayAsk && !printing[0].mayAsk, "agy -p reports to the program that ran it")
+        func ended(_ entry: LedgerEntry?, _ run: GeminiSummaries.Run?) -> TurnEnd? {
+            BriefLedger.named([entry!], [[entry!.id: .init(title: "x", folder: nil, parent: nil, run: run)]])[0].ended
+        }
+        precondition(ended(next, .cut)?.brokeOff == true && ended(next, .going)?.brokeOff == true && ended(next, .failed)?.failed == true,
+                     "Cut, killed, stopped on an error, by its app's own record")
+        precondition(ended(next, .over) == nil && ended(next, nil) == nil, "Stopped by the user; not known")
+        precondition(ended(talked, .cut)?.stoppedShort == false && ended(done, .cut)?.brokeOff == true, "Answered; woken after its answer and cut")
+        let twice = BriefLedger.named([next!], [["next": .init(title: "x")], ["next": .init(title: "x", run: .cut)]])
+        precondition(twice[0].ended?.brokeOff == true, "Listed by agy as well, without a record: the app's own says")
 
         // 夜里处理的事项: a session carried on in the morning, as it stood when the night ended at 07:00.
         let dawn = BriefLedger.date("2026-12-08T07:00:00.000Z")!
@@ -183,9 +320,9 @@ struct BriefLedgerChecks {
 
         let nightCodex = try fixture("night-codex", """
         {"timestamp":"2026-12-08T01:00:00.000Z","type":"session_meta","payload":{"id":"codex-night","cwd":"/example","originator":"Codex Desktop"}}
-        {"timestamp":"2026-12-08T05:00:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"夜里跑完了"}]}}
+        {"timestamp":"2026-12-08T05:00:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"夜里跑完了"}]}}
         {"timestamp":"2026-12-08T05:00:01.000Z","type":"event_msg","payload":{"type":"task_complete"}}
-        {"timestamp":"2026-12-08T07:30:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"早上又改了"}]}}
+        {"timestamp":"2026-12-08T07:30:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"早上又改了"}]}}
         """)
         let codexNight = BriefLedger.nightTurn(nightCodex, .codex, until: dawn)
         precondition(codexNight?.key == "codex:codex-night", "Codex's session is named by its own id")
@@ -196,8 +333,8 @@ struct BriefLedgerChecks {
         let geminiFile = geminiLogs.appendingPathComponent("transcript_full.jsonl")
         try Data(([
             #"{"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-08T02:00:00Z","content":"<USER_REQUEST>整理</USER_REQUEST>"}"#,
-            #"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-08T02:10:00Z","content":"整理好了。"}"#,
-            #"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-08T08:00:00Z","content":"又整理了一遍。"}"#,
+            #"{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T02:10:00Z","content":"整理好了。"}"#,
+            #"{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T08:00:00Z","content":"又整理了一遍。"}"#,
         ].joined(separator: "\n") + "\n").utf8).write(to: geminiFile)
         let geminiNight = BriefLedger.nightTurn(geminiFile, .gemini, until: dawn)
         precondition(geminiNight?.key == "gemini:gem-night" && geminiNight?.turn.text == "整理好了。", "Antigravity's, by its folder")

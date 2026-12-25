@@ -146,8 +146,9 @@ struct PermissionDropdownView: View {
     private var text: PermissionText { item.text }
     private var blockedByRisk: Bool { !item.risks.isEmpty && !settings.permissionAllowFlagged }
     private var action: PermissionText.Action {
-        text.action(blockedByRisk: blockedByRisk, allowUnread: settings.permissionAllowUnread,
-                    expanded: expanded, seenEnd: seenEnd)
+        if item.isAskedByTheApp { return .handBack }
+        return text.action(blockedByRisk: blockedByRisk, allowUnread: settings.permissionAllowUnread,
+                           expanded: expanded, seenEnd: seenEnd)
     }
     private var handBackTitle: String {
         inTerminal ? L("터미널에서", "In terminal", "在终端处理") : L("앱에서", "In app", "在应用中处理")
@@ -189,7 +190,7 @@ struct PermissionDropdownView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(item.toolName)
+                    Text(item.isAskedByTheApp ? L("화면 조작", "Control the screen", "操控屏幕") : item.toolName)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(accent)
                     Spacer(minLength: 0)
@@ -220,7 +221,9 @@ struct PermissionDropdownView: View {
                     .buttonStyle(.plain)
                 }
                 Spacer(minLength: 0)
-                DropdownButton(title: L("거부", "Deny", "拒绝"), tint: NotchPalette.ink.opacity(0.85)) { onDecide(.deny) }
+                if !item.isAskedByTheApp {
+                    DropdownButton(title: L("거부", "Deny", "拒绝"), tint: NotchPalette.ink.opacity(0.85)) { onDecide(.deny) }
+                }
                 switch action {
                 case .review:
                     DropdownButton(title: L("전체 보기", "Show all", "查看全文"), tint: accent, filled: true, action: onExpand)
@@ -234,7 +237,8 @@ struct PermissionDropdownView: View {
                     DropdownButton(title: L("허용", "Allow", "允许"), tint: accent, filled: true) {
                         if action == .allow { onDecide(.allow) }
                     }
-                    .newHighlight(cornerRadius: 12, delay: 0.25)
+                    // Lights up as the card starts to take clicks (`clickAfterALook`).
+                    .newHighlight(cornerRadius: 12, delay: 0.7)
                 }
             }
             .popIn(delay: 0.07)
@@ -305,6 +309,8 @@ struct PermissionDropdownView: View {
                         })
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // Clear of the scroller, which lay over the last letters of a full line.
+                .padding(.trailing, 12)
             }
             .scrollIndicators(.visible)
             .coordinateSpace(name: PermissionEndKey.space)
@@ -345,9 +351,71 @@ struct PermissionDropdownView: View {
     }
 }
 
+/// The buttons of a next-step box, wherever it shows: side by side, or one to a line when they
+/// say what each leads to. Plain labels until `onPick` is set, when the notch can answer the box.
+struct NextStepOptions: View {
+    let options: [AgentInputOption]
+    let accent: Color
+    let onPick: ((AgentInputOption) -> Void)?
+    /// The answer on its way to Claude: its button is filled, and none takes a click.
+    var sending: String? = nil
+
+    static func standInRows(_ options: [AgentInputOption]) -> Bool { options.contains { !$0.description.isEmpty } }
+
+    var body: some View {
+        if Self.standInRows(options) {
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                    button(option, shape: RoundedRectangle(cornerRadius: 8, style: .continuous)) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            label(option)
+                            Text(option.description)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(NotchPalette.ink.opacity(0.7))
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 1)
+                    }
+                }
+            }
+        } else {
+            BriefFlowLayout(spacing: 6, lineSpacing: 6) {
+                ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                    button(option, shape: Capsule()) { label(option) }
+                }
+            }
+        }
+    }
+
+    private func label(_ option: AgentInputOption) -> some View {
+        Text(option.label)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundColor(onPick == nil ? NotchPalette.ink.opacity(0.7) : accent)
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    private func button(_ option: AgentInputOption, shape: some InsettableShape, @ViewBuilder face: () -> some View) -> some View {
+        let picked = sending == option.message
+        return Button { onPick?(option) } label: {
+            face()
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(shape.fill(onPick == nil ? .clear : accent.opacity(picked ? 0.34 : 0.14)))
+                .overlay(shape.strokeBorder(onPick == nil ? NotchPalette.ink.opacity(0.18) : accent.opacity(picked ? 1 : 0.55)))
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .disabled(onPick == nil)
+        .allowsHitTesting(sending == nil)
+        .opacity(sending == nil || picked ? 1 : 0.45)
+    }
+}
+
 /// 다음 단계 드롭다운: the Claude desktop app's next-step box, drawn like the 권한 드롭다운.
-/// Its buttons send a prepared message in the app, so here they only show what each would
-/// say and the way to answer is the app itself, unless `onPick` is set.
+/// Without `onPick` its buttons only show what can be answered in the app.
 struct WrapUpDropdownView: View {
     let request: ClaudeInputRequest
     let projectName: String
@@ -367,6 +435,10 @@ struct WrapUpDropdownView: View {
     var onPick: ((AgentInputOption) -> Void)? = nil
     /// Set together with `onPick`: a line of the user's own goes to Claude instead of a button.
     var onReply: ((String) -> Void)? = nil
+    /// The answer on its way to Claude (`PermissionRequestCenter.nextStepsOnTheWay`).
+    var sending: String? = nil
+    /// Why the last one didn't go in.
+    var note: String? = nil
 
     private var question: AgentInputQuestion? { request.questions.first }
 
@@ -397,7 +469,6 @@ struct WrapUpDropdownView: View {
         }
         .animation(notchOpenSpring, value: withdrawn)
         .padding(.top, 10)
-        .id(request.id)
     }
 
     private var boxBody: some View {
@@ -419,26 +490,18 @@ struct WrapUpDropdownView: View {
             .background(NotchPalette.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .popIn(delay: 0.035)
 
-            HStack(spacing: 6) {
-                // The app's buttons: hovering shows the message each one sends. They are
-                // labels until the notch can answer, then buttons in the agent's colour.
-                ForEach(Array((question?.options ?? []).enumerated()), id: \.offset) { _, option in
-                    Button { onPick?(option) } label: {
-                        Text(option.label)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundColor(onPick == nil ? NotchPalette.ink.opacity(0.7) : accent)
-                            .lineLimit(1)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(onPick == nil ? .clear : accent.opacity(0.14)))
-                            .overlay(Capsule().stroke(onPick == nil ? NotchPalette.ink.opacity(0.18) : accent.opacity(0.55)))
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(onPick == nil)
-                    .help(option.description)
+            let options = question?.options ?? []
+            let inRows = NextStepOptions.standInRows(options)
+            if inRows {
+                NextStepOptions(options: options, accent: accent, onPick: onPick, sending: sending)
+                    .popIn(delay: 0.07)
+            }
+            HStack(alignment: inRows ? .center : .top, spacing: 6) {
+                if inRows {
+                    Spacer(minLength: 0)
+                } else {
+                    NextStepOptions(options: options, accent: accent, onPick: onPick, sending: sending)
                 }
-                Spacer(minLength: 0)
                 // Always there: it needs no hook, unlike the buttons beside it.
                 WithdrawChip(help: L("철회 — 더 이상 진행하지 않음, Claude에는 아무것도 보내지 않습니다 (6초 안에 되돌리기)",
                                      "Withdraw — no longer needed; nothing is sent to Claude (undo within 6 s)",
@@ -451,11 +514,36 @@ struct WrapUpDropdownView: View {
             .popIn(delay: 0.07)
 
             if let onReply {
-                NextStepReplyField(requestId: request.id, onSend: onReply)
+                NextStepReplyField(requestId: request.id, sending: sending != nil, onSend: onReply)
                     .popIn(delay: 0.1)
             }
+            // Last, so the buttons stay where they are for another press.
+            if let note { DeliveryNoteLine(note: note) }
         }
     }
+}
+
+/// `PermissionRequestCenter.deliveryNote` on show: gone once it has been there for a few seconds.
+struct DeliveryNoteLine: View {
+    let note: String
+
+    var body: some View {
+        Label(note, systemImage: "info.circle")
+            .font(.system(size: 10.5))
+            .foregroundStyle(WhiteHouse.gold)
+            .fixedSize(horizontal: false, vertical: true)
+            .task(id: note) {
+                try? await Task.sleep(for: .seconds(6))
+                if !Task.isCancelled { PermissionRequestCenter.shared.noteWasSeen(note) }
+            }
+    }
+}
+
+/// What was begun on a card in the notch and hasn't gone out, by the card's id. The view that holds it
+/// goes when a permission request comes down over the card or the notch folds.
+@MainActor enum Unsent {
+    static var lines: [String: String] = [:]
+    static var picks: [String: [Int: Set<Int>]] = [:]
 }
 
 /// 回复…: a line of the user's own for an answerable next-step box, sent like a button's pick
@@ -464,21 +552,24 @@ struct WrapUpDropdownView: View {
 /// user opens the box's conversation, and the words are in the open panel's card then.
 struct NextStepReplyField: View {
     private let requestId: String
+    /// The answer, this line or a button's, is on its way to Claude.
+    private let sending: Bool
     private let onSend: (String) -> Void
     @State private var draft: String
-    @MainActor private static var drafts: [String: String] = [:]
 
-    init(requestId: String, onSend: @escaping (String) -> Void) {
+    init(requestId: String, sending: Bool, onSend: @escaping (String) -> Void) {
         self.requestId = requestId
+        self.sending = sending
         self.onSend = onSend
-        _draft = State(initialValue: Self.drafts[requestId] ?? "")
+        _draft = State(initialValue: Unsent.lines[requestId] ?? "")
     }
 
     private var isEmpty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         HStack(spacing: 6) {
-            TextField("", text: $draft, prompt: Text("回复…").foregroundColor(WhiteHouse.ivory.opacity(0.35)))
+            TextField("", text: $draft, prompt: Text(sending ? "正在送到 Claude…" : "回复…")
+                .foregroundColor(WhiteHouse.ivory.opacity(sending ? 0.7 : 0.35)))
                 .textFieldStyle(.plain)
                 .font(.system(size: 11))
                 .foregroundColor(WhiteHouse.ivory)
@@ -490,15 +581,16 @@ struct NextStepReplyField: View {
             DropdownButton(title: "发送", tint: WhiteHouse.lightGold, action: send)
                 .opacity(isEmpty ? 0.45 : 1)
         }
+        .allowsHitTesting(!sending)
         // A set height, as for the 批示 row: measured off screen the field comes out shorter
         // than it draws.
         .frame(height: 26)
-        .onChange(of: draft) { Self.drafts[requestId] = draft.isEmpty ? nil : draft }
+        .onChange(of: draft) { Unsent.lines[requestId] = draft.isEmpty ? nil : draft }
     }
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, !NSApp.isComposing else { return }
         onSend(text)
         draft = ""
     }
@@ -593,6 +685,7 @@ struct BillCardContent: View {
     @State private var draft = ""
 
     private var sending: Bool { receipt == .sending }
+    private var draftKey: String { "bill-\(card.id)" }
 
     var body: some View {
         Group {
@@ -605,6 +698,15 @@ struct BillCardContent: View {
             }
         }
         .animation(notchOpenSpring, value: withdrawal)
+        .onAppear { draft = Unsent.lines[draftKey] ?? "" }
+        .onChange(of: draft) { Unsent.lines[draftKey] = draft.isEmpty ? nil : draft }
+        // It stays in the field until the hub has it: one that failed is there to send again.
+        .onChange(of: receipt) { _, receipt in
+            switch receipt {
+            case .done, .signed: draft = ""
+            case .sending, .failed, nil: break
+            }
+        }
     }
 
     /// The quiet 撤案 control at the start of the action row; 暂缓 (the dropdown's X) is apart.
@@ -673,7 +775,9 @@ struct BillCardContent: View {
                         .foregroundColor(WhiteHouse.lightGold)
                         .lineLimit(1)
                     if !remembered, let onRemember {
+                        // It comes where 签署 was.
                         DropdownButton(title: "以后都这样", tint: WhiteHouse.lightGold, action: onRemember)
+                            .clicksAfterALook(card.id)
                     }
                 }
                 .frame(height: 26)
@@ -753,7 +857,8 @@ struct BillCardContent: View {
 
     /// The notch is narrow: a plan shows as its one-line summary, and 看计划 opens the steps.
     private func planView(_ plan: PlanCard) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        let numbers: CGFloat = plan.steps.count > 9 ? 16 : 10
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 Text(plan.summary)
                     .font(.system(size: 11))
@@ -782,7 +887,7 @@ struct BillCardContent: View {
                             Text("\(index + 1)")
                                 .font(WhiteHouse.serif(11, weight: .bold))
                                 .foregroundColor(WhiteHouse.lightGold)
-                                .frame(width: 10, alignment: .leading)
+                                .frame(width: numbers, alignment: .leading)
                             Text(step.what)
                                 .font(.system(size: 11))
                                 .foregroundColor(WhiteHouse.ivory.opacity(0.85))
@@ -801,7 +906,7 @@ struct BillCardContent: View {
                         Text("不动：" + plan.untouched.joined(separator: "、"))
                             .font(.system(size: 10.5))
                             .foregroundColor(WhiteHouse.ivory.opacity(0.55))
-                            .padding(.leading, 16)
+                            .padding(.leading, numbers + 6)
                     }
                 }
             }
@@ -810,9 +915,8 @@ struct BillCardContent: View {
 
     private func submitDraft() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, !NSApp.isComposing else { return }
         onAnnotate(text)
-        draft = ""
     }
 }
 
@@ -953,7 +1057,7 @@ struct BillDropdownView: View {
                 .buttonStyle(.plain)
                 .help(L("보류 — 접기, 법안은 Agents 탭에 남습니다 (철회와 다름)",
                         "Defer — folds it; the bill stays in the Agents tab (not a withdrawal)",
-                        "暂缓 — 收起，法案留在 Agents 页（不是撤案）"))
+                        "暂缓 — 收起，法案留在 Agent 页（不是撤案）"))
                 .padding(.vertical, -5)
             }
             .popIn()

@@ -43,6 +43,14 @@ enum AwayLog {
         var night: AwaySpan?
     }
 
+    /// Whether a look at the idle clock finds input since the look before, both by the uptime. With
+    /// the lid closed the Mac wakes for itself every quarter of an hour, and the idle time, which
+    /// stands still while it sleeps like the uptime, made the last input come out later at each: a
+    /// night began up to 40 minutes late (the four times it was closed in the days to 2026-12-25).
+    static func isNew(_ input: TimeInterval, after last: TimeInterval?) -> Bool {
+        last.map { input > $0 + 1 } ?? true
+    }
+
     /// One look at the idle clock: `input` is when the latest mouse or key input was.
     static func step(_ state: State, input: Date) -> State {
         var next = state
@@ -74,8 +82,8 @@ enum AwayLog {
 }
 
 /// 夜里处理的事项: the last night away from the Mac, and which of its items have been read.
-/// The idle clock is read every 20 seconds and right after the Mac wakes; a night shows in the
-/// brief until 18 hours after the user came back.
+/// The idle clock is read every 20 seconds, as the Mac goes to sleep and right after it wakes; a
+/// night shows in the brief until 18 hours after the user came back.
 @MainActor
 final class Overnight: ObservableObject {
     static let shared = Overnight()
@@ -100,7 +108,9 @@ final class Overnight: ObservableObject {
     private static let seenKey = "overnightSeenAt"
     private static let seenNightKey = "overnightSeenNight"
     private var timer: Timer?
-    private var wakeObserver: NSObjectProtocol?
+    private var sleepObservers: [NSObjectProtocol] = []
+    /// When the latest input was, by the uptime.
+    private var lastInput: TimeInterval?
     /// A night that didn't happen, to look at the list (the DEBUG flags below) or for a
     /// `--demo` copy's brief (`demoApply`).
     private var madeUp: AwaySpan?
@@ -156,9 +166,11 @@ final class Overnight: ObservableObject {
         timer.tolerance = 5
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
-            Task { @MainActor in Overnight.shared.sample() }
+        // As the lid closes too: what was typed since the last tick is the last of the day.
+        sleepObservers = [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification].map {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: $0, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { Overnight.shared.sample() }
+            }
         }
     }
 
@@ -166,6 +178,9 @@ final class Overnight: ObservableObject {
         // Any input: mouse, keys, trackpad.
         guard let any = CGEventType(rawValue: ~0) else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
+        let input = ProcessInfo.processInfo.systemUptime - idle
+        guard AwayLog.isNew(input, after: lastInput) else { return }
+        lastInput = input
         let next = AwayLog.step(state, input: Date().addingTimeInterval(-idle))
         guard next != state else { return }
         if next.night?.start != state.night?.start { seen = [:] }
@@ -174,11 +189,12 @@ final class Overnight: ObservableObject {
         defaults.set(data, forKey: Self.stateKey)
     }
 
-    /// 已阅 for the item as it showed, at `when`: news of it that comes in later stays unread.
-    func markSeen(_ id: String, at when: Date) {
-        guard let night else { return }
-        seen[id] = when
-        write(night) { $0[id] = when }
+    /// 已阅 for these items as they showed, at `when`: news of one that comes in later stays unread.
+    func markSeen(_ ids: [String], at when: Date) {
+        guard let night, !ids.isEmpty else { return }
+        let marks = Dictionary(ids.map { ($0, when) }) { $1 }
+        seen.merge(marks) { $1 }
+        write(night) { $0.merge(marks) { $1 } }
     }
 
     /// The marks stored for `night`; none for an earlier night's.

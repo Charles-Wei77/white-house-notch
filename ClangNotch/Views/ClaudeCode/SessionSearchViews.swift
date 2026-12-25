@@ -5,17 +5,22 @@ import SwiftUI
 final class SessionSearchModel: ObservableObject {
     static let shared = SessionSearchModel()
     @Published var isOpen = false
+    /// The words a result was opened from, for ‹ on its page to come back to the others. Dropped
+    /// when the notch closes.
+    var leftWords: String?
 }
 
 /// The 会话 card: the session list, with 搜索会话 on its header, and 全部已阅 while something is
-/// unseen. A search hides the list while it has words; a result clicked comes back into the list,
-/// at its top (`SessionRetention.broughtBack`).
+/// unseen. A search hides the list while it has words; a result clicked comes back into the list
+/// (`SessionRetention.broughtBack`), and its page opens.
 struct SessionsCard: View {
     @ObservedObject var manager: ClaudeCodeManager
     @ObservedObject var codexManager: CodexManager
     let pointedOut: PointedOutRows?
-    let onOpen: (SessionDetailTarget) -> Void
+    /// To the session's page.
     let onSelect: (SessionDetailTarget) -> Void
+    /// Straight to the session in its app.
+    let onOpen: (SessionDetailTarget) -> Void
     @ObservedObject private var unseen = UnseenFinishes.shared
     @ObservedObject private var search = SessionSearchModel.shared
     @State private var query = ""
@@ -32,8 +37,14 @@ struct SessionsCard: View {
             }
             if !search.isOpen || terms.isEmpty {
                 ClaudeSessionListView(manager: manager, codexManager: codexManager, pointedOut: pointedOut,
-                                      onOpen: onOpen, onSelect: onSelect)
+                                      onSelect: onSelect, onOpen: onOpen)
             }
+        }
+        .onAppear {
+            guard let words = search.leftWords else { return }
+            search.leftWords = nil
+            query = words
+            search.isOpen = true
         }
         // The notch closed, or a session opened in its place.
         .onDisappear { if search.isOpen { close() } }
@@ -82,11 +93,22 @@ struct SessionsCard: View {
     }
 
     private func open(_ hit: SessionSearchIndex.Hit) {
+        let session: SessionDetailTarget?
         switch hit.agent {
-        case .claude: manager.relist(conversation: hit.id)
-        case .codex: codexManager.relist(thread: hit.id)
+        case .claude:
+            manager.relist(conversation: hit.id)
+            session = manager.availableSessions.first { manager.conversationId(for: $0) == hit.id }
+                .map { SessionDetailTarget(agent: .claude, sessionId: $0.id) }
+        case .codex:
+            codexManager.relist(thread: hit.id)
+            session = codexManager.availableSessions.first { $0.id == hit.id }
+                .map { SessionDetailTarget(agent: .codex, sessionId: $0.id) }
         }
+        let words = query
         close()
+        guard let session else { return }
+        search.leftWords = words
+        onSelect(session)
     }
 }
 
@@ -229,7 +251,7 @@ private struct SessionSearchRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(L("목록으로 다시 가져오기", "Bring it back to the list", "放回会话列表"))
+        .help(L("이 세션 보기", "Show this session", "查看这个会话"))
     }
 
     private var folder: String { SessionFolder(path: hit.cwd).label }

@@ -54,30 +54,86 @@ struct ScheduledTask: Equatable {
         return TimeInterval(gap * 24 + (gap >= 7 ? 6 : 2)) * 3600
     }
 
+    /// Whether it missed its time, going by its latest run. One with dates of its own (`10:00 on
+    /// 27-31 May`) goes by the last of them, two hours after it: by the gap between runs it
+    /// read as late from the day after its last date, for good.
+    func isLate(lastRun run: Date?, by now: Date, within window: TimeInterval) -> Bool {
+        guard hasDates else {
+            return run.map { now.timeIntervalSince($0) > lateAfter } ?? shouldHaveRun(by: now, within: window)
+        }
+        // A time the ledger no longer reaches back to says nothing: its run would not be there either.
+        guard let due = lastTime(before: now.addingTimeInterval(-2 * 3600), within: window),
+              due > max(created ?? .distantPast, now.addingTimeInterval(-window)) else { return false }
+        return run.map { $0 < due } ?? true
+    }
+
+    /// It runs on days of the month or in months of its own, not every week.
+    var hasDates: Bool {
+        let fields = cron.split(separator: " ")
+        return fields.count == 5 && (fields[2] != "*" || fields[3] != "*")
+    }
+
+    /// The last time its schedule names before `now`; nil when none is within `window`, or a field
+    /// can't be read. Days of the month and of the week given both: either will do, as cron has it.
+    private func lastTime(before now: Date, within window: TimeInterval) -> Date? {
+        let fields = cron.split(separator: " "), calendar = Calendar.current
+        guard fields.count == 5, let minutes = Self.values(of: fields[0], in: 0...59), let hours = Self.values(of: fields[1], in: 0...23),
+              let dates = Self.values(of: fields[2], in: 1...31), let months = Self.values(of: fields[3], in: 1...12) else { return nil }
+        let weekdays = Self.weekdays(of: cron)
+        let times = hours.sorted(by: >).flatMap { hour in minutes.sorted(by: >).map { (hour, $0) } }
+        for back in 0...Int(window / 86_400) {
+            guard let day = calendar.date(byAdding: .day, value: -back, to: now) else { return nil }
+            let parts = calendar.dateComponents([.month, .day, .weekday], from: day)
+            guard let month = parts.month, let date = parts.day, let weekday = parts.weekday, months.contains(month) else { continue }
+            let onDate = dates.contains(date), onWeekday = weekdays.contains(weekday - 1)
+            guard fields[2] != "*" && fields[4] != "*" ? onDate || onWeekday : onDate && onWeekday else { continue }
+            for (hour, minute) in times {
+                if let time = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day), time <= now { return time }
+            }
+        }
+        return nil
+    }
+
+    /// The numbers a field names, `limit` the largest it may name; nil when it can't be read.
+    private static func values(of field: Substring, in all: ClosedRange<Int>, limit: Int? = nil) -> Set<Int>? {
+        var found = Set<Int>()
+        let allowed = all.lowerBound...(limit ?? all.upperBound)
+        for part in field.split(separator: ",") {
+            let pieces = part.split(separator: "/", maxSplits: 1)
+            guard let step = pieces.count == 2 ? Int(pieces[1]) : 1, step > 0, let span = pieces.first else { return nil }
+            let ends = span.split(separator: "-", maxSplits: 1).map { Int($0) }
+            let range: ClosedRange<Int>
+            if span == "*" {
+                range = all
+            } else if ends.count == 2, let from = ends[0], let to = ends[1], from <= to, allowed.contains(from), allowed.contains(to) {
+                range = from...to
+            } else if ends.count == 1, let one = ends[0], allowed.contains(one) {
+                range = one...(pieces.count == 2 ? max(all.upperBound, one) : one)
+            } else {
+                return nil
+            }
+            found.formUnion(stride(from: range.lowerBound, through: range.upperBound, by: step))
+        }
+        return found.isEmpty ? nil : found
+    }
+
+    /// "每天 19:45" from "每天 19:45 整理一页…": the description up to its time, and to the end of the
+    /// bracket that stands in. nil when it names none.
+    var timeSaid: String? {
+        guard let said = description.prefixMatch(of: #/[^，,。]*?\d{1,2}:\d{2}(?:\s*/\s*[^\d]*\d{1,2}:\d{2})?\)?/#) else { return nil }
+        var end = said.range.upperBound
+        if let open = description[..<end].lastIndex(where: "（(".contains), !description[open..<end].contains(where: "）)".contains) {
+            end = description[end...].firstIndex(where: "）)".contains).map(description.index(after:)) ?? open
+        }
+        return description[..<end].trimmingCharacters(in: .whitespaces)
+    }
+
     /// The days of the week a cron expression runs on, 0 for Sunday: every day when the field
     /// is `*` or can't be read.
     static func weekdays(of cron: String) -> Set<Int> {
         let fields = cron.split(separator: " ")
         guard fields.count == 5 else { return Set(0...6) }
-        var days = Set<Int>()
-        for part in fields[4].split(separator: ",") {
-            let pieces = part.split(separator: "/", maxSplits: 1)
-            let step = pieces.count == 2 ? Int(pieces[1]) : 1
-            guard let step, step > 0, let span = pieces.first else { return Set(0...6) }
-            let ends = span.split(separator: "-", maxSplits: 1).map { Int($0) }
-            let range: ClosedRange<Int>
-            if span == "*" {
-                range = 0...6
-            } else if ends.count == 2, let from = ends[0], let to = ends[1], from <= to, to <= 7 {
-                range = from...to
-            } else if ends.count == 1, let day = ends[0], (0...7).contains(day) {
-                range = day...(pieces.count == 2 ? max(6, day) : day)
-            } else {
-                return Set(0...6)
-            }
-            for day in stride(from: range.lowerBound, through: range.upperBound, by: step) { days.insert(day % 7) }
-        }
-        return days.isEmpty ? Set(0...6) : days
+        return Set((values(of: fields[4], in: 0...6, limit: 7) ?? Set(0...6)).map { $0 % 7 })
     }
 
     /// With no run in the ledger: whether the task is old enough for that to mean something.
@@ -94,8 +150,10 @@ enum RoutineOutcome: Equatable {
     case underway
     /// Stopped on a question or a permission.
     case waiting
-    /// Its last reply ends on 没收尾: the line.
+    /// Its last reply ends on 没收尾 and needs the user: the line. Or it stopped short of an end: how.
     case unfinished(String)
+    /// 没收尾, with the rest the agent's own.
+    case goesOn
     /// It has a shelf (`ReadingShelf`) and left nothing there.
     case nothingWritten
     case done
@@ -108,15 +166,18 @@ enum RoutineOutcome: Equatable {
     /// reply to it days later moves that (the weekly GitHub report read 没见产出 for a run
     /// answered the next morning, 2026-12-13).
     /// `shelfWritten`: nil for a task with no shelf, `.some(nil)` for a shelf with no issue yet.
-    static func judge(working: Bool, waiting: Bool, leftOpen: String?, startedAt: Date?, endedAt: Date,
-                      shelfWritten: Date??) -> RoutineOutcome {
+    static func judge(working: Bool, waiting: Bool, ending: SessionStanding.Ending, ended: TurnEnd?, startedAt: Date?,
+                      lastAt: Date, shelfWritten: Date??) -> RoutineOutcome {
         if working { return .underway }
+        // Its own word for what is missing says more than that it waits.
+        if case .open(let line) = ending, line.hasPrefix("没收尾") { return .unfinished(line) }
         if waiting { return .waiting }
-        if let leftOpen { return .unfinished(leftOpen) }
-        let since = startedAt ?? endedAt.addingTimeInterval(-writingWindow)
+        if let ended, ended.stoppedShort { return .unfinished(ended.failed ? "出错停下了" : "半路中断了，没有跑完") }
+        if case .goesOn = ending { return .goesOn }
+        let since = startedAt ?? lastAt.addingTimeInterval(-writingWindow)
         if let shelfWritten, (shelfWritten ?? .distantPast) < since { return .nothingWritten }
         return .done
     }
 
-    var delivered: Bool { self == .done || self == .underway }
+    var delivered: Bool { self == .done || self == .underway || self == .goesOn }
 }

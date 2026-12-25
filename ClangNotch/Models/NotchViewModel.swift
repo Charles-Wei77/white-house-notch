@@ -134,8 +134,16 @@ final class NotchViewModel: ObservableObject {
         }
     }
 
-    func resizeOpen(to size: CGSize) {
+    /// Whether the pointer on the open panel would still be on it at that size (`UICoordinator`).
+    var pointerStays: (CGSize) -> Bool = { _ in true }
+
+    /// The panel never shrinks out from under the pointer: after ‹ on a page, wider than the list,
+    /// the pointer stood beside the panel and the notch folded half a second later (2026-12-24).
+    /// It has its own size again the next time it opens.
+    func resizeOpen(to wanted: CGSize) {
         guard notchState == .open else { return }
+        let size = pointerStays(wanted) ? wanted
+            : CGSize(width: max(wanted.width, notchSize.width), height: max(wanted.height, notchSize.height))
         if shellActive {
             // The outline is still opening: aim it at the new size, lay the panel out once for it.
             guard size != notchSize else { return }
@@ -241,8 +249,11 @@ final class NotchViewModel: ObservableObject {
         NotchShell.shared.finish()
     }
 
-    /// Briefly expand the notch to show a notification, then return to closed state
-    func peek(duration: TimeInterval?, additionalHeight: CGFloat = 60, width: CGFloat = questionNotchWidth) {
+    /// Briefly expand the notch to show a notification, then return to closed state. `tallest`: a
+    /// question scrolls past `maximumPeekHeight`; a card that can't scroll was cut there at both ends
+    /// (a long plan, opened: its title under the camera, 撤案 and 批示 out of sight).
+    func peek(duration: TimeInterval?, additionalHeight: CGFloat = 60, width: CGFloat = questionNotchWidth,
+              upTo tallest: CGFloat = maximumPeekHeight) {
         guard notchState != .open else { return }
 
         peekTask?.cancel()
@@ -251,7 +262,7 @@ final class NotchViewModel: ObservableObject {
         // Expand to a smaller "peek" size
         let peekSize = CGSize(
             width: width,
-            height: min(maximumPeekHeight, closedNotchSize.height + additionalHeight)
+            height: min(tallest, closedNotchSize.height + additionalHeight)
         )
 
         if notchState == .peeking {

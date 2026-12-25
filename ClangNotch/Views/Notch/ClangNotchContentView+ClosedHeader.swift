@@ -97,7 +97,8 @@ extension ClangNotchContentView {
 
     private var hasPermissionNeeded: Bool {
         !settings.compactWings && settings.showPermissionIndicator
-            && (!claudeCodeManager.sessionsNeedingPermission.isEmpty || !codexManager.pendingInputRequests.isEmpty)
+            && ((settings.showSourceClaudeCode && !claudeCodeManager.sessionsNeedingPermission.isEmpty)
+                || !codexManager.sessionsNeedingPermission.isEmpty || !codexManager.pendingInputRequests.isEmpty)
     }
 
     /// A finished turn takes both wings for a moment, and a click on the notch goes to it, but
@@ -109,7 +110,8 @@ extension ClangNotchContentView {
     @ViewBuilder
     var closedHeader: some View {
         // Claude Code active tool (from JSONL parsing) - check all sessions
-        let claudeActiveTool = claudeCodeManager.state.activeTools.first
+        let isClaudeActive = claudeHasActivity
+        let claudeActiveTool = !settings.showSourceClaudeCode ? nil : claudeCodeManager.state.activeTools.first
             ?? claudeCodeManager.sessionStates.values.compactMap { $0.activeTools.first }.first
             // A session that only waits on its subagents shows what one of them is running.
             ?? claudeCodeManager.sessionStates.values.compactMap { $0.subagents.compactMap(\.tool).first }.first
@@ -118,14 +120,13 @@ extension ClangNotchContentView {
         // false (clear background), so drawing wings here would ghost over the desktop.
         let recentClaudeTool: ClaudeToolExecution? = {
             // Back to thinking: the model line beats a finished tool's time.
-            guard claudeCodeManager.hasAnySessionActivity,
+            guard isClaudeActive,
                   !claudeCodeManager.state.isThinking,
                   let recent = claudeCodeManager.state.recentTools.first,
                   let endTime = recent.endTime,
                   Date().timeIntervalSince(endTime) < 5.0 else { return nil }
             return recent
         }()
-        let isClaudeActive = claudeCodeManager.hasAnySessionActivity
 
         // Codex active tool (from JSONL parsing)
         let codexActiveTool: CodexToolExecution? = settings.showSourceCodex

@@ -20,42 +20,43 @@ extension ClangNotchContentView {
     private var agentsTab: some View {
         ScrollView(.vertical) {
             VStack(spacing: 12) {
+                // First: it goes back to its agent after 30 s.
+                if let item = permissionCenter.queue.first {
+                    NotchSection(title: needsYouTitle(item.agent, item.sessionId), rail: agentAccent(item.agent)) {
+                        permissionDropdown(item)
+                            .padding(.top, -10)  // Its own, for under the camera.
+                    }
+                    .clicksAfterALook(needsYou)
+                }
                 if settings.showSourceCodex, let request = codexManager.pendingInputRequests.first {
                     let sessionId = codexManager.sessionStates.first { $0.value.pendingInputRequest?.id == request.id }?.key
-                    NotchSection(title: L("NEEDS YOU · Codex", "NEEDS YOU · Codex", "等你处理 · Codex"), rail: codexGlowColor, onDismiss: { codexManager.withdrawInputRequest(id: request.id) }) {
-                        QuestionOptionsView(questions: request.questions, sourceName: "Codex", accentColor: .blue,
-                                            onSubmit: codexQuestionAnswer(for: request),
+                    NotchSection(title: needsYouTitle(.codex, sessionId), rail: codexGlowColor, onDismiss: { codexManager.withdrawInputRequest(id: request.id) }) {
+                        QuestionOptionsView(requestId: request.id, questions: request.questions, sourceName: "Codex", accentColor: .blue,
+                                            onSubmit: codexQuestionAnswer(for: request), isAnswered: isAnswered(request),
                                             openTitle: sessionId.map { openTitle(.codex, $0) },
                                             onOpen: sessionId.map { id in {
                                                 if acknowledgesOnly(.codex, id) {
                                                     acknowledgeCodex(request.id, sessionId: id)
                                                 } else {
-                                                    focusSession(.codex, id)
-                                                    notchVM.close()
+                                                    jump(to: SessionDetailTarget(agent: .codex, sessionId: id))
                                                 }
                                             } })
-                        .id(request.id)
                     }
+                    .id(request.id)
+                    .clicksAfterALook(needsYou)
                 }
-                if settings.showSourceClaudeCode && settings.showPermissionIndicator && !claudeCodeManager.sessionsNeedingPermission.isEmpty {
-                    NotchSection(title: L("NEEDS YOU · Claude", "NEEDS YOU · Claude", "等你处理 · Claude"), rail: claudeGlowColor, onDismiss: {
-                        if let session = claudeCodeManager.sessionsNeedingPermission.first {
-                            claudeCodeManager.dismissPermission(sessionId: session.id)
-                        }
-                    }) {
-                        let permissionSession = claudeCodeManager.sessionsNeedingPermission.first
+                if let session = sessionAtItsOwnPrompt {
+                    NotchSection(title: needsYouTitle(.claude, session.id), rail: claudeGlowColor,
+                                 onDismiss: { claudeCodeManager.dismissPermission(sessionId: session.id) }) {
                         Button {
-                            if let permissionSession {
-                                if acknowledgesOnly(.claude, permissionSession.id) {
-                                    claudeCodeManager.dismissPermission(sessionId: permissionSession.id)
-                                } else {
-                                    focusSession(.claude, permissionSession.id)
-                                    notchVM.close()
-                                }
+                            if acknowledgesOnly(.claude, session.id) {
+                                claudeCodeManager.dismissPermission(sessionId: session.id)
+                            } else {
+                                jump(to: SessionDetailTarget(agent: .claude, sessionId: session.id))
                             }
                         } label: {
-                            Label(permissionSession.map { openTitle(.claude, $0.id) } ?? L("에디터에서 권한 확인", "Review permission in your editor", "请在编辑器里审核权限"),
-                                  systemImage: permissionSession.map { acknowledgesOnly(.claude, $0.id) } == true ? "checkmark" : "arrow.up.forward.app")
+                            Label(openTitle(.claude, session.id),
+                                  systemImage: acknowledgesOnly(.claude, session.id) ? "checkmark" : "arrow.up.forward.app")
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(.orange)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -64,42 +65,43 @@ extension ClangNotchContentView {
                         }
                         .buttonStyle(NotchHoverButtonStyle())
                     }
+                    .id(session.id)
+                    .clicksAfterALook(needsYou)
                 }
                 // A next-step answer that couldn't be sent: why, for a few seconds.
                 if let note = permissionCenter.deliveryNote {
-                    Label(note, systemImage: "info.circle")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(WhiteHouse.gold)
-                        .fixedSize(horizontal: false, vertical: true)
+                    DeliveryNoteLine(note: note)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 8)
                         .transition(.opacity)
                 }
-                if settings.showSourceClaudeCode, let request = claudeCodeManager.pendingInputRequests.first {
+                if settings.showSourceClaudeCode, let request = claudeCardOnTop {
                     let sessionId = claudeCodeManager.sessionStates.first { $0.value.pendingInputRequests.contains { $0.id == request.id } }?.key
-                    NotchSection(title: L("NEEDS YOU · Claude", "NEEDS YOU · Claude", "等你处理 · Claude"), rail: claudeGlowColor, onDismiss: { claudeCodeManager.withdrawInputRequest(id: request.id) }) {
-                        QuestionOptionsView(questions: request.questions, sourceName: "Claude", accentColor: .orange,
+                    let sending = sessionId.flatMap { permissionCenter.nextStepsOnTheWay[$0] } != nil
+                    NotchSection(title: needsYouTitle(.claude, sessionId), rail: claudeGlowColor, onDismiss: { claudeCodeManager.withdrawInputRequest(id: request.id) }) {
+                        QuestionOptionsView(requestId: request.id, questions: request.questions, sourceName: "Claude", accentColor: .orange,
                                             // A question or next-step box the notch can answer: its options are
                                             // buttons here too, as in the dropdown.
                                             onSubmit: request.isWrapUp ? nextStepSubmit(for: request, sessionId: sessionId)
                                                 : claudeQuestionAnswer(for: request),
+                                            isAnswered: isAnswered(request),
                                             openTitle: sessionId.map { openTitle(.claude, $0) },
                                             onOpen: sessionId.map { id in {
                                                 if acknowledgesOnly(.claude, id) {
                                                     acknowledgeClaude(request.id, sessionId: id)
                                                 } else {
-                                                    focusSession(.claude, id)
-                                                    notchVM.close()
+                                                    jump(to: SessionDetailTarget(agent: .claude, sessionId: id))
                                                 }
                                             } })
-                            .id(request.id)
+                            // While one answer is on its way to Claude, no other is picked.
+                            .allowsHitTesting(!sending)
                         if request.isWrapUp, let reply = nextStepReply(for: request, sessionId: sessionId) {
-                            NextStepReplyField(requestId: request.id, onSend: reply)
-                                .id(request.id)
+                            NextStepReplyField(requestId: request.id, sending: sending, onSend: reply)
                         }
                     }
+                    .id(request.id)
+                    .clicksAfterALook(needsYou)
                 }
-
 
                 UsageOverview(settings: settings, codexManager: codexManager)
 
@@ -109,8 +111,9 @@ extension ClangNotchContentView {
                     NotchSection(title: autoloop.needsSignature ? "AUTOLOOP · 待签法案" : "AUTOLOOP · 在办",
                                  rail: autoloop.needsSignature ? WhiteHouse.red : nil,
                                  onOpen: { PresidentsBriefWindowController.shared.show() }) {
-                        AutoloopDesk(autoloop: autoloop, modeSwitchAnimation: modeSwitchAnimation)
+                        AutoloopDesk(autoloop: autoloop, modeSwitchAnimation: modeSwitchAnimation, onSent: typedLineSent)
                     }
+                    .clicksAfterALook(needsYou + autoloop.cards.map { String($0.id) })
                 }
 
                 // Show todo list if enabled and has items
@@ -127,9 +130,11 @@ extension ClangNotchContentView {
                 }
 
                 // The outer AI scroll view owns scrolling, so the session list renders all rows.
+                // Behind the page a row has opened it still takes clicks on its way out, its rows
+                // moving: the second of a double click opened another one, or went to its app.
                 SessionsCard(manager: claudeCodeManager, codexManager: codexManager, pointedOut: pointedOut,
-                             onOpen: { session in open(session) { showSessionDetail(session) } },
-                             onSelect: { showSessionDetail($0) })
+                             onSelect: { if sessionDetail == nil { showSessionDetail($0) } },
+                             onOpen: { if sessionDetail == nil { jump(to: $0) } })
                     .id(Self.sessionsCardID)
 
             }
@@ -141,7 +146,45 @@ extension ClangNotchContentView {
                 if abs(height - (aiContentHeight ?? -1)) > 0.5 { aiContentHeight = height }
             }
         }
+        // A question with its card on show here doesn't come down after it. One that waits behind it,
+        // or came while another tab or a session's page was open, does.
+        .onChange(of: questionsOnShow, initial: true) { _, shown in shown.forEach(attention.putAway) }
+        .onChange(of: claudeCardOnTop?.id, initial: true) { _, id in listedClaudeQuestion = id }
         .scrollIndicators(.visible)
+    }
+
+    /// Each agent's latest: the others have a row only.
+    private var questionsOnShow: [String] {
+        [claudeCardOnTop?.id, codexManager.pendingInputRequests.first?.id]
+            .compactMap(\.self).filter(attention.isReleased)
+    }
+
+    /// The latest question, which holds Claude in the middle of a turn, else the latest box, but the
+    /// one there already while the keyboard is in its 回复… field: as in the dropdown
+    /// (`noticeClaudeRequests`, `cardIsTypedIn`).
+    private var claudeCardOnTop: ClaudeInputRequest? {
+        let waiting = claudeCodeManager.pendingInputRequests
+        return (fieldTypedIn == nil ? nil : waiting.first { $0.id == listedClaudeQuestion })
+            ?? waiting.first { !$0.isWrapUp } ?? waiting.first
+    }
+
+    /// Waits on a permission the notch doesn't hold: it is answered at Claude's own prompt.
+    private var sessionAtItsOwnPrompt: ClaudeSession? {
+        guard settings.showSourceClaudeCode, settings.showPermissionIndicator else { return nil }
+        let held = Set(permissionCenter.queue.compactMap(\.sessionId))
+        return claudeCodeManager.sessionsNeedingPermission.first { !held.contains($0.id) }
+    }
+
+    /// The 等你处理 cards the list has on top. When one comes or goes, all under it moves.
+    private var needsYou: [String?] {
+        [permissionCenter.queue.first?.id.uuidString, codexManager.pendingInputRequests.first?.id,
+         sessionAtItsOwnPrompt?.id, claudeCardOnTop?.id]
+    }
+
+    /// Whose question or approval a 等你处理 card is about: several can wait at once.
+    private func needsYouTitle(_ agent: AgentKind, _ sessionId: String?) -> String {
+        [L("NEEDS YOU", "NEEDS YOU", "等你处理"), agent.name, sessionId.map { sessionLabel(agent, $0) }]
+            .compactMap(\.self).joined(separator: " · ")
     }
 
     /// The Agents tab's usage cards: Claude's and Codex's, each while its setting is on.
@@ -186,6 +229,8 @@ extension ClangNotchContentView {
     struct AutoloopDesk: View {
         @ObservedObject var autoloop: AutoloopManager
         let modeSwitchAnimation: Animation
+        /// A 批示 has gone out.
+        let onSent: () -> Void
 
         var body: some View {
             VStack(alignment: .leading, spacing: 10) {
@@ -234,7 +279,7 @@ extension ClangNotchContentView {
                                             onSign: { autoloop.sign(card, option: $0) },
                                             onAnnotate: { text in
                                                 autoloop.annotate(card, text: text)
-                                                NotchPanel.giveKeyboardBack()
+                                                onSent()
                                             },
                                             onAcknowledge: { autoloop.acknowledge(card) },
                                             withdrawal: autoloop.withdrawing[card.id],

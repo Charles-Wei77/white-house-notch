@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Combine
 
 /// "볼륨, 밝기 표시 바꾸기": takes over macOS system banners the moment they appear.
 /// Volume and brightness banners go off screen and ClangNotch's own 조절창
@@ -24,7 +25,8 @@ final class SystemBannerCenterer {
 
     private var observer: AXObserver?
     private var observedPID: pid_t?
-    private var launchObserver: NSObjectProtocol?
+    private var launches: AnyCancellable?
+    private var retry: Task<Void, Never>?
 
     private init() {}
 
@@ -34,13 +36,10 @@ final class SystemBannerCenterer {
 
     func start() {
         SystemControlOSD.shared.start()
-        if launchObserver == nil {
-            // MenuBarAgent is KeepAlive; after a restart the old observer is dead.
-            launchObserver = NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main
-            ) { note in
-                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                guard app?.bundleIdentifier == Self.agentBundleID else { return }
+        if launches == nil {
+            // MenuBarAgent is KeepAlive; after a restart the old observer is dead. It has no Dock icon,
+            // and `didLaunchApplicationNotification` never comes for such an app (tried, 2026-12-24).
+            launches = NSWorkspace.shared.publisher(for: \.runningApplications).dropFirst().sink { _ in
                 Task { @MainActor in SystemBannerCenterer.shared.attach() }
             }
         }
@@ -48,15 +47,16 @@ final class SystemBannerCenterer {
     }
 
     func stop() {
-        if let launchObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(launchObserver)
-        }
-        launchObserver = nil
+        launches = nil
+        retry?.cancel()
         detach()
         SystemControlOSD.shared.stop()
     }
 
-    private func attach() {
+    /// Just started, the agent doesn't answer yet (-25204, for some 50 ms with a stand-in for it): asked
+    /// again for a few seconds, or its banners would go unseen until the next start.
+    private func attach(tries: Int = 20) {
+        retry?.cancel()
         guard AXIsProcessTrusted(),
               let agent = NSRunningApplication.runningApplications(withBundleIdentifier: Self.agentBundleID).first,
               agent.processIdentifier != observedPID
@@ -73,7 +73,16 @@ final class SystemBannerCenterer {
             debugLog("[SystemBanner] AXObserverCreate failed: \(created.rawValue)")
             return
         }
-        AXObserverAddNotification(newObserver, AXUIElementCreateApplication(pid), kAXWindowCreatedNotification as CFString, nil)
+        let added = AXObserverAddNotification(newObserver, AXUIElementCreateApplication(pid), kAXWindowCreatedNotification as CFString, nil)
+        guard added == .success else {
+            debugLog("[SystemBanner] MenuBarAgent pid \(pid) can't be watched yet: \(added.rawValue), \(tries) tries left")
+            guard tries > 0 else { return }
+            retry = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(200))
+                if !Task.isCancelled { self?.attach(tries: tries - 1) }
+            }
+            return
+        }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(newObserver), .defaultMode)
         observer = newObserver
         observedPID = pid

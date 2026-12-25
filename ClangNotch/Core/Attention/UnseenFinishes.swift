@@ -62,22 +62,23 @@ struct OwnMessage: Equatable, Sendable {
 
 /// When a finished session counts as 没看, as the user settled it on 2026-12-21: the number to
 /// match is the Claude app's own of unread conversations. Looked at or written to, it is read.
-/// What a schedule ran doesn't count unless an error stopped it.
+/// What a schedule ran doesn't count unless an error stopped it or it broke off.
 enum UnseenRule {
     /// Why a finish is no news to the user; nil when it is.
     static func whySeen(_ session: FinishedSession, _ end: TurnEnd, _ found: FinishEvidence) -> String? {
         if session.isProgram { return "a program's" }
-        if session.isAutomated, !end.failed, found.wrote == nil { return "a schedule's" }
+        if session.isAutomated, !end.stoppedShort, found.wrote == nil { return "a schedule's" }
         if found.gone { return "archived or taken back" }
         if let why = whyLookedAt(end, found) { return why }
         guard let wrote = found.wrote else { return nil }
-        if wrote.at > end.at { return "answered" }
-        // Read there: the Claude app never has these as unread either (19 of 19, 2026-12-21).
-        return wrote.onPhone && found.opened ?? .distantPast < wrote.at ? "sent from the phone" : nil
+        if wrote.at > end.knownFrom { return "answered" }
+        // Read there: the Claude app never has these as unread either (19 of 19, 2026-12-21). One
+        // that broke off sent the phone nothing to read.
+        return !end.brokeOff && wrote.onPhone && found.opened ?? .distantPast < wrote.at ? "sent from the phone" : nil
     }
 
     static func whyLookedAt(_ end: TurnEnd, _ found: FinishEvidence) -> String? {
-        if found.read || found.opened ?? .distantPast > end.at { return "opened since" }
+        if found.read || found.opened ?? .distantPast > end.knownFrom { return "opened since" }
         return found.onScreen ?? found.appInFront ? "on screen" : nil
     }
 }
@@ -96,6 +97,9 @@ final class UnseenFinishes: ObservableObject {
         var settled: [String: Date] = [:]
         /// The finish each unseen conversation waits on, by its id.
         var unseen: [String: TurnEnd] = [:]
+        /// When the user last went to each: its row stays from then on (`SessionRetention.kept`).
+        /// A record from before 2026-12-24 has none.
+        var seen: [String: Date]?
 
         func isNew(_ id: String, _ end: TurnEnd) -> Bool { end.at > settled[id] ?? since }
 
@@ -126,17 +130,26 @@ final class UnseenFinishes: ObservableObject {
     private let sessions: @MainActor () -> [FinishedSession]
     private let witness: @MainActor ([FinishedSession]) async -> [String: FinishEvidence]
     private let save: @MainActor (Record) -> Void
+    private let tellBrief: @MainActor ([FinishedSession]) -> Void
     private let lookEvery: Duration
 
+    /// `tellBrief`: the user has seen how these stand, for the brief's 夜里处理的事项.
     init(_ record: Record, lookEvery: Duration = .seconds(1), sessions: @escaping @MainActor () -> [FinishedSession],
          witness: @escaping @MainActor ([FinishedSession]) async -> [String: FinishEvidence],
+         tellBrief: @escaping @MainActor ([FinishedSession]) -> Void = { _ in },
          save: @escaping @MainActor (Record) -> Void) {
         self.record = record
         self.lookEvery = lookEvery
         self.sessions = sessions
         self.witness = witness
+        self.tellBrief = tellBrief
         self.save = save
+        tellTheList()
+    }
+
+    private func tellTheList() {
         SessionRetention.unseen = Set(record.unseen.keys)
+        SessionRetention.seen = record.seen ?? [:]
     }
 
     /// From now on every change of a session, and every app that comes to the front.
@@ -155,27 +168,35 @@ final class UnseenFinishes: ObservableObject {
     }
 
     /// The user went to these sessions, closed them or put their question away; by their rows or
-    /// their own ids.
-    func see(_ ids: [String], _ why: String) {
+    /// their own ids. `inBrief`: marked read in the brief, which has its own by then. `until`: what
+    /// they read was as it stood then. One that has finished again since is news still.
+    func see(_ ids: [String], _ why: String, inBrief: Bool = false, until: Date = .distantFuture) {
         let seen = sessions().filter { ids.contains($0.row) || ids.contains($0.id) }
-        forget(seen.map(\.id), endsOf: seen, why)
+        forget(seen.map(\.id), endsOf: seen, why, until: until)
+        if !inBrief { tellBrief(seen) }
     }
 
     /// 全部已阅: also a finish being judged just now, and marks of conversations not listed just then.
     func seeAll() {
-        forget(Array(record.unseen.keys), endsOf: sessions().filter { !$0.standing().isUnderway }, "all marked read")
+        let atRest = sessions().filter { !$0.standing().isUnderway }
+        forget(Array(record.unseen.keys), endsOf: atRest, "all marked read")
+        tellBrief(atRest)
     }
 
     func review() {
         let listed = sessions()
-        var brokenOff: [FinishedSession] = []
+        var left: [FinishedSession] = []
         for session in listed {
             let mark = record.unseen[session.id]
             let new = session.ended.flatMap { record.isNew(session.id, $0) ? $0 : nil }
             guard new != nil || mark != nil else { continue }
             if session.standing().isUnderway {
-                // Whoever starts a turn there has seen the last one.
-                if session.transcript == nil { forget([session.id], "answered") }
+                // Whoever starts a turn there has seen the last one. A Codex turn that broke off reads
+                // as under way again after a relaunch, by the same last line, until nothing is found
+                // to run it.
+                if session.transcript == nil, let mark, session.lastUpdate.map({ $0 > mark.at }) ?? true {
+                    forget([session.id], "answered", looked: false)
+                }
             } else if let new {
                 guard judging[session.id] != new else { continue }
                 judging[session.id] = new
@@ -184,10 +205,14 @@ final class UnseenFinishes: ObservableObject {
                       readUpTo[session.id] != last {
                 // The turn since was stopped by the user, or was one Claude had started by itself.
                 readUpTo[session.id] = last
-                if session.transcript == nil { forget([session.id], "answered") } else { brokenOff.append(session) }
+                if session.transcript == nil {
+                    forget([session.id], "answered", looked: false)
+                } else {
+                    left.append(session)
+                }
             }
         }
-        if !brokenOff.isEmpty { Task { await check(brokenOff) } }
+        if !left.isEmpty { Task { await check(left) } }
         show(listed)
     }
 
@@ -235,25 +260,34 @@ final class UnseenFinishes: ObservableObject {
             guard let end = ends[session.id], record.unseen[session.id] == end, let evidence = found[session.id] else { continue }
             let why = running.contains(session.id) ? UnseenRule.whyLookedAt(end, evidence)
                 : UnseenRule.whySeen(session, end, evidence)
-            if let why { forget([session.id], why) }
+            if let why { forget([session.id], why, looked: !evidence.gone) }
         }
         return found.values.contains(where: \.appInFront)
     }
 
     /// Takes the marks off `ids`. `endsOf`: how these stand is settled too, judged yet or not.
-    private func forget(_ ids: [String], endsOf sessions: [FinishedSession] = [], _ why: String) {
+    /// `looked`: the user went to them, so their rows stay for the keep time from now.
+    private func forget(_ ids: [String], endsOf sessions: [FinishedSession] = [], _ why: String, looked: Bool = true,
+                        until: Date = .distantFuture) {
         let before = record
         for session in sessions {
-            if let end = session.ended, record.isNew(session.id, end) { record.settle(session.id, end) }
+            if let end = session.ended, end.at <= until, record.isNew(session.id, end) { record.settle(session.id, end) }
         }
-        for id in ids where record.unseen.removeValue(forKey: id) != nil {
+        for id in ids {
+            guard let end = record.unseen[id], end.at <= until else { continue }
+            record.unseen[id] = nil
             AttentionLog.write("seen: \(id.suffix(8)), \(why)")
+        }
+        if looked, !ids.isEmpty {
+            let now = Date()
+            record.seen = (record.seen ?? [:]).filter { $0.value > now.addingTimeInterval(-SessionRetention.longestKeep) }
+                .merging(ids.map { ($0, now) }) { $1 }
         }
         if record != before { changed() }
     }
 
     private func changed() {
-        SessionRetention.unseen = Set(record.unseen.keys)
+        tellTheList()
         save(record)
         show(sessions())
     }

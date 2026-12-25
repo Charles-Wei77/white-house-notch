@@ -19,6 +19,8 @@ final class NotchPanel: NSPanel {
         hasShadow = false
         isMovable = false
         isReleasedWhenClosed = false
+        // ⌘H in the brief or the settings, and 隐藏其他 in another app, leave the notch.
+        canHide = false
         appearance = NSAppearance(named: .darkAqua)
         // Its hover texts too: another app is in front whenever the notch is used.
         allowsToolTipsWhenApplicationIsInactive = true
@@ -73,6 +75,12 @@ final class NotchPanel: NSPanel {
         }
     }
 
+    /// A syllable is still being spelled in one of its fields (pinyin's raw letters, a hangul block):
+    /// Esc is then the input method's, to drop it.
+    @MainActor static var isComposing: Bool {
+        NSApp.keyWindow is NotchPanel && NSApp.isComposing
+    }
+
     /// The keyboard to the notch for a field that opens ready for typing (搜索会话), without a
     /// click into it.
     @MainActor static func takeKeyboard() {
@@ -98,4 +106,11 @@ final class NotchPanel: NSPanel {
         super.sendEvent(event)
         if wantsKey, !isKeyWindow { makeKey() }
     }
+}
+
+extension NSApplication {
+    /// A syllable is still being spelled in the field that has the keyboard. The field's text
+    /// doesn't hold it yet, so a click on 发送 leaves the line alone until the word is picked: sent
+    /// at once it went without that word, and the next press sent its start again (2026-12-25).
+    var isComposing: Bool { (keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true }
 }

@@ -90,10 +90,10 @@ struct BatteryView: View {
             .controlSize(.mini)
             .labelsHidden()
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Color(red: 0.95, green: 0.35, blue: 0.35).opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 4)
     }
 
     /// Under an iPhone or iPad that only shows over USB: what to turn on in Finder so it shows
@@ -109,7 +109,7 @@ struct BatteryView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(NotchPalette.ink.opacity(0.85))
                 Text(L("Finder에서 이 \(model)을 고르고 'Wi-Fi에 연결되어 있을 때 이 \(model) 보기'를 켜세요",
-                       "Select this \(model) in Finder and turn on 'Show this \(model) when on Wi-Fi'", "在访达里选中这台 \(model)，打开「连接 Wi-Fi 时显示这台 \(model)」"))
+                       "Select this \(model) in Finder and turn on 'Show this \(model) when on Wi-Fi'", "在访达里选中这台 \(model)，打开「接入Wi-Fi时显示此\(model)」"))
                     .font(.system(size: 11))
                     .foregroundColor(NotchPalette.ink.opacity(0.65))
                     .fixedSize(horizontal: false, vertical: true)
@@ -135,10 +135,10 @@ struct BatteryView: View {
                 .controlSize(.small)
                 .help(L("터미널에서 Homebrew와 libimobiledevice를 설치합니다", "Installs Homebrew and libimobiledevice in Terminal", "在终端里安装 Homebrew 和 libimobiledevice"))
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .notchCard(cornerRadius: 12)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 4)
     }
 
     private var headerIDs: [String] {
@@ -197,8 +197,8 @@ private struct BatteryRow: View {
     private let critical = Color(red: 0.95, green: 0.35, blue: 0.35)
 
     private var tone: Color {
-        if device.percent <= 20 { return critical }
-        if device.percent <= 40 { return warn }
+        if device.displayLevel <= 20 { return critical }
+        if device.displayLevel <= 40 { return warn }
         return good
     }
 
@@ -243,7 +243,7 @@ private struct BatteryRow: View {
             pill
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.5), value: device.charging)
-        .animation(.smooth, value: device.percent)
+        .animation(.smooth, value: device.displayLevel)
         .opacity(dim)
         .padding(.horizontal, 10).padding(.vertical, 6)
         .notchCard(cornerRadius: 8)
@@ -254,7 +254,7 @@ private struct BatteryRow: View {
 
     private var pill: some View {
         GeometryReader { geometry in
-            let fillWidth = max(height, geometry.size.width * CGFloat(device.percent) / 100)
+            let fillWidth = max(height, geometry.size.width * CGFloat(device.displayLevel) / 100)
             ZStack(alignment: .leading) {
                 Capsule().fill(NotchPalette.ink.opacity(0.1))
                 labels(color: NotchPalette.ink.opacity(0.85), dimColor: NotchPalette.ink.opacity(0.5))
@@ -317,10 +317,9 @@ private struct BatteryRow: View {
                     .foregroundColor(dimColor)
                     .lineLimit(1)
             }
-            Text("\(device.percent)%")
+            RollingNumber("\(device.displayLevel)%", value: Double(device.displayLevel))
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                 .foregroundColor(color)
-                .contentTransition(.numericText(value: Double(device.percent)))
             if let opened {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .bold))
@@ -413,9 +412,8 @@ private struct MacEnergyPanel: View {
             HStack {
                 Text(onCharger ? L("입력 전력", "Power in", "输入功率") : L("소비 전력", "Power use", "耗电功率"))
                 Spacer()
-                Text(manager.macPower.map { String(format: "%.1fW", $0.watts) } ?? "-")
+                RollingNumber(manager.macPower.map { String(format: "%.1fW", $0.watts) } ?? "-")
                     .monospacedDigit()
-                    .contentTransition(.numericText())
                 if onCharger, let adapter = manager.macAdapterWatts {
                     Text(L("의 \(adapter)W", "of \(adapter)W", "/ \(adapter)W"))
                         .foregroundColor(NotchPalette.ink.opacity(0.4))
@@ -462,6 +460,11 @@ private struct MacEnergyPanel: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!LoginItem.mayAsk)
+                } else if manager.macEnergyRefused {
+                    Text(L("에너지 모드를 바꾸지 못함", "The energy mode was not changed", "能耗模式没有切换成功"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(.orange)
+                        .frame(maxWidth: .infinity)
                 }
             }
         }

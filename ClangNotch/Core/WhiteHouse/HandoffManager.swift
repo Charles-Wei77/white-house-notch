@@ -10,12 +10,11 @@ final class HandoffManager: ObservableObject {
     /// The lines to hang under each conversation.
     @Published private(set) var lines: [String: [HandoffLine]] = [:]
 
-    /// Until the folders can be watched, every few seconds; after that only for what time alone
+    /// Until the ledger can be watched, every few seconds; after that only for what time alone
     /// changes (a settled matter leaves after its day) and for an event the system dropped.
     private var timer: Timer?
     private var events: FolderEvents?
     private var watched: [String] = []
-    private var prompts: AnyCancellable?
     private var reading = false
     /// Something changed while a read was under way: read once more when it is back.
     private var changedSince = false
@@ -27,19 +26,11 @@ final class HandoffManager: ObservableObject {
 
     func start() {
         guard timer == nil else { return }
-        // What was last pasted into Antigravity decides whether a Gemini task with no answer
-        // yet has been started. The new value is in place a beat after it is announced.
-        prompts = GeminiManager.shared.$sessionStates
-            .map { Set($0.values.compactMap(\.lastUserPrompt)) }
-            .removeDuplicates()
-            .dropFirst()
-            .sink { _ in Task { @MainActor in HandoffManager.shared.refresh() } }
         tick(every: Self.unwatchedInterval)
         refresh()
     }
 
-    /// A handful of small files and, for a Gemini task still out, the end of its answer file.
-    /// Read when one of them changes (`HandoffLedger.watched`), not on a clock: on a busy day
+    /// A handful of small files, read when one of them changes, not on a clock: on a busy day
     /// the ledger changes some eighty times, and it used to be read seventeen thousand.
     func refresh() {
         guard !reading else {
@@ -47,11 +38,9 @@ final class HandoffManager: ObservableObject {
             return
         }
         reading = true
-        let prompts = GeminiManager.shared.sessionStates.values.compactMap(\.lastUserPrompt)
         Task.detached(priority: .utility) {
-            let handoffs = HandoffLedger.read()
-            let lines = HandoffLedger.lines(handoffs) { HandoffLedger.answer(of: $0, prompts: prompts) }
-            let folders = HandoffLedger.watched(handoffs).filter { FileManager.default.fileExists(atPath: $0) }
+            let lines = HandoffLedger.lines(HandoffLedger.read())
+            let folders = [HandoffLedger.folder.path].filter { FileManager.default.fileExists(atPath: $0) }
             await MainActor.run {
                 let manager = HandoffManager.shared
                 manager.reading = false

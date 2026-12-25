@@ -37,7 +37,8 @@ final class WhatsNew {
         let last = UserDefaults.standard.string(forKey: Self.lastLaunchedKey)
         UserDefaults.standard.set(current, forKey: Self.lastLaunchedKey)
         let updated = last.map { $0 != current } ?? Self.hadSettingsAtLaunch
-        guard CommandLine.arguments.contains("--whats-new") || updated else { return }
+        // The notes are upstream's: this fork's own versions have none there (`UpdateChecker.isFork`).
+        guard CommandLine.arguments.contains("--whats-new") || updated && !UpdateChecker.isFork else { return }
         Task {
             guard let notes = await Self.notes(for: current), !notes.isEmpty else { return }
             show(version: current, notes: notes)
@@ -158,8 +159,5 @@ struct ReleaseNotesText: View {
             .filter { !$0.isEmpty }
     }
 
-    private static func inline(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(text)
-    }
+    private static func inline(_ text: String) -> AttributedString { ReplyBlock.inline(text) }
 }

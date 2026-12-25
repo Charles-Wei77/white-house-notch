@@ -31,6 +31,9 @@ func openNotchMinHeight(closedNotchHeight: CGFloat) -> CGFloat {
 /// The 세션 화면 widens the open notch for its step list and diff side by side. Its own,
 /// larger floor: the 190pt step list plus a diff pane that still reads (was 720).
 let sessionDetailNotchSize: CGSize = .init(width: 600, height: openNotchSize.height)
+/// How much taller the 세션 화면 is with its session's next-step box under the reply: the box's own
+/// height, three answers with a line each, so the reply keeps its room.
+let sessionNextStepHeight: CGFloat = 150
 /// The 권한·완료 드롭다운: commands, paths and answers need more room than the 420pt notices.
 let permissionNotchWidth: CGFloat = 520
 /// The 미디어 드롭다운 when it comes down attached to the notch: its visible body is the card's

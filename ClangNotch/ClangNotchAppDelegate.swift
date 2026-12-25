@@ -30,6 +30,8 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
         // Recording mode: only the notch and the scripted sessions. No hook receiver
         // (the real instance owns port 4318), no update checks.
         if DemoMode.isActive {
+            // Its sessions are made up: 177 of the log's 561 finishes were theirs (2026-12-24).
+            AttentionLog.write = { _ in }
             Task { @MainActor in
                 UnseenFinishes.shared.start()
                 UICoordinator.shared.setupUI()
@@ -155,6 +157,7 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
             RemoteClaudeManager.shared.stopAll()
             RemoteCodexManager.shared.stopAll()
             HookReceiver.shared.stop()
+            ClipboardManager.clearImageFolder()
         }
     }
 
@@ -163,8 +166,10 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showSettingsWindow() {
-        if let existingWindow = settingsWindow, existingWindow.isVisible {
+        // One in the Dock isn't visible: it comes back, instead of a second one opening.
+        if let existingWindow = settingsWindow, existingWindow.isVisible || existingWindow.isMiniaturized {
             NSApp.activate(ignoringOtherApps: true)
+            if existingWindow.isMiniaturized { existingWindow.deminiaturize(nil) }
             existingWindow.makeKeyAndOrderFront(nil)
             return
         }
@@ -180,7 +185,7 @@ final class ClangNotchAppDelegate: NSObject, NSApplicationDelegate {
         // to the fixed 600pt view, and the view (drawn up under the toolbar) left that strip
         // empty at the bottom.
         hostingController.sizingOptions = []
-        let window = NSWindow(
+        let window = PageWindow(
             contentRect: NSRect(x: 0, y: 0, width: 450, height: 300),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,

@@ -11,6 +11,12 @@ private struct UnifiedWorkspaceGroup: Identifiable {
     var sessionIDs: [String] { claude.map(\.id) + codex.map(\.id) + gemini.map(\.id) }
     /// One row per session (a folder can hold several).
     var rowID: String { claude.first?.id ?? codex.first.map { "codex-\($0.id)" } ?? gemini.first.map { "gemini-\($0.id)" } ?? path }
+    /// A row's session.
+    var session: SessionDetailTarget {
+        if let claude = claude.first { return SessionDetailTarget(agent: .claude, sessionId: claude.id) }
+        if let codex = codex.first { return SessionDetailTarget(agent: .codex, sessionId: codex.id) }
+        return SessionDetailTarget(agent: .gemini, sessionId: gemini.first?.id ?? "")
+    }
 }
 
 /// The rows the 요약 줄's message box means: the list comes to its top and they light up, once.
@@ -27,9 +33,9 @@ struct ClaudeSessionListView: View {
     @ObservedObject private var handoffs = HandoffManager.shared
     @ObservedObject private var unseen = UnseenFinishes.shared
     let pointedOut: PointedOutRows?
-    /// A row opens its 세션 화면; one that finished unseen, the conversation itself.
-    let onOpen: (SessionDetailTarget) -> Void
+    /// A row opens its 세션 화면, its app label the session itself.
     let onSelect: (SessionDetailTarget) -> Void
+    let onOpen: (SessionDetailTarget) -> Void
     @State private var listAppearedAt = Date()
     /// The rows the list had when it opened: those that join later are not new.
     @State private var listedRows: Set<String> = []
@@ -49,17 +55,19 @@ struct ClaudeSessionListView: View {
         func width(_ text: String, _ size: CGFloat, _ weight: NSFont.Weight) -> CGFloat {
             ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width)
         }
-        // Row padding, the 26pt icon column and its gap, then the trailing padding and the
-        // room the row's × takes in its corner past that padding.
-        let chrome: CGFloat = 8 + 26 + 8 + 8 + 16
-        // The app capsule ("Terminal", "Cursor", "SSH · host"): icon, label and padding.
-        let appCapsule: CGFloat = 5 + 70
+        // Row padding, the 26pt icon column and its gap, then the trailing padding, the room the
+        // row's × takes in its corner past that padding, and what the title line of a row that
+        // can be closed keeps clear for it.
+        let chrome: CGFloat = 8 + 26 + 8 + 8 + 16 + 16
         let signed = Set(UnseenFinishes.shared.rows.keys).union(manager.sessionsWaitingOnYou.map(\.id))
             .union(codexManager.sessionsWaitingOnYou.map(\.id)).union(GeminiManager.shared.sessionsWaitingOnYou.map(\.id))
-        func row(_ id: String, title: String?, folder: String, startedBy: String?, badge: String) -> CGFloat {
+        func row(_ agent: AgentKind, _ id: String, title: String?, folder: String, startedBy: String?, badge: String,
+                 host: String? = nil) -> CGFloat {
+            // The app capsule: the gap before it, its icon and padding, its label.
+            let app = 5 + 25 + width(host.map { "SSH · \($0)" } ?? SessionWhereabouts.destination(agent, id)?.label ?? "", 10, .medium)
             let titleLine = (signed.contains(id) ? AttentionSign.Place.row.width + 5 : 0)
                 + (title.map { width($0, 12, .semibold) } ?? width(folder, 13, .semibold))
-                + 5 + 15 + width(badge, 10, .medium) + appCapsule
+                + 5 + 15 + width(badge, 10, .medium) + app
             let folderLine = title == nil ? 0
                 : 14 + width(folder, 10, .regular) + (startedBy.map { 6 + width($0, 10, .regular) } ?? 0)
             return chrome + max(titleLine, folderLine)
@@ -68,19 +76,19 @@ struct ClaudeSessionListView: View {
         if claude {
             for session in manager.availableSessions {
                 let state = manager.sessionStates[session.id]
-                widest = max(widest, row(session.id, title: state?.name, folder: SessionFolder(path: session.workspacePath ?? "").label,
-                                         startedBy: state?.origin?.label, badge: "Claude"))
+                widest = max(widest, row(.claude, session.id, title: state?.name, folder: SessionFolder(path: session.workspacePath ?? "").label,
+                                         startedBy: state?.origin?.label, badge: "Claude", host: session.remoteHost))
             }
         }
         if codex {
             for session in codexManager.availableSessions {
-                widest = max(widest, row(session.id, title: codexManager.threadNames[session.id], folder: SessionFolder(path: session.cwd).label,
-                                         startedBy: codexStartedBy(session, codexManager), badge: "Codex"))
+                widest = max(widest, row(.codex, session.id, title: codexManager.threadNames[session.id], folder: SessionFolder(path: session.cwd).label,
+                                         startedBy: codexStartedBy(session, codexManager), badge: "Codex", host: session.remoteHost))
             }
         }
         if gemini {
             for session in GeminiManager.shared.availableSessions {
-                widest = max(widest, row(session.id, title: session.title, folder: session.cwd.isEmpty ? SessionFolder.noFolder : SessionFolder(path: session.cwd).label,
+                widest = max(widest, row(.gemini, session.id, title: session.title, folder: session.cwd.isEmpty ? SessionFolder.noFolder : SessionFolder(path: session.cwd).label,
                                          startedBy: nil, badge: AgentKind.gemini.name))
             }
         }
@@ -127,9 +135,8 @@ struct ClaudeSessionListView: View {
                         let fresh = !listedRows.contains(row.rowID)
                         VStack(spacing: 3) {
                             UnifiedWorkspaceSessionRow(
-                                group: row, attention: attention(row), isUnseen: isUnseen(row),
-                                onOpen: onOpen, onSelect: onSelect, manager: manager, codexManager: codexManager,
-                                geminiManager: geminiManager,
+                                group: row, attention: attention(row), onSelect: onSelect, onOpen: onOpen,
+                                manager: manager, codexManager: codexManager, geminiManager: geminiManager,
                                 settledCount: settled.count,
                                 // Counted again at the click: a row may have been written to since.
                                 closeSettled: { closeSessions(settledSessionIDs) }
@@ -174,8 +181,9 @@ struct ClaudeSessionListView: View {
         }
     }
 
-    /// The rows whose last reply ended 收尾了 (`isSettled`), pinned ones left out: what
-    /// 关闭所有已收尾的 closes. Only on the user's click (2026-12-14).
+    /// The rows whose last reply ended 收尾了 (`isSettled`), but the pinned ones and the ones
+    /// with a green dot still on them: what 关闭所有已收尾的 closes. Only on the user's click
+    /// (2026-12-14).
     private var settledSessionIDs: [String] {
         let pinned = SessionRetention.pinned
         var ids: [String] = []
@@ -185,7 +193,10 @@ struct ClaudeSessionListView: View {
         if AppSettings.shared.showSourceCodex {
             ids += codexManager.availableSessions.filter { codexManager.sessionStates[$0.id]?.isSettled == true }.map(\.id)
         }
-        return ids.filter { !pinned.contains($0) }
+        if AppSettings.shared.showSourceGemini {
+            ids += geminiManager.availableSessions.filter { geminiManager.sessionStates[$0.id]?.isSettled == true }.map(\.id)
+        }
+        return ids.filter { !pinned.contains($0) && unseen.rows[$0] == nil }
     }
 
     private func closeSessions(_ ids: [String]) {
@@ -193,6 +204,7 @@ struct ClaudeSessionListView: View {
         SessionRetention.close(ids)
         manager.scanForSessions()
         codexManager.scanForSessions()
+        geminiManager.scanForSessions()
     }
 
     private var unifiedGroups: [UnifiedWorkspaceGroup] {
@@ -243,14 +255,23 @@ struct ClaudeSessionListView: View {
         }.map(\.group)
     }
 
-    /// The rows with something for you first, as the message box counts them; the rest as their
-    /// folders stand. By the row, not its folder: the box's click leads to the top of the list.
+    /// The rows with something for you first, as the message box counts them: those that wait, then
+    /// the unseen, the latest first. Then those at work, and the quiet ones as their folders stand.
+    /// By the row, not its folder: the box's click leads to the top of the list.
     private func yoursFirst(_ rows: [UnifiedWorkspaceGroup]) -> [UnifiedWorkspaceGroup] {
-        rows.enumerated().map { place, row in
+        rows.enumerated().map { place, row -> (row: UnifiedWorkspaceGroup, rank: Int, ended: Date, place: Int) in
             let attention = attention(row)
-            return (row: row, rank: attention.waiting > 0 ? 0 : attention.finished > 0 ? 1 : 2, place: place)
+            if attention.waiting > 0 { return (row, 0, .distantPast, place) }
+            if attention.finished > 0 { return (row, 1, row.sessionIDs.compactMap { unseen.rows[$0]?.end.at }.max() ?? .distantPast, place) }
+            return (row, isActive(row) ? 2 : 3, .distantPast, place)
         }
-        .sorted { ($0.rank, $0.place) < ($1.rank, $1.place) }
+        .sorted { a, b in
+            if a.rank != b.rank { return a.rank < b.rank }
+            if a.ended != b.ended { return a.ended > b.ended }
+            // Not by their last activity: two at work in one folder swapped with every line either wrote.
+            if a.rank == 2 { return (a.row.path, a.row.rowID) < (b.row.path, b.row.rowID) }
+            return a.place < b.place
+        }
         .map(\.row)
     }
 
@@ -259,11 +280,6 @@ struct ClaudeSessionListView: View {
         if needsYou(row) { return AttentionTally(waiting: 1) }
         guard let end = row.sessionIDs.lazy.compactMap({ unseen.rows[$0]?.end }).first else { return AttentionTally() }
         return end.failed ? AttentionTally(waiting: 1) : AttentionTally(finished: 1)
-    }
-
-    /// 没看, and nothing asked: a click goes to the conversation itself.
-    private func isUnseen(_ row: UnifiedWorkspaceGroup) -> Bool {
-        row.sessionIDs.contains { unseen.rows[$0] != nil } && !needsYou(row)
     }
 
     /// Keeps the captured order while hovering; rows that appeared since go last.
@@ -322,9 +338,8 @@ struct ClaudeSessionListView: View {
 private struct UnifiedWorkspaceSessionRow: View {
     let group: UnifiedWorkspaceGroup
     let attention: AttentionTally
-    let isUnseen: Bool
-    let onOpen: (SessionDetailTarget) -> Void
     let onSelect: (SessionDetailTarget) -> Void
+    let onOpen: (SessionDetailTarget) -> Void
     @ObservedObject var manager: ClaudeCodeManager
     @ObservedObject var codexManager: CodexManager
     @ObservedObject var geminiManager: GeminiManager
@@ -333,6 +348,7 @@ private struct UnifiedWorkspaceSessionRow: View {
     let closeSettled: () -> Void
     @ObservedObject private var settings = AppSettings.shared
     @State private var hovering = false
+    @State private var appHovering = false
     /// Bumped when the session reaches the hard hat (아이콘 모자), to redraw the row.
     @State private var hatClock = 0
 
@@ -376,18 +392,23 @@ private struct UnifiedWorkspaceSessionRow: View {
 
     private var needsPermission: Bool {
         group.claude.contains { manager.sessionStates[$0.id]?.needsPermission == true }
+            || group.codex.contains { codexManager.sessionStates[$0.id]?.needsPermission == true }
     }
 
-    /// Stopped mid-turn on a question.
-    private var awaitingAnswer: Bool {
-        group.claude.contains { manager.sessionStates[$0.id]?.asksMidTurn == true }
+    /// Stopped mid-turn on a question: what it asks.
+    private var question: String? {
+        let asked = group.claude.lazy.compactMap { manager.sessionStates[$0.id]?.pendingInputRequests.first { !$0.isWrapUp }?.questions }.first
+            ?? group.codex.lazy.compactMap { codexManager.sessionStates[$0.id]?.pendingInputRequest?.questions }.first
+        guard let asked else { return nil }
+        let answer = L("답변 대기", "Waiting for your answer", "等你回答")
+        return asked.first.map { "\(answer)\(L(": ", ": ", "："))\($0.question)" } ?? answer
     }
 
-    /// What a finished turn left for the user: the next step it asks about, or its 没收尾 line.
+    /// What a finished turn left for the user: the next step it asks about, or its closing line.
     private var nextStep: String? {
         group.claude.lazy.compactMap { manager.sessionStates[$0.id] }.first { $0.standing == .asked }?.result
             ?? group.codex.lazy.compactMap { codexManager.sessionStates[$0.id] }.first { $0.standing == .asked }?.result
-            ?? group.gemini.lazy.compactMap { geminiManager.sessionStates[$0.id]?.leftOpen }.first
+            ?? group.gemini.lazy.compactMap { geminiManager.sessionStates[$0.id] }.first { $0.standing == .asked }?.result
     }
 
     /// Subagents the session is running now; each also has its own 서브에이전트 줄 below.
@@ -396,24 +417,24 @@ private struct UnifiedWorkspaceSessionRow: View {
     }
 
     private var preview: String? {
-        if awaitingAnswer { return L("Claude: 답변 대기", "Claude: Waiting for your answer", "Claude：等你回答") }
-        if needsPermission { return L("Claude: 권한 승인 대기", "Claude: Waiting for permission", "Claude：等待授权") }
-        if let tool = group.claude.compactMap({ manager.sessionStates[$0.id]?.currentToolName }).first {
-            return "Claude: \(tool)"
+        if let question { return question }
+        if needsPermission { return L("권한 승인 대기", "Waiting for permission", "等你批准权限") }
+        if let tool = group.claude.lazy.compactMap({ manager.sessionStates[$0.id]?.activeTools.first }).first {
+            return Self.activity(tool.displayName, tool.description ?? tool.argument)
         }
         // Nothing of its own running: the session is waiting on the subagents it started.
         if subagentCount > 0 {
             return L("Claude: 서브에이전트 \(subagentCount)개 실행 중",
                      subagentCount == 1 ? "Claude: running 1 subagent" : "Claude: running \(subagentCount) subagents", subagentCount == 1 ? "Claude：正在运行 1 个子代理" : "Claude：正在运行 \(subagentCount) 个子代理")
         }
-        if let tool = group.codex.compactMap({ codexManager.sessionStates[$0.id]?.currentToolName }).first {
-            return "Codex: \(tool)"
+        if let tool = group.codex.lazy.compactMap({ codexManager.sessionStates[$0.id]?.activeTools.first }).first {
+            return Self.activity(tool.toolName, tool.purpose ?? tool.argument)
         }
         if group.codex.contains(where: { codexManager.sessionStates[$0.id]?.isThinking == true }) {
             return L("Codex: 생각 중", "Codex: Thinking", "Codex：思考中")
         }
         if let state = group.gemini.compactMap({ geminiManager.sessionStates[$0.id] }).first {
-            if let tool = state.activeTool { return "Antigravity: \(tool.displayName)" }
+            if let tool = state.activeTool { return Self.activity(tool.displayName, tool.argument) }
             if state.isThinking { return L("Antigravity: 생각 중", "Antigravity: Thinking", "Antigravity：思考中") }
         }
         if backgroundTaskCount > 0 {
@@ -424,54 +445,73 @@ private struct UnifiedWorkspaceSessionRow: View {
         return nil
     }
 
-    /// 곧 압축될 수 있음: one of the row's sessions is close to its automatic compaction. The
-    /// 미리보기 줄 then ends with it, in orange (`ContextCompaction`).
-    private var compactionNote: (agent: String, text: String)? {
+    /// A running tool, and what for: "Bash · 跑测试".
+    static func activity(_ tool: String, _ purpose: String?) -> String {
+        [tool, purpose].compactMap(\.self).joined(separator: " · ")
+    }
+
+    /// 곧 압축될 수 있음: one of the row's sessions is close to its automatic compaction. It stands
+    /// whole after the 미리보기 줄, in orange (`ContextCompaction`).
+    private var compactionNote: String? {
         for session in group.claude {
             if let use = manager.contextUse(for: session.id),
                ContextCompaction.isNear(.claude, used: use.used, limit: use.limit) {
-                return ("Claude", ContextCompaction.note(used: use.used, limit: use.limit))
+                return ContextCompaction.note(used: use.used, limit: use.limit)
             }
         }
         for session in group.codex {
             if let usage = codexManager.sessionStates[session.id]?.tokenUsage,
                ContextCompaction.isNear(.codex, used: usage.contextTokens, limit: usage.modelContextWindow) {
-                return ("Codex", ContextCompaction.note(used: usage.contextTokens, limit: usage.modelContextWindow))
+                return ContextCompaction.note(used: usage.contextTokens, limit: usage.modelContextWindow)
             }
         }
         return nil
     }
 
-    /// The 미리보기 줄: what runs, or the hint; near a compaction, the note after it (or in
-    /// place of the hint when nothing runs).
-    private var subtitle: (text: String, warns: Bool)? {
-        if let note = compactionNote {
-            if let preview { return ("\(preview) · \(note.text)", true) }
-            return ("\(note.agent): \(note.text)", true)
+    /// The 미리보기 줄: what it waits for or runs, else what its last turn came to. `yours`: it is the
+    /// user's to act on, and orange.
+    private var subtitle: (text: String, yours: Bool)? {
+        guard let text = preview ?? nextStep ?? stoppedShort ?? lastWords ?? shortId else { return nil }
+        return (text, needsPermission || question != nil || preview == nil && nextStep != nil)
+    }
+
+    /// How a turn stopped that came to no end, and what it said last: a red row says what is wrong.
+    private var stoppedShort: String? {
+        let ends = (group.claude.map { manager.sessionStates[$0.id]?.ended } + group.codex.map { codexManager.sessionStates[$0.id]?.ended }
+            + group.gemini.map { geminiManager.sessionStates[$0.id]?.ended }).compactMap(\.self)
+        let how: String
+        if ends.contains(where: \.failed) {
+            how = L("오류로 멈춤", "Stopped on an error", "出错停下了")
+        } else if ends.contains(where: \.brokeOff) {
+            how = L("도중에 끊김", "Broke off", "中断了")
+        } else {
+            return nil
         }
-        if let preview { return (preview, needsPermission || awaitingAnswer) }
-        if let nextStep { return (nextStep, true) }
-        return sessionHint.map { ($0, false) }
+        return lastWords.map { how + L(": ", ": ", "：") + $0 } ?? how
     }
 
     /// A row at rest: what its last turn came to; else, to tell rows of one folder apart, the
-    /// session's last prompt, or its id when the replayed history holds no prompt.
-    private var sessionHint: String? {
+    /// session's last prompt.
+    private var lastWords: String? {
         if let session = group.claude.first {
-            if let result = manager.sessionStates[session.id]?.result { return result }
-            if let prompt = manager.sessionStates[session.id]?.recentMessages.last(where: { $0.role == .user })?.text {
-                return prompt
-            }
-            return manager.conversationId(for: session).map { String($0.prefix(8)) }
+            let state = manager.sessionStates[session.id]
+            return state?.result ?? state?.recentMessages.last { $0.role == .user }?.text
         }
         if let session = group.codex.first {
             let state = codexManager.sessionStates[session.id]
-            return state?.result ?? state?.lastUserPrompt ?? String(session.id.prefix(8))
+            return state?.result ?? state?.lastUserPrompt
         }
         if let session = group.gemini.first {
-            return geminiManager.sessionStates[session.id]?.lastUserPrompt ?? String(session.id.prefix(8))
+            let state = geminiManager.sessionStates[session.id]
+            return state?.result ?? state?.lastUserPrompt
         }
         return nil
+    }
+
+    /// Where the replayed history holds neither.
+    private var shortId: String? {
+        let id = group.claude.first.map(manager.conversationId(for:)) ?? group.codex.first?.id ?? group.gemini.first?.id
+        return id.map { String($0.prefix(8)) }
     }
 
     /// A working session is outlined in its agent's notch glow color.
@@ -539,16 +579,7 @@ private struct UnifiedWorkspaceSessionRow: View {
 
     var body: some View {
         Button {
-            let show = isUnseen ? onOpen : onSelect
-            if let session = group.claude.first {
-                manager.selectSession(session)
-                show(SessionDetailTarget(agent: .claude, sessionId: session.id))
-            } else if let session = group.codex.first {
-                codexManager.selectSession(session)
-                show(SessionDetailTarget(agent: .codex, sessionId: session.id))
-            } else if let session = group.gemini.first {
-                show(SessionDetailTarget(agent: .gemini, sessionId: session.id))
-            }
+            onSelect(group.session)
         } label: {
             HStack(spacing: 8) {
                 HStack(spacing: 2) {
@@ -578,8 +609,8 @@ private struct UnifiedWorkspaceSessionRow: View {
                     HStack(spacing: 5) {
                         if !attention.isEmpty {
                             AttentionSign(tally: attention)
-                                .accessibilityLabel(isUnseen ? L("아직 안 봄", "Not seen yet", "没看")
-                                                    : L("응답 대기", "Waiting for you", "等你回应"))
+                                .accessibilityLabel(attention.waiting > 0 ? L("응답 대기", "Waiting for you", "等你回应")
+                                                    : L("아직 안 봄", "Not seen yet", "没看"))
                         }
                         Text(sessionTitle ?? folderLabel)
                             .font(.system(size: sessionTitle == nil ? 13 : 12, weight: .semibold))
@@ -610,18 +641,10 @@ private struct UnifiedWorkspaceSessionRow: View {
                             .help(L("서브에이전트 \(subagentCount)개 실행 중",
                                     subagentCount == 1 ? "Running 1 subagent" : "Running \(subagentCount) subagents", subagentCount == 1 ? "正在运行 1 个子代理" : "正在运行 \(subagentCount) 个子代理"))
                         }
-                        HStack(spacing: 3) {
-                            Image(systemName: destination?.iconName ?? "macwindow")
-                                .accessibilityHidden(true)
-                            Text(destinationLabel)
-                        }
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.teal)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(Color.teal.opacity(0.15), in: Capsule())
-                            .fixedSize()
+                        appLabel
                     }
+                    // The × stands clear of the label's end: a click there closed the row.
+                    .padding(.trailing, canClose ? 16 : 0)
                     if sessionTitle != nil {
                         HStack(spacing: 4) {
                             FolderElbow()
@@ -643,12 +666,22 @@ private struct UnifiedWorkspaceSessionRow: View {
                             }
                         }
                     }
-                    if let subtitle {
-                        Text(subtitle.text)
-                            .font(.system(size: 11))
-                            .foregroundColor(subtitle.warns ? .orange : .secondary)
-                            .lineLimit(1)
-                            .padding(.top, sessionTitle == nil ? 0 : 3)
+                    let (line, note) = (subtitle, compactionNote)
+                    if line != nil || note != nil {
+                        HStack(spacing: 6) {
+                            if let line {
+                                Text(line.text)
+                                    .foregroundColor(line.yours ? .orange : .secondary)
+                                    .lineLimit(1)
+                            }
+                            if let note {
+                                Text(note)
+                                    .foregroundColor(.orange)
+                                    .fixedSize()
+                            }
+                        }
+                        .font(.system(size: 11))
+                        .padding(.top, sessionTitle == nil ? 0 : 3)
                     }
                 }
                 Spacer(minLength: 0)
@@ -679,8 +712,7 @@ private struct UnifiedWorkspaceSessionRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(isUnseen ? L("대화 열기", "Open the conversation", "打开这个对话")
-              : L("세션 진행 보기", "Show session progress", "显示会话进度"))
+        .help(L("세션 진행 보기", "Show session progress", "显示会话进度"))
         .overlay(alignment: .topTrailing) {
             if hovering, canClose {
                 Button(action: close) {
@@ -700,6 +732,10 @@ private struct UnifiedWorkspaceSessionRow: View {
         }
         .onHover { hovering = $0 }
         .contextMenu {
+            if let goTitle {
+                Button(goTitle) { onOpen(group.session) }
+                Divider()
+            }
             Button(L("세션 닫기", "Close Session", "关闭会话"), action: close)
                 .disabled(!canClose)
             if settledCount > 0 {
@@ -747,23 +783,42 @@ private struct UnifiedWorkspaceSessionRow: View {
         return group.gemini.first.map { geminiManager.destination(for: $0.id) }
     }
 
+    /// 打开 App or 打开终端; nil for a session on an SSH host, which has nowhere to go to.
+    private var goTitle: String? {
+        guard let destination, !destination.acknowledgesOnly else { return nil }
+        return destination.openTitle
+    }
+
+    /// Where the session runs. A click on it goes straight there, past the page the rest of the row
+    /// opens.
+    private var appLabel: some View {
+        HStack(spacing: 3) {
+            Image(systemName: destination?.iconName ?? "macwindow")
+                .accessibilityHidden(true)
+            Text(destinationLabel)
+        }
+        .font(.system(size: 10, weight: .medium))
+        .foregroundStyle(.teal)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 2)
+        .background(Color.teal.opacity(appHovering && goTitle != nil ? 0.32 : 0.15), in: Capsule())
+        .fixedSize()
+        .contentShape(Capsule())
+        .onHover { appHovering = $0 }
+        .highPriorityGesture(TapGesture().onEnded { onOpen(group.session) }, including: goTitle == nil ? .subviews : .all)
+        .help(goTitle ?? "")
+    }
+
     private var destinationLabel: String {
         if let host = group.claude.first?.remoteHost ?? group.codex.first?.remoteHost { return "SSH · \(host)" }
         return destination?.label ?? group.claude.first?.ideName ?? "app"
     }
 
     /// The session's name; the folder then moves to a smaller line under it.
-    private var sessionTitle: String? {
-        if let session = group.claude.first { return manager.sessionStates[session.id]?.name }
-        if let session = group.codex.first { return codexManager.threadNames[session.id] }
-        return group.gemini.first?.title
-    }
+    private var sessionTitle: String? { SessionWhereabouts.name(group.session.agent, group.session.sessionId) }
 
     /// The folder line: the project, a copy of one, or 无文件夹 (`SessionFolder`).
-    private var folderLabel: String {
-        if let session = group.gemini.first, session.cwd.isEmpty { return SessionFolder.noFolder }
-        return SessionFolder(path: group.path).label
-    }
+    private var folderLabel: String { SessionWhereabouts.folder(group.session.agent, group.session.sessionId).label }
 
     /// Who started the session, when the user didn't: a schedule, the 中台, another session, a program.
     private var startedBy: String? {
@@ -853,12 +908,12 @@ private struct SubagentRows: View {
     /// The tool the subagent is running and what on, or that it is thinking.
     private func activity(of subagent: ClaudeSubagent) -> String {
         guard let tool = subagent.tool else { return L("생각 중", "Thinking", "思考中") }
-        return [tool.displayName, tool.description ?? tool.argument].compactMap { $0 }.joined(separator: " · ")
+        return UnifiedWorkspaceSessionRow.activity(tool.displayName, tool.description ?? tool.argument)
     }
 }
 
 /// What the session handed to Codex or Gemini: who, to do what, and where it stands. The same
-/// place and shape as its subagents' rows; the colour says whose move it is, red only the user's.
+/// place and shape as its subagents' rows; the colour says whose move it is.
 struct HandoffRows: View {
     let lines: [HandoffLine]
     private let limit = 3
@@ -917,7 +972,6 @@ struct HandoffRows: View {
 
     private func tint(_ tone: HandoffTone) -> Color {
         switch tone {
-        case .you: return WhiteHouse.brightRed
         case .going: return Color(red: 0.36, green: 0.75, blue: 0.54)
         case .agent: return WhiteHouse.lightGold
         case .done: return .secondary

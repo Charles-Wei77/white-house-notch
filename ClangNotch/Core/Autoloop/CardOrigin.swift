@@ -76,7 +76,7 @@ enum CardOrigin {
     /// The Bash commands in a transcript line that send a card. A subagent's line carries the
     /// conversation it works for in `sessionId`, which is the one the app can show.
     private static func sendingCall(_ line: Data) -> (conversation: String, at: Date, commands: [String])? {
-        guard let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+        guard let record = JSONLine.object(line),
               record["type"] as? String == "assistant",
               let conversation = record["sessionId"] as? String,
               let at = date(record["timestamp"] as? String),

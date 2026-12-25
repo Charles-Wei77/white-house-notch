@@ -58,43 +58,55 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Words the search field matches besides the title, in all three languages: what stands on the page.
+    /// Words the search field finds a page by besides its title, in all three languages: what stands on
+    /// the page, and what else it may be called. `SettingsSearchChecks` looks up every name there is.
     var keywords: [String] {
         switch self {
         case .about:    return ["버전", "version", "版本", "开发者"]
-        case .general:  return ["언어", "로그인", "메뉴 막대", "배터리 절약", "language", "login", "menu bar", "battery saver",
-                                "语言", "登录时启动", "开机", "菜单栏图标", "省电模式", "性能"]
-        case .notch:    return ["노치 색", "라이트", "다크", "배경", "탭", "순서", "열기", "클릭", "햅틱", "전체 화면", "표시", "메뉴바",
-                                "notch color", "light", "dark", "wallpaper", "tabs", "order", "opening", "click", "hover", "haptic", "full screen", "visibility",
+        case .general:  return ["언어", "한국어", "시작", "로그인", "메뉴 막대", "성능", "배터리 절약",
+                                "language", "english", "startup", "login", "menu bar", "performance", "battery saver",
+                                "follow system", "跟随系统", "语言", "中文", "登录时启动", "登录项", "开机", "菜单栏图标", "省电模式", "电池", "性能"]
+        case .notch:    return ["노치 색", "색 가져오기", "색 찍기", "스포이드", "라이트", "다크", "배경", "탭", "순서", "열기", "펼치는 방법",
+                                "클릭", "기다리는 시간", "햅틱", "전체 화면", "표시", "간결한 날개", "메뉴바", "툴팁", "드롭다운 머무는 시간",
+                                "응답 대기", "재생 중", "에어팟", "배터리 부족", "테더링", "속도", "복사",
+                                "waiting for you", "now playing", "airpods", "low battery", "tethering", "speed test", "copy",
+                                "等你回应", "正在播放", "耳塞", "电量低", "网络共享", "测速", "复制",
+                                "notch color", "colour", "eyedropper", "light", "dark", "wallpaper", "tabs", "order", "opening", "opens", "click", "hover", "delay",
+                                "haptic", "full screen", "visibility", "compact wings", "tooltip", "how long dropdowns stay",
                                 "디스플레이", "모니터", "화면", "display", "monitor",
-                                "刘海颜色", "浅色", "深色", "壁纸", "取色", "标签页", "顺序", "打开方式", "点击展开", "碰到展开", "悬停", "延迟",
-                                "震动", "反馈", "全屏", "显示器", "菜单栏图标", "紧凑侧翼", "下拉提示停留多久"]
-        case .features: return ["클립보드", "볼륨", "믹서", "sidecar", "배터리", "속도", "키보드", "밝기",
-                                "노치 탭", "조절창", "에어팟", "드롭다운", "헤드셋", "맥 배터리",
-                                "clipboard", "volume", "mixer", "battery", "speed", "keyboard", "brightness",
-                                "notch tabs", "hud", "airpods", "headset",
-                                "미디어", "음악", "재생", "영상", "media", "music", "now playing",
-                                "剪贴板", "复制提示", "音量", "随航", "电量", "电池", "网速测试", "测速", "键盘锁", "亮度", "提示框", "显示器",
-                                "耳机", "通知中心", "刘海标签页", "媒体", "音乐", "正在播放", "音柱", "视频"]
-        case .network:  return ["wi-fi", "위치", "skt", "t world", "테더링", "핫스팟", "location", "tethering", "hotspot",
-                                "定位服务", "位置", "网络名称", "无线", "热点"]
-        case .agents:   return ["claude", "codex", "효과음", "알림", "사용량", "컨텍스트", "ssh", "원격",
-                                "sounds", "remind", "usage", "context", "remote",
-                                "antigravity", "声音", "音量", "提示音", "提醒", "锁屏时静音", "空闲会话", "用量", "额度", "套餐", "上下文",
-                                "权限提示", "待办列表", "远程会话"]
-        case .security: return ["보안", "권한", "허용", "위험", "승인", "security", "permission", "allow", "danger", "approve",
+                                "刘海颜色", "颜色来源", "浅色", "深色", "壁纸", "取色", "标签页", "顺序", "打开方式", "点击展开", "碰到展开", "悬停", "延迟",
+                                "震动", "反馈", "全屏", "显示器", "菜单栏图标", "紧凑侧翼", "显示提示", "下拉提示停留多久", "自动收起"]
+        case .features: return ["클립보드", "볼륨", "믹서", "sidecar", "ipad", "배터리", "속도", "키보드", "밝기", "제외할 앱",
+                                "노치 탭", "조절창", "에어팟", "드롭다운", "자동으로 접기", "헤드셋", "맥 배터리", "알림센터", "에너지 모드",
+                                "clipboard", "volume", "mixer", "battery", "speed", "keyboard", "brightness", "apps left out",
+                                "notch tabs", "hud", "airpods", "headset", "dropdown", "notification center", "energy mode",
+                                "low battery", "배터리 부족", "电量低", "copy", "복사",
+                                "speed test", "미디어", "음악", "재생", "재생 중", "음파", "영상", "media", "music", "now playing", "what's playing", "playback", "move the bars", "small bars",
+                                "剪贴板", "复制提示", "音量", "随航", "电量", "电池", "能耗模式", "网速测试", "测速", "键盘锁", "亮度", "提示框", "显示器", "排除的 app",
+                                "耳机", "通知中心", "自动收起", "刘海标签页", "媒体", "音乐", "正在播放", "停止播放", "音柱", "视频"]
+        case .network:  return ["wi-fi", "wifi", "와이파이", "网络共享", "위치", "장소 이름", "반경", "skt", "t world", "t id", "비밀번호", "테더링", "핫스팟",
+                                "location", "place name", "radius", "password", "tethering", "hotspot",
+                                "定位服务", "位置", "地点", "半径", "网络名称", "无线", "热点", "共享流量", "密码"]
+        case .agents:   return ["claude code", "codex", "효과음", "소리 끄기", "알림", "쉬는 세션", "사용량", "새로고침", "간격", "컨텍스트", "권한 대기", "할 일 목록",
+                                "ssh", "원격", "sounds", "sound volume", "mute", "remind", "quiet session", "usage", "refresh", "interval", "context", "waiting permissions", "todo list", "remote",
+                                "antigravity", "声音", "音量", "提示音", "铃声", "提醒", "锁屏时静音", "空闲会话保留多久", "用量", "额度", "套餐", "刷新方式", "间隔", "上下文",
+                                "权限等待", "待办列表", "远程会话"]
+        case .security: return ["보안", "권한", "허용", "위험", "승인", "security", "permission", "permissions", "allow", "danger", "approve",
                                 "权限", "允许", "危险", "批准", "命令"]
-        case .experimental: return ["실험", "codex", "claude", "질문", "답하기", "다음 단계", "모자", "효과음", "입력", "소리", "크기", "헤드폰", "이어폰", "블루투스", "단축키",
-                                     "experimental", "question", "answer", "next step", "hat", "typing", "sound", "volume",
+        case .experimental: return ["실험", "codex", "claude code", "질문", "답하기", "다음 단계", "모자", "효과음", "입력", "소리", "크기", "헤드폰", "이어폰", "블루투스", "단축키",
+                                     "experimental", "question", "answer", "next step", "hats", "typing", "sound", "volume", "sound volume",
                                      "headphones", "bluetooth", "shortcut",
-                                     "回答", "提问", "问题", "下一步", "帽子", "打字音效", "声音", "耳机", "蓝牙", "快捷键"]
+                                     "回答", "提问", "问题", "下一步", "戴帽子", "打字音效", "声音", "按键音量", "点击音量", "耳机", "蓝牙", "快捷键"]
         }
     }
 
-    func matches(_ query: String) -> Bool {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        if q.isEmpty { return true }
-        return ([title] + keywords).contains { $0.lowercased().contains(q) }
+    /// The pages a search finds: those with the typed words on them, else those one of whose words is in
+    /// what was typed (开机启动).
+    static func found(_ query: String) -> [SettingsPage] {
+        let typed = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let pages = allCases.map { page in (page: page, words: ([page.title] + page.keywords).map { $0.lowercased() }) }
+        let named = pages.filter { $0.words.contains { $0.contains(typed) } }
+        return (named.isEmpty ? pages.filter { $0.words.contains { $0.count > 1 && typed.contains($0) } } : named).map(\.page)
     }
 }
 
@@ -209,7 +221,10 @@ public struct AgentSettingsView: View {
                     .padding(.leading, 12 + navControlWidth + 12)
                     .frame(maxWidth: .infinity, minHeight: settingsTitleBarHeight,
                            maxHeight: settingsTitleBarHeight, alignment: .leading)
+                // Said once for every page: a form's own ground lies over the title above it (安全, 2026-12-25).
                 pageContent
+                    .formStyle(.grouped)
+                    .scrollContentBackground(.hidden)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -271,7 +286,7 @@ private struct SettingsSidebar: View {
                     .padding(.bottom, 12)
                 }
             } else {
-                let found = SettingsPage.allCases.filter { $0.matches(query) }
+                let found = SettingsPage.found(query)
                 VStack(spacing: 2) {
                     ForEach(found) { row($0) }
                 }
@@ -769,7 +784,7 @@ struct SettingToggle: View {
 
 struct AppGeneralSettingsTab: View {
     @ObservedObject var settings: AppSettings
-    @State private var launchAtLogin = LoginItem.isEnabled
+    @State private var loginItem = LoginItem.state
 
     var body: some View {
         Form {
@@ -785,12 +800,13 @@ struct AppGeneralSettingsTab: View {
             }
 
             Section {
-                SettingToggle(L("로그인 시 실행", "Launch at login", "登录时启动"),
-                              LoginItem.mayAsk ? "" : LoginItem.whereItWorks, isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, newValue in
-                        LoginItem.setEnabled(newValue)
+                SettingToggle(L("로그인 시 실행", "Launch at login", "登录时启动"), loginItem.note,
+                              isOn: Binding(get: { loginItem == .on }, set: { loginItem = LoginItem.setEnabled($0) }))
+                    .disabled(loginItem == .unavailable)
+                    // Switched in System Settings meanwhile.
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                        loginItem = LoginItem.state
                     }
-                    .disabled(!LoginItem.mayAsk)
                 SettingToggle(L("메뉴 막대 아이콘 표시", "Show menu bar icon", "显示菜单栏图标"),
                               L("세션 수, 키보드 잠금, 설정을 메뉴 막대에서 열기", "Sessions, keyboard lock and settings from the menu bar", "在菜单栏里使用会话、键盘锁和设置"),
                               isOn: $settings.showMenuBarItem)
@@ -807,8 +823,6 @@ struct AppGeneralSettingsTab: View {
                 Text(L("성능", "Performance", "性能"))
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
     }
 }
 
@@ -874,8 +888,6 @@ struct AboutSettingsTab: View {
             // another app.
             if !UpdateChecker.isFork { updateSection }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
         .sheet(item: $offer) { found in
             OfferSheet(offer: found) { offer = nil }
         }
@@ -1245,8 +1257,6 @@ struct NotchSettingsTab: View {
                 Text(L("드롭다운 머무는 시간", "How long dropdowns stay", "下拉提示停留多久"))
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
     }
 }
 
@@ -1263,10 +1273,10 @@ struct FeaturesSettingsTab: View {
     /// A caption says which permission its switch needs only while that permission is missing
     /// (user, 2026-11-15).
     private var needsAccessibility: String {
-        keyboardLock.hasAccessibilityPermission ? "" : L(". 손쉬운 사용 권한 필요", ". Needs Accessibility", "。需要「辅助功能」权限")
+        keyboardLock.hasAccessibilityPermission ? "" : L(". \(MacPermission.control) 권한 필요", ". Needs \(MacPermission.control)", "。需要「\(MacPermission.control)」权限")
     }
     private var needsAudioCapture: String {
-        audioCaptureGranted ? "" : L(". 오디오 캡처 권한 필요", ". Needs audio-capture permission", "。需要录音权限")
+        audioCaptureGranted ? "" : L(". 시스템 오디오 녹음 권한 필요", ". Needs System Audio Recording", "。需要「系统录音」权限")
     }
 
     /// Turning on a switch that needs Accessibility asks for it straight away.
@@ -1279,8 +1289,8 @@ struct FeaturesSettingsTab: View {
         Form {
             Section {
                 SettingToggle(L("클립보드 기록", "Clipboard history", "剪贴板历史"),
-                              L("최근 복사한 글, 이미지, 파일. 파일은 위치만 기억하고 이미지는 앱이 종료되면 클립보드 기록은 삭제됨",
-                                "Recently copied text, images and files. Files by their location; images leave the history when the app quits", "最近复制的文字、图片和文件。文件按位置记录；图片在 App 退出后从历史中移除"),
+                              L("최근 복사한 글, 이미지, 파일. 파일은 위치만 기억하고, 앱이 종료되면 기록은 모두 삭제됨",
+                                "Recently copied text, images and files. Files by their location; the whole history is cleared when the app quits", "最近复制的文字、图片和文件。文件只记位置；App 退出后，历史全部清空"),
                               isOn: $settings.enableClipboardHistory)
                     .onChange(of: settings.enableClipboardHistory) { _, _ in
                         ClipboardManager.shared.syncWithSettings()
@@ -1448,8 +1458,6 @@ struct FeaturesSettingsTab: View {
                 Text(L("미디어", "Media", "媒体"))
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
         // Back from System Settings with the permission given: the note goes.
         .onAppear { audioCaptureGranted = AudioCapturePermission.isGranted }
     }
@@ -1466,8 +1474,8 @@ private struct AccessibilityMissingRow: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text(L("손쉬운 사용 권한이 없어 아래 키보드 잠금과 볼륨, 밝기 표시 바꾸기와 모니터 소리 줄이기가 동작하지 않습니다",
-                       "Without Accessibility, Keyboard lock, the volume and brightness HUD and monitor volume below do nothing", "没有「辅助功能」权限时，键盘锁、音量和亮度提示框以及下面的显示器音量都不起作用"))
+                Text(L("\(MacPermission.control) 권한이 없어 아래 키보드 잠금과 볼륨, 밝기 표시 바꾸기와 모니터 소리 줄이기가 동작하지 않습니다",
+                       "Without \(MacPermission.control), Keyboard lock, the volume and brightness HUD and monitor volume below do nothing", "没有「\(MacPermission.control)」权限时，键盘锁、音量和亮度提示框以及下面的显示器音量都不起作用"))
                 Text(L("이미 켜져 있는데도 이 줄이 보이면 목록에서 白宫刘海를 −로 지우고 다시 추가",
                        "If 白宫刘海 is already on there, remove it with − and add it again", "如果列表里已有白宫刘海，用 − 删掉后再重新添加"))
                     .font(.caption)
@@ -1550,7 +1558,7 @@ struct NetworkSettingsTab: View {
             Section {
                 SettingToggle(L("Wi-Fi 이름 표시", "Show Wi-Fi name", "显示 Wi-Fi 名称"),
                               L("Speed 탭과 아래 기능에 사용. MacOS가 위치 권한 요구(위치는 다른 곳에 사용하지 않음)",
-                                "Used by the Speed tab and the features below. MacOS requires Location access (used for nothing else)", "测速标签页和下面的功能会用到。macOS 要求「定位」权限（不作他用）"),
+                                "Used by the Speed tab and the features below. MacOS requires Location access (used for nothing else)", "网速标签页和下面的功能会用到。macOS 要求「定位」权限（不作他用）"),
                               isOn: $settings.enableNetworkName)
                     .onChange(of: settings.enableNetworkName) { _, on in
                         if on { network.requestAccess() } else { network.refresh() }
@@ -1576,8 +1584,6 @@ struct NetworkSettingsTab: View {
 
             TetherPlacesSettingsView()
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
     }
 
     private var networkPermissionStatus: String {
@@ -1647,9 +1653,9 @@ struct AgentsSettingsTab: View {
                                 .labelsHidden()
                         }
                     }
-                    Text(L("마지막 활동 뒤 이 시간이 지나면 세션이 목록에서 빠짐(1~72시간). Mac을 시스템 종료하면 목록을 한 번 비우고, 재시동하면 그대로 둠. 일하는 중인 세션은 유지. 예약 작업이나 프로그램이 시작한 세션은 끝나고 30분 뒤 빠짐. 우클릭해 고정하면 계속 유지됨",
-                           "A session leaves the list this long after its last activity (1–72 h). Shutting the Mac down clears the list once, a restart leaves it. Working sessions stay. One a schedule or a program started leaves 30 min after it finishes. Right-click a session to pin it and it stays",
-                           "会话在最后一次活动后这么久离开列表（1–72 小时）。Mac 关机会清空一次列表，重启不清。工作中的会话会保留。定时任务或程序发起的会话做完 30 分钟后离开。右键点会话可以固定，固定后一直保留"))
+                    Text(L("마지막 활동 뒤 이 시간이 지나면 세션이 목록에서 빠짐(1~72시간). Mac을 시스템 종료하면 목록을 한 번 비우고, 재시동하면 그대로 둠. 일하는 중이거나 초록 점이 있는 세션은 유지되고, 본 세션은 본 때부터 다시 셈. 예약 작업이나 프로그램이 시작한 세션은 끝나고 30분 뒤 빠짐. 우클릭해 고정하면 계속 유지됨",
+                           "A session leaves the list this long after its last activity (1–72 h). Shutting the Mac down clears the list once, a restart leaves it. Working sessions and those with a green dot stay; once looked at, the time starts over. One a schedule or a program started leaves 30 min after it finishes. Right-click a session to pin it and it stays",
+                           "会话在最后一次活动后这么久离开列表（1–72 小时）。Mac 关机会清空一次列表，重启不清。工作中的和带绿点的会一直留着，看过以后从那时重新计时。定时任务或程序发起的会话做完 30 分钟后离开。右键点会话可以固定，固定后一直保留"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1663,7 +1669,10 @@ struct AgentsSettingsTab: View {
                                 "How much context is used, atop the session view", "在会话视图顶部显示上下文用了多少"),
                               isOn: $settings.showContextProgress)
                 // Covers Codex approvals too, so it isn't under Claude Code.
-                Toggle(L("권한 대기 표시 (날개의 Needs OK)", "Show permission indicator (Needs OK on the wing)", "显示权限提示（侧翼上的「需要确认」）"), isOn: $settings.showPermissionIndicator)
+                SettingToggle(L("권한 대기 표시", "Show waiting permissions", "显示权限等待"),
+                              L("새 권한은 끄더라도 내려옴. 끄면 원래 앱으로 돌아간 권한은 닫힌 노치의 빨간 숫자와 목록 위 카드에서 빠지고 다시 알리지도 않음",
+                                "A new one comes down either way. Off, those back with their own app are left out of the red number on the closed notch, the cards above the list and the reminder", "新来的权限开着关着都会弹出。关掉后，已经交回原应用的不算进收起的刘海上的红色数字，列表上方不留卡片，也不再提醒"),
+                              isOn: $settings.showPermissionIndicator)
                     .disabled(!claudeEnabled.wrappedValue && !codexEnabled.wrappedValue)
             } header: {
                 Text(L("공통, Claude Code, Codex, Antigravity", "Shared, Claude Code, Codex, Antigravity", "通用、Claude Code、Codex、Antigravity"))
@@ -1671,14 +1680,23 @@ struct AgentsSettingsTab: View {
 
             Section {
                 Toggle(L("사용", "Enabled", "启用"), isOn: claudeEnabled)
+                    .onChange(of: settings.showSourceClaudeCode) {
+                        ClaudeCodeManager.shared.syncHooks()
+                        ClaudeUsageManager.shared.sync()
+                        remote.apply()
+                    }
                 Toggle(L("할 일 목록 표시 (Current Tasks 카드)", "Show todo list (Current Tasks card)", "显示待办列表（「当前任务」卡片）"), isOn: $settings.showTodoList)
-                    .disabled(!claudeEnabled.wrappedValue)
+                    .disabled(!claudeEnabled.wrappedValue && !settings.showSourceGemini)
                 SettingToggle(L("사용량 한도 추적", "Enable usage quota tracking", "启用用量额度追踪"),
-                              L("Claude Code 로그인 정보로 5시간, 주간 한도 확인. 키체인 확인 창이 한 번 뜰 수 있음",
-                                "Checks the 5-hour and weekly limits with Claude Code's sign-in. Keychain may ask once", "用 Claude Code 的登录信息查看 5 小时和每周额度。钥匙串可能会询问一次"),
+                              L("Claude Code 로그인 정보로 5시간, 주간 한도 확인",
+                                "Checks the 5-hour and weekly limits with Claude Code's sign-in", "用 Claude Code 的登录信息查看 5 小时和每周额度"),
                               isOn: $settings.enableClaudeUsage)
-                ClaudeUsageSettingsView()
-                    .disabled(!settings.enableClaudeUsage)
+                    .disabled(!claudeEnabled.wrappedValue)
+                    .onChange(of: settings.enableClaudeUsage) { ClaudeUsageManager.shared.sync() }
+                if settings.enableClaudeUsage {
+                    ClaudeUsageSettingsView()
+                        .disabled(!claudeEnabled.wrappedValue)
+                }
                 Toggle(L("플랜 표시 (사용량 카드)", "Show plan (usage card)", "显示套餐（用量卡片）"), isOn: $settings.showClaudePlan)
                     .disabled(!claudeEnabled.wrappedValue || !settings.enableClaudeUsage)
                 SettingToggle(L("SSH 원격 세션", "Remote sessions over SSH", "通过 SSH 的远程会话"),
@@ -1754,8 +1772,6 @@ struct AgentsSettingsTab: View {
                 Text("Antigravity")
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
     }
 }
 
@@ -1785,7 +1801,6 @@ struct SecuritySettingsTab: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -1807,12 +1822,12 @@ struct ExperimentalSettingsTab: View {
 
             Section {
                 SettingToggle(L("Claude 다음 단계에 노치에서 답하기", "Answer Claude next steps from the notch", "在刘海里回答 Claude 的下一步"),
-                              L("Claude 앱이 다음 단계 상자로 물으면 노치에서 답함. 답은 그 세션 입력창에 넣어 보내서 본인이 보낸 메시지로 기록됨. 손쉬운 사용 권한이 필요하고, 못 보내면 이유를 알려 주고 답을 복사해 둠",
-                                "Answer the Claude app's next-step box from the notch. The answer is typed into that session's composer and sent, so it counts as your own message. Needs Accessibility permission; when it can't be sent, the notch says why and copies the answer for you", "在刘海里回答 Claude App 的「下一步」。答案会打进那个会话的输入框发出去，算你本人发的消息。需要辅助功能权限；发不出去时会说明原因，并把答案复制好"),
+                              L("Claude 앱이 다음 단계 상자로 물으면 노치에서 답함. 답은 그 세션 입력창에 넣어 보내서 본인이 보낸 메시지로 기록됨. \(MacPermission.control) 권한이 필요하고, 못 보내면 이유를 알려 주고 답을 복사해 둠",
+                                "Answer the Claude app's next-step box from the notch. The answer is typed into that session's composer and sent, so it counts as your own message. Needs the \(MacPermission.control) permission; when it can't be sent, the notch says why and copies the answer for you", "在刘海里回答 Claude App 的「下一步」。答案会打进那个会话的输入框发出去，算你本人发的消息。需要「\(MacPermission.control)」权限；发不出去时会说明原因，并把答案复制好"),
                               isOn: $settings.experimentalClaudeNextStepAnswers)
                     .disabled(!settings.showSourceClaudeCode)
                     .onChange(of: settings.experimentalClaudeNextStepAnswers) { _, _ in
-                        ClaudeCodeManager.shared.syncNextStepHook()
+                        ClaudeCodeManager.shared.syncHooks()
                     }
                 SettingToggle(L("Claude 아이콘에 모자 씌우기", "Hats on the Claude icon", "Claude 图标戴帽子"),
                               L("닫힌 노치 날개의 Claude 아이콘이 세션마다 하는 일에 따라 모자를 씀. 서브에이전트 1~2개는 실크해트, 3개 이상은 마법사 모자, 2분 넘게 이어지는 세션은 안전모, Done은 왕관",
@@ -1853,7 +1868,7 @@ struct ExperimentalSettingsTab: View {
                         Button(L("소리 팩 폴더 열기", "Open Sound Pack Folder", "打开音效包文件夹")) { typingSounds.openPackFolder() }
                     } label: {
                         if typingSounds.status == .noPermission {
-                            Text(L("손쉬운 사용이나 입력 모니터링 권한이 필요함", "Needs Accessibility or Input Monitoring permission", "需要「辅助功能」或「输入监控」权限"))
+                            Text(L("\(MacPermission.control)이나 입력 모니터링 권한이 필요함", "Needs the \(MacPermission.control) or Input Monitoring permission", "需要「\(MacPermission.control)」或「输入监控」权限"))
                                 .font(.callout)
                         } else if typingSounds.status == .noPack {
                             Text(L("폴더에 소리 파일이 없음", "No sound files in the folder", "文件夹里没有声音文件"))
@@ -1870,8 +1885,6 @@ struct ExperimentalSettingsTab: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
     }
 
     /// A volume row: 0 to 200%, and the sound once at the new level when the slider is let go.
@@ -2037,7 +2050,7 @@ private struct RemoteHostsEditor: View {
                     }
                     .fixedSize()
                 }
-                Button(L("추가", "Add", "添加")) { add(draft) }
+                Button(L("추가", "Add", "添加")) { if !NSApp.isComposing { add(draft) } }
                     .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             Text(L("동작 방식", "How it works", "工作方式"))

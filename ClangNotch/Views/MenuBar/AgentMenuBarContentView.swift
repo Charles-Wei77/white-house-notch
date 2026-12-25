@@ -9,13 +9,15 @@ enum MenuBarActivity: Equatable {
     case awaitingAnswer(Int)
 
     @MainActor static var current: MenuBarActivity {
-        let permitting = Set(ClaudeCodeManager.shared.sessionsNeedingPermission.map(\.id))
-        let questions = ClaudeCodeManager.shared.sessionsWaitingOnYou.filter { !permitting.contains($0.id) }.count
+        // Switched off, Claude is still followed; the other two have no sessions then.
+        let claudeShown = AppSettings.shared.showSourceClaudeCode
+        let permissions = (claudeShown ? ClaudeCodeManager.shared.sessionsNeedingPermission.count : 0)
+            + CodexManager.shared.sessionsNeedingPermission.count
+        let waiting = (claudeShown ? ClaudeCodeManager.shared.sessionsWaitingOnYou.count : 0)
             + CodexManager.shared.sessionsWaitingOnYou.count + GeminiManager.shared.sessionsWaitingOnYou.count
-        if questions > 0 { return .awaitingAnswer(questions) }
-        let permissions = ClaudeCodeManager.shared.sessionsNeedingPermission.count
+        if waiting > permissions { return .awaitingAnswer(waiting - permissions) }
         if permissions > 0 { return .needsPermission(permissions) }
-        let claude = ClaudeCodeManager.shared.sessionStates.values.filter(\.isActive).count
+        let claude = claudeShown ? ClaudeCodeManager.shared.sessionStates.values.filter(\.isActive).count : 0
         let codex = CodexManager.shared.sessionStates.values.filter(\.isActive).count
         let gemini = GeminiManager.shared.workingCount
         let count = claude + codex + gemini
@@ -96,7 +98,10 @@ struct AgentMenuBarContentView: View {
 
                     Spacer()
 
-                    Text("Claude \(claudeCodeManager.availableSessions.count) · Codex \(codexManager.availableSessions.count) · Antigravity \(geminiManager.availableSessions.count)")
+                    Text([settings.showSourceClaudeCode ? "Claude \(claudeCodeManager.availableSessions.count)" : nil,
+                          settings.showSourceCodex ? "Codex \(codexManager.availableSessions.count)" : nil,
+                          settings.showSourceGemini ? "Antigravity \(geminiManager.availableSessions.count)" : nil]
+                        .compactMap(\.self).joined(separator: " · "))
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
                 }
@@ -135,7 +140,7 @@ struct AgentMenuBarContentView: View {
             }
 
             // 白宫刘海：额度功能关掉时整块不显示，不再提示"去设置里打开"
-            if settings.enableClaudeUsage {
+            if settings.showSourceClaudeCode && settings.enableClaudeUsage {
                 MenuSection {
                     ClaudeUsageNotchSection()
                 }

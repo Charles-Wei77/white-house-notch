@@ -77,7 +77,8 @@ final class ReadingRoomModel: ObservableObject {
             Task { try? await Task.sleep(for: .seconds(2.5)); self.missing = nil }
             return
         }
-        if let current = page?.url, current != found { trail.append(current) }
+        // Clicked twice, the first is still on its way: the page left is one step, not two.
+        if let current = page?.url, current != found, trail.last != current { trail.append(current) }
         await show(found)
     }
 
@@ -303,6 +304,17 @@ private struct ReadingWebView: NSViewRepresentable {
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
     private static let render = #"""
+    // CommonMark closes ** after a quotation mark, % or a bracket only before a space or more
+    // punctuation. Chinese has neither there: 109 of 213 notes showed the marks, and the words up
+    // to the next pair in bold instead (2026-12-25). Here a ** pairs with the next one.
+    marked.use({ extensions: [{
+      name: 'strong', level: 'inline',
+      start: function (src) { var i = src.indexOf('**'); return i < 0 ? undefined : i; },
+      tokenizer: function (src) {
+        var m = /^\*\*(?![\s*])((?:`[^`]*`|\\[\s\S]|\*(?!\*)|[^*`\\])+?)\*\*(?!\*)/.exec(src);
+        if (m && /\S$/.test(m[1])) return { type: 'strong', raw: m[0], text: m[1], tokens: this.lexer.inlineTokens(m[1]) };
+      }
+    }] });
     window.readingRoomRender = function (markdown) {
       var doc = document.getElementById('doc');
       if (!doc || typeof marked === 'undefined') return;
@@ -441,9 +453,14 @@ private struct ReadingWebView: NSViewRepresentable {
       overflow-x: auto; margin: 0 0 16px; }
     pre code { background: none; border: 0; padding: 0; }
     img { max-width: 100%; height: auto; border-radius: 6px; display: block; margin: 8px auto; }
+    /* A long address breaks rather than widen the page. Not `anywhere`: a table then takes a column
+       for as narrow as one character, and cuts its words and numbers in two. */
+    #doc { overflow-wrap: break-word; }
+    #doc th, #doc td { min-width: 4em; }
     .table-wrap { overflow-x: auto; margin: 0 0 18px; border: 1px solid var(--rule); border-radius: 8px; }
     table { border-collapse: collapse; width: 100%; font-size: 13.5px; line-height: 1.6; }
-    th { background: var(--well); color: var(--ink); text-align: left; font-weight: 600; }
+    th { background: var(--well); color: var(--ink); font-weight: 600; }
+    th:not([align]) { text-align: left; }
     th, td { padding: 8px 12px; border-bottom: 1px solid var(--soft); vertical-align: top; }
     th + th, td + td { border-left: 1px solid var(--soft); }
     tr:last-child td { border-bottom: 0; }
@@ -458,7 +475,7 @@ private struct ReadingWebView: NSViewRepresentable {
     .callout-gold { --c: var(--goldink); --cbg: var(--goldbg); }
     .callout-grey { --c: var(--grey); --cbg: var(--greybg); }
     .diagram { margin: 4px 0 18px; padding: 16px; background: var(--well); border: 1px solid var(--rule);
-      border-radius: 8px; overflow-x: auto; }
+      border-radius: 8px; overflow-x: auto; overflow-wrap: normal; }
     .diagram svg { max-width: none; height: auto; display: block; margin: 0 auto; }
     input[type=checkbox] { margin-right: 6px; }
     details { margin: 0 0 14px; }

@@ -31,7 +31,7 @@ struct KeyboardLockView: View {
             Image(systemName: "lock.shield")
                 .font(.system(size: 22))
                 .foregroundColor(NotchPalette.ink.opacity(0.7))
-            Text(L("키보드 입력을 막으려면 손쉬운 사용 권한이 필요합니다.", "Needs Accessibility access to block keyboard input.", "需要「辅助功能」权限才能屏蔽键盘输入。"))
+            Text(L("키보드 입력을 막으려면 \(MacPermission.control) 권한이 필요합니다.", "Needs \(MacPermission.control) to block keyboard input.", "需要「\(MacPermission.control)」权限才能屏蔽键盘输入。"))
                 .font(.system(size: 11))
                 .foregroundColor(NotchPalette.ink.opacity(0.7))
                 .multilineTextAlignment(.center)
@@ -92,7 +92,7 @@ struct KeyboardLockView: View {
                     .tracking(0.8)
                     .foregroundColor(NotchPalette.ink.opacity(0.4))
                 Spacer(minLength: 0)
-                Button(tester.isTesting ? L("끝내기", "Stop", "停止") : L("테스트 시작", "Start Test", "开始测速")) {
+                Button(tester.isTesting ? L("끝내기", "Stop", "停止") : L("테스트 시작", "Start Test", "开始测试")) {
                     tester.toggle()
                 }
                 .controlSize(.small)
