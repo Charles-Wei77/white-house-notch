@@ -110,7 +110,11 @@ settings_search = ("import SwiftUI\n" + pages[pages.index("enum SettingsPage:"):
                      "    SettingsSearchChecks.language == \"ko\" ? korean : SettingsSearchChecks.language == \"en\" ? english : chinese ?? english\n}\n"
                    + "let settingsNames: [[String]] = " + json.dumps(settings_names, ensure_ascii=False) + "\n")
 
+session_page = (root / "ClangNotch/Views/ClaudeCode/SessionDetailView.swift").read_text()
+steps_fold = session_page[session_page.index("struct StepsFold {"):session_page.index("/// Copies a reply as written")]
+
 checks = [
+    ("StepsFoldChecks", [], steps_fold),
     ("ClipboardChecks", ["ClangNotch/Models/ClipboardModels.swift"], clipboard_own[:clipboard_own.index("// MARK: - Demo")] + L + DEMO + """
 struct AppSettings { static let shared = AppSettings(); let enableClipboardHistory = false }
 """),

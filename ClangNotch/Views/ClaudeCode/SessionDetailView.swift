@@ -71,9 +71,8 @@ struct SessionDetailView: View {
     private enum Pane: Hashable { case question, reply, step(String) }
     @State private var picked: Pane?
     @State private var paneHovered = false
-    /// The button opened the steps beside the reply of the turn that is over. The next turn's has
-    /// the page to itself again.
-    @State private var stepsOpen = false
+    /// What the button last said of the steps, until a turn begins or is over: `StepsFold`.
+    @State private var stepsOpen: Bool?
 
     /// What the page shows of its session, whichever agent runs it.
     private struct Session {
@@ -154,10 +153,9 @@ struct SessionDetailView: View {
     var body: some View {
         let session = session
         let pane = session.pane(picked, asks: question != nil)
-        // A step looked at as the turn ends keeps its place, and the list too, until its last row
-        // is picked.
-        let folds = session.isOver && session.reply != nil && question == nil && (stepsOpen || pane == .reply)
-        let wide = folds && !stepsOpen
+        let fold = StepsFold(isOver: session.isOver, hasReply: session.reply != nil, asks: question != nil,
+                             showsReply: pane == .reply, chosen: stepsOpen)
+        let wide = fold.isWide
         VStack(alignment: .leading, spacing: 10) {
             header(session)
             if AppSettings.shared.showContextProgress, let context {
@@ -167,15 +165,15 @@ struct SessionDetailView: View {
             }
             HStack(alignment: .top, spacing: 12) {
                 if !wide {
-                    stepList(session, pane, opened: folds && stepsOpen)
+                    stepList(session, pane, foldable: fold.canFold && !session.steps.isEmpty)
                         .frame(width: 190)
                 }
                 detailPane(session, pane, wide: wide)
             }
             // A question that comes takes the reply's place under the pointer; the steps and the
             // reply take each other's as a turn begins or ends.
-            .clicksAfterALook([question?.id, "\(folds)"])
-            .onChange(of: session.isActive) { if session.isActive { stepsOpen = false } }
+            .clicksAfterALook([question?.id, fold.shape])
+            .onChange(of: session.isOver) { stepsOpen = nil }
             // A question that comes takes the right side from what was looked at before: the page
             // counts it as shown (`sessionPage`), and its dropdown stays away.
             .onChange(of: question?.id) { if question != nil { picked = nil } }
@@ -342,12 +340,12 @@ struct SessionDetailView: View {
 
     private static let endID = "end"
 
-    private func stepList(_ session: Session, _ pane: Pane?, opened: Bool) -> some View {
+    private func stepList(_ session: Session, _ pane: Pane?, foldable: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if opened { stepsButton(session, open: true).padding(.leading, Self.wideMargin) }
+            if foldable { stepsButton(session, open: true).padding(.leading, Self.wideMargin) }
             steps(session, pane)
                 .padding([.horizontal, .bottom], 6)
-                .padding(.top, opened ? 0 : 6)
+                .padding(.top, foldable ? 0 : 6)
         }
         .background(NotchPalette.ink.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
@@ -690,6 +688,27 @@ struct SessionDetailView: View {
             Rectangle().fill(removed ? Color.red.opacity(0.7) : Color.green.opacity(0.7)).frame(width: 2)
         }
     }
+}
+
+/// Whether the session page's steps stand beside the reply or are folded away behind their button.
+struct StepsFold {
+    /// Its turn is over. While one may go on, the steps are open unless the user folds them.
+    var isOver: Bool
+    var hasReply: Bool
+    var asks: Bool
+    /// The right side has the reply, not a step that was picked.
+    var showsReply: Bool
+    /// What the button was pressed for; nil until it is.
+    var chosen: Bool?
+
+    /// The button is there: at work as well, since a page without it couldn't be brought back to
+    /// the large reply (the user, 2026-12-25).
+    var canFold: Bool { hasReply && !asks }
+    /// The reply has the page to itself. A step looked at as the turn ends keeps its place, and the
+    /// list too, until the button or the list's last row is pressed.
+    var isWide: Bool { canFold && showsReply && !(chosen ?? !isOver) }
+    /// Changes when the page has changed by itself, not with a press of the button.
+    var shape: String { "\(isOver) \(canFold && (!isOver || chosen == true || showsReply))" }
 }
 
 /// Copies a reply as written; a tick for a moment says it did.
